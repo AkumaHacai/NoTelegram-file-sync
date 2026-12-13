@@ -49,11 +49,11 @@ fn noise() -> Vec<u8> {
     // Reproducible test fixture, never used for cryptography.
     let mut state = 0x1234_5678_90ab_cdef_u64;
     let mut data = vec![0; BLOCK];
-    for bytes in data.chunks_exact_mut(8) {
+    for bytes in data.as_chunks_mut::<8>().0 {
         state ^= state << 13;
         state ^= state >> 7;
         state ^= state << 17;
-        bytes.copy_from_slice(&state.to_le_bytes());
+        *bytes = state.to_le_bytes();
     }
     data
 }
