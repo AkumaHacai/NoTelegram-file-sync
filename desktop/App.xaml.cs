@@ -6,6 +6,12 @@ namespace TfsDesktop;
 public partial class App : Application
 {
     private MainWindow? _window;
+    private Activation? _activation;
+#if TFS_PREVIEW
+    internal static readonly bool Preview = true;
+#else
+    internal static readonly bool Preview = false;
+#endif
     internal static readonly bool Smoke = Environment.GetCommandLineArgs().Contains("--smoke-test");
     private static readonly string LogPath = Path.Combine(AppContext.BaseDirectory, "startup-test.log");
 
@@ -20,7 +26,7 @@ public partial class App : Application
     private static void StartupFailure(Exception error)
     {
         Record(error.ToString());
-        if (!Smoke) MessageBox(0, $"Не удалось открыть окно TFS (0x{error.HResult:X8}). Проверьте комплектность папки приложения и запустите сборку заново.", "Telegram File Sync", 0x10);
+        if (!Smoke) MessageBox(0, Locale.T("Не удалось открыть окно TFS.") + $" (0x{error.HResult:X8})", "NotTelegram File Sync", 0x10);
         Environment.Exit(1);
     }
 
@@ -43,8 +49,27 @@ public partial class App : Application
     {
         try
         {
+            string[] arguments=Environment.GetCommandLineArgs();
+            string path=arguments switch {
+                [_, "--browse", var value] when ExplorerIntegration.LocalPath(value) && DriveLink.IsLink(value) => value,
+                [_, "--sync", var value] when ExplorerIntegration.LocalPath(value) => value,
+                [_, ExplorerIntegration.ChooseFolder] => ExplorerIntegration.ChooseFolder,
+                _ => ""
+            };
+            if (!Smoke && !Preview)
+            {
+                _activation=new Activation();
+                if (_activation.Forward(path)) { Exit(); return; }
+            }
             Record("Creating main window");
             _window = new MainWindow();
+            if (Preview && !Smoke) _window.StartPreview();
+            if (_activation != null)
+            {
+                _window.Closed += (_,_)=>_activation.Dispose();
+                var queue=_window.DispatcherQueue;
+                _ = _activation.Listen(item=>queue.TryEnqueue(()=>_window.ReceivePath(item)));
+            }
             if (Smoke)
             {
                 _window.AppWindow.Move(new Windows.Graphics.PointInt32(-30000, -30000));
@@ -61,6 +86,8 @@ public partial class App : Application
                 timer.Start();
             }
             _window.Activate();
+            if (path.Length > 0) _window.ReceivePath(path);
+            if(!Smoke && !Preview) _window.ResumeOnLaunch();
             Record("Window activated");
         }
         catch (Exception ex) { StartupFailure(ex); }

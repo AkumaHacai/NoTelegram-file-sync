@@ -1,0 +1,482 @@
+use super::*;
+use tempfile::tempdir;
+
+#[derive(Default)]
+struct Store {
+    files: Vec<(DriveFile, Vec<u8>)>,
+    fail_at: Option<usize>,
+}
+impl Transport for Store {
+    fn send_catalog(&mut self, path: &Path, caption: &str) -> Result<DriveFile> {
+        self.send(path)?;
+        let file = &mut self.files.last_mut().unwrap().0;
+        file.caption = caption.into();
+        Ok(file.clone())
+    }
+
+    fn send_wrapped(&mut self, saved: bool, path: &Path, bytes: &[u8]) -> Result<DriveFile> {
+        self.send(path)?;
+        let (file, data) = self.files.last_mut().unwrap();
+        assert_eq!(data, bytes);
+        if saved {
+            file.chat_id = 0;
+        }
+        Ok(file.clone())
+    }
+
+    fn fetch_wrapped(
+        &mut self,
+        saved: bool,
+        name: &str,
+        hint: Option<i64>,
+        dest: &Path,
+    ) -> Result<()> {
+        let chat = if saved { 0 } else { -15 };
+        let (file, data) = self
+            .files
+            .iter()
+            .find(|(f, _)| f.chat_id == chat && f.mine && f.name == name)
+            .context("missing")?;
+        assert_eq!(hint, Some(file.id));
+        fs::write(dest, data)?;
+        Ok(())
+    }
+
+    fn send(&mut self, path: &Path) -> Result<DriveFile> {
+        ensure!(self.fail_at != Some(self.files.len()), "offline");
+        let data = fs::read(path)?;
+        let file = DriveFile {
+            id: self.files.len() as i64 + 1,
+            chat_id: -15,
+            mine: true,
+            name: path.file_name().unwrap().to_string_lossy().into_owned(),
+            caption: String::new(),
+            date: 1,
+            size: data.len() as u64,
+            unique_id: blake3::hash(&data).to_string(),
+        };
+        self.files.push((file.clone(), data));
+        Ok(file)
+    }
+    fn info(&mut self, id: i64) -> Result<DriveFile> {
+        Ok(self
+            .files
+            .get((id - 1) as usize)
+            .context("missing")?
+            .0
+            .clone())
+    }
+    fn download(&mut self, file: &DriveFile, dest: &Path) -> Result<()> {
+        let (current, data) = &self.files[(file.id - 1) as usize];
+        ensure!(current == file);
+        fs::write(dest, data)?;
+        Ok(())
+    }
+}
+
+fn job(root: &Path) -> Result<Job<'_>> {
+    fs::create_dir(root)?;
+    Ok(Job {
+        profile: root,
+        chat: -15,
+        account: 42,
+        limit: (BLOCK_SIZE + BACKUP_OVERHEAD) as u64,
+    })
+}
+
+fn cloud(saved: bool) -> key::Key {
+    key::Key::Cloud {
+        saved,
+        password: zeroize::Zeroizing::new("backup test passphrase".into()),
+    }
+}
+
+#[test]
+fn cloud_key_is_encrypted_before_upload_and_restores_without_local_key() -> Result<()> {
+    for saved in [true, false] {
+        let dir = tempdir()?;
+        let profile = dir.path().join("profile");
+        let job = job(&profile)?;
+        let folder = dir.path().join("docs");
+        fs::create_dir(&folder)?;
+        fs::write(folder.join("input.txt"), b"content")?;
+        let preview = job.preview(&folder)?;
+        let mut store = Store::default();
+        let (result, root) = job.create(
+            &mut store,
+            &folder,
+            cloud(saved),
+            preview["token"].as_str().unwrap(),
+            &mut |_| Ok(()),
+        )?;
+        assert_eq!(store.files.len(), 3);
+        assert_eq!(store.files[0].0.chat_id, job.chat);
+        assert_eq!(root.chat_id, job.chat);
+        assert_eq!(store.files.last().unwrap().0, root);
+        assert_eq!(
+            key::displayed_mode(&root),
+            if saved { "saved" } else { "chat" }
+        );
+        let (key, data) = &store.files[1];
+        let mode = if saved { "saved" } else { "chat" };
+        assert_eq!(root.caption, format!("#TFSBackup1 {mode} {}", key.id));
+        assert_eq!(key.chat_id, if saved { 0 } else { job.chat });
+        assert_eq!(key.name, root.name.replace(".tfsbackup", ".tfswrapped"));
+        assert!(data.starts_with(b"TFSWRP01"));
+        assert_eq!(data.len(), 152);
+        assert!(
+            store
+                .files
+                .iter()
+                .all(|(f, b)| !f.name.ends_with(".tfskey") && !b.starts_with(b"TFSKEY01"))
+        );
+        assert_eq!(fs::read_dir(&profile)?.count(), 0);
+        let dest = dir.path().join("restore");
+        assert!(
+            job.restore(&mut store, &root, cloud(!saved), &dest, &mut |_| Ok(()))
+                .is_err()
+        );
+        assert!(!dest.exists());
+        assert_eq!(
+            job.restore(&mut store, &root, cloud(saved), &dest, &mut |_| Ok(()))?,
+            result
+        );
+        assert_eq!(fs::read(dest.join("input.txt"))?, b"content");
+        assert_eq!(fs::read_dir(&profile)?.count(), 0);
+        assert_eq!(fs::read_dir(dir.path())?.count(), 3);
+    }
+    Ok(())
+}
+
+#[test]
+fn missing_key_confirmation_prevents_catalog_publication() -> Result<()> {
+    let dir = tempdir()?;
+    let profile = dir.path().join("profile");
+    let job = job(&profile)?;
+    let folder = dir.path().join("docs");
+    fs::create_dir(&folder)?;
+    fs::write(folder.join("input.txt"), b"content")?;
+    let preview = job.preview(&folder)?;
+    let mut store = Store {
+        fail_at: Some(1),
+        ..Default::default()
+    };
+    let error = job
+        .create(
+            &mut store,
+            &folder,
+            cloud(true),
+            preview["token"].as_str().unwrap(),
+            &mut |_| Ok(()),
+        )
+        .unwrap_err();
+    assert!(!format!("{error:#}").contains("backup test passphrase"));
+    assert_eq!(store.files.len(), 1);
+    assert!(store.files[0].0.name.ends_with(".tfspart"));
+    assert_eq!(fs::read_dir(&profile)?.count(), 0);
+    let mut store = Store::default();
+    let mut uploads = 0;
+    let status = job.create(
+        &mut store,
+        &folder,
+        cloud(true),
+        preview["token"].as_str().unwrap(),
+        &mut |event| {
+            if event["stage"] == "upload" {
+                uploads += 1;
+            }
+            ensure!(uploads < 3, "cancelled before catalog");
+            Ok(())
+        },
+    );
+    assert!(status.is_err());
+    assert_eq!(store.files.len(), 2);
+    assert!(store.files[1].0.name.ends_with(".tfswrapped"));
+    assert_eq!(fs::read_dir(&profile)?.count(), 0);
+    Ok(())
+}
+
+#[test]
+fn boundaries_nested_empty_and_tamper() -> Result<()> {
+    let dir = tempdir()?;
+    let profile = dir.path().join("profile");
+    let job = job(&profile)?;
+    let source = dir.path().join("docs");
+    let key = dir
+        .path()
+        .join("Backup-1234567890abcdef1234567890abcdef.tfskey");
+    let dest = dir.path().join("restored");
+    fs::create_dir_all(source.join("01/empty"))?;
+    fs::write(source.join("01/zero.txt"), [])?;
+    fs::write(source.join("hidden.tfskey"), b"private")?;
+    fs::write(source.join("02.pdf"), vec![77; BLOCK_SIZE])?;
+    let mut random = vec![0; BLOCK_SIZE + 1];
+    blake3::Hasher::new().finalize_xof().fill(&mut random);
+    fs::write(source.join("01/测试.bin"), &random)?;
+    let plan = job.preview(&source)?;
+    assert_eq!(plan["files"], 3);
+    assert_eq!(plan["skipped"], 1);
+    let mut remote = Store::default();
+    let mut events = vec![];
+    let (result, _) = job.create(
+        &mut remote,
+        &source,
+        key::Key::Local(key.clone()),
+        plan["token"].as_str().unwrap(),
+        &mut |e| {
+            events.push(e);
+            Ok(())
+        },
+    )?;
+    assert_eq!(result["parts"], 2);
+    assert_eq!(
+        result["stored"],
+        remote
+            .files
+            .iter()
+            .map(|(_, data)| data.len())
+            .sum::<usize>()
+    );
+    assert_eq!(remote.files[0].0.size, job.limit);
+    assert!(remote.files[1].0.size < 1024);
+    assert!(events.iter().any(|e| e["stage"] == "upload"));
+    let root = remote.files.last().unwrap().0.clone();
+    assert_eq!(result["catalog"], root.name);
+    assert_eq!(
+        key.with_extension("tfsbackup")
+            .file_name()
+            .unwrap()
+            .to_str()
+            .unwrap(),
+        root.name
+    );
+    assert_eq!(fs::read_dir(&profile)?.count(), 0);
+    let wrong = dir.path().join("wrong.tfskey");
+    BackupCodec::create(&wrong)?;
+    assert!(
+        job.restore(
+            &mut remote,
+            &root,
+            key::Key::Local(wrong.clone()),
+            &dest,
+            &mut |_| Ok(())
+        )
+        .is_err()
+    );
+    remote.files[1].1[17] ^= 1;
+    assert!(
+        job.restore(
+            &mut remote,
+            &root,
+            key::Key::Local(key.clone()),
+            &dest,
+            &mut |_| Ok(())
+        )
+        .is_err()
+    );
+    assert!(!dest.exists());
+    remote.files[1].1[17] ^= 1;
+    let restored = job.restore(
+        &mut remote,
+        &root,
+        key::Key::Local(key.clone()),
+        &dest,
+        &mut |_| Ok(()),
+    )?;
+    assert_eq!(restored, result);
+    assert_eq!(fs::read(dest.join("01/测试.bin"))?, random);
+    assert!(dest.join("01/empty").is_dir());
+    assert_eq!(dest.join("01/zero.txt").metadata()?.len(), 0);
+    assert!(!dest.join("hidden.tfskey").exists());
+    assert!(
+        job.restore(
+            &mut remote,
+            &root,
+            key::Key::Local(key.clone()),
+            &dest,
+            &mut |_| Ok(())
+        )
+        .is_err()
+    );
+    assert_eq!(fs::read_dir(&profile)?.count(), 0);
+    Ok(())
+}
+
+#[test]
+fn stale_preview_wrong_chat_failed_send_and_key_location() -> Result<()> {
+    let dir = tempdir()?;
+    let profile = dir.path().join("profile");
+    let job = job(&profile)?;
+    let source = dir.path().join("docs");
+    fs::create_dir(&source)?;
+    let key = dir.path().join("new.tfskey");
+    let original = source.join("test.zip");
+    fs::write(&original, b"old")?;
+    let plan = job.preview(&source)?;
+    let token = plan["token"].as_str().unwrap();
+    let mut remote = Store::default();
+    assert!(
+        job.create(
+            &mut remote,
+            &source,
+            key::Key::Local(source.join("inside.tfskey")),
+            token,
+            &mut |_| Ok(())
+        )
+        .is_err()
+    );
+    let other = Job { chat: 0, ..job };
+    assert!(
+        other
+            .create(
+                &mut remote,
+                &source,
+                key::Key::Local(key.clone()),
+                token,
+                &mut |_| Ok(())
+            )
+            .is_err()
+    );
+    fs::write(&original, b"changed")?;
+    assert!(
+        job.create(
+            &mut remote,
+            &source,
+            key::Key::Local(key.clone()),
+            token,
+            &mut |_| Ok(())
+        )
+        .is_err()
+    );
+    assert!(!key.exists() && remote.files.is_empty());
+    let plan = job.preview(&source)?;
+    let token = plan["token"].as_str().unwrap();
+    remote.fail_at = Some(1);
+    assert!(
+        job.create(
+            &mut remote,
+            &source,
+            key::Key::Local(key.clone()),
+            token,
+            &mut |_| Ok(())
+        )
+        .is_err()
+    );
+    assert!(key.exists());
+    assert_eq!(remote.files.len(), 1);
+    assert!(remote.files[0].0.name.ends_with(".tfspart"));
+    assert_eq!(fs::read(&original)?, b"changed");
+    assert_eq!(fs::read_dir(&profile)?.count(), 0);
+    Ok(())
+}
+
+#[test]
+fn encrypted_catalog_alone_preserves_empty_entries() -> Result<()> {
+    let dir = tempdir()?;
+    let profile = dir.path().join("profile");
+    let job = job(&profile)?;
+    let source = dir.path().join("docs");
+    fs::create_dir_all(source.join("empty"))?;
+    fs::write(source.join("zero.txt"), [])?;
+    let key = dir.path().join("key.tfskey");
+    let plan = job.preview(&source)?;
+    let mut store = Store::default();
+    let (result, _) = job.create(
+        &mut store,
+        &source,
+        key::Key::Local(key.clone()),
+        plan["token"].as_str().unwrap(),
+        &mut |_| Ok(()),
+    )?;
+    assert_eq!(result["parts"], 0);
+    assert_eq!(store.files.len(), 1);
+    let root = store.files[0].0.clone();
+    let dest = dir.path().join("recovered");
+    job.restore(
+        &mut store,
+        &root,
+        key::Key::Local(key.clone()),
+        &dest,
+        &mut |_| Ok(()),
+    )?;
+    assert!(dest.join("empty").is_dir());
+    assert_eq!(fs::metadata(dest.join("zero.txt"))?.len(), 0);
+    Ok(())
+}
+
+#[test]
+fn invalid_catalog_cannot_escape_or_cross_part_boundary() {
+    let mut catalog = Catalog {
+        version: 1,
+        account: 3,
+        chat: 0,
+        tag: String::new(),
+        skipped: 0,
+        entries: vec![Entry {
+            path: "../bad".into(),
+            directory: false,
+            size: 1,
+            blocks: vec![Block {
+                hash: "a".repeat(64),
+                stored: 42,
+            }],
+        }],
+        parts: vec![Part {
+            id: 1,
+            size: 42,
+            uid: "x".into(),
+        }],
+    };
+    assert!(catalog.validate().is_err());
+    catalog.entries[0].path = "good.pdf".into();
+    assert_eq!(catalog.validate().unwrap(), 1);
+    catalog.parts[0].size = 41;
+    assert!(catalog.validate().is_err());
+}
+
+#[test]
+fn skipped_files_and_an_empty_subfolder_cannot_produce_a_false_success() -> Result<()> {
+    let dir = tempdir()?;
+    let profile = dir.path().join("profile");
+    let job = job(&profile)?;
+    let folder = dir.path().join("data");
+    fs::create_dir_all(folder.join("empty"))?;
+    fs::write(folder.join("private.tfskey"), b"ignored")?;
+    assert!(job.preview(&folder).is_err());
+    Ok(())
+}
+
+#[test]
+fn missing_volume_never_publishes_partial_restore() -> Result<()> {
+    let dir = tempdir()?;
+    let profile = dir.path().join("profile");
+    let job = job(&profile)?;
+    let folder = dir.path().join("files");
+    fs::create_dir(&folder)?;
+    fs::write(folder.join("file.txt"), b"must not disappear")?;
+    let token = job.preview(&folder)?;
+    let key = dir.path().join("recovery.tfskey");
+    let mut store = Store::default();
+    let (_, catalog) = job.create(
+        &mut store,
+        &folder,
+        key::Key::Local(key.clone()),
+        token["token"].as_str().unwrap(),
+        &mut |_| Ok(()),
+    )?;
+    store.files[0].0.id = 0;
+    let dest = dir.path().join("restored");
+    assert!(
+        job.restore(
+            &mut store,
+            &catalog,
+            key::Key::Local(key),
+            &dest,
+            &mut |_| Ok(())
+        )
+        .is_err()
+    );
+    assert!(!dest.exists());
+    assert_eq!(fs::read(folder.join("file.txt"))?, b"must not disappear");
+    Ok(())
+}

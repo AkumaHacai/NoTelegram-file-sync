@@ -1,0 +1,1228 @@
+//! A confirmed folder publishes ordinary documents. Only our own tagged messages
+//! in Saved Messages are eligible for automatic downloads. No mirrored deletions.
+use super::files;
+use crate::paths;
+use anyhow::{Context, Result, ensure};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs::{self, File, Metadata};
+use std::io::{BufRead, BufReader, BufWriter, Seek, Write};
+use std::path::{Path, PathBuf};
+use std::time::UNIX_EPOCH;
+use tfs_telegram::{DriveFile, DrivePage, Session};
+
+#[cfg(test)]
+mod tests;
+
+const MAX_ENTRIES: usize = 100_000;
+const MAX_CAPTION: usize = 1024;
+const PREFIX: &str = "#TFS1 ";
+
+trait Drive {
+    fn group_page(&mut self, before: Option<i64>) -> Result<DrivePage>;
+    fn missing(&mut self, ids: &[i64]) -> Result<BTreeSet<i64>>;
+    fn page(&mut self, before: Option<i64>) -> Result<DrivePage>;
+    fn send(
+        &mut self,
+        path: &Path,
+        caption: &str,
+        checkpoint: &mut dyn FnMut() -> Result<()>,
+    ) -> Result<DriveFile>;
+    fn download(&mut self, file: &DriveFile, dest: &Path) -> Result<()>;
+}
+
+impl Drive for Session {
+    fn group_page(&mut self, before: Option<i64>) -> Result<DrivePage> {
+        self.drive_catalog(before, "", true)
+    }
+    fn missing(&mut self, ids: &[i64]) -> Result<BTreeSet<i64>> {
+        self.drive_missing(ids)
+    }
+    fn page(&mut self, before: Option<i64>) -> Result<DrivePage> {
+        self.drive_sync_page(before)
+    }
+
+    fn send(
+        &mut self,
+        path: &Path,
+        caption: &str,
+        checkpoint: &mut dyn FnMut() -> Result<()>,
+    ) -> Result<DriveFile> {
+        self.drive_send_sync(path, caption, checkpoint)
+    }
+
+    fn download(&mut self, file: &DriveFile, dest: &Path) -> Result<()> {
+        self.drive_download(file, dest)
+    }
+}
+
+// Watcher batches only publish stable, untracked relative paths. Reuse the
+// sync journal and proof of delivery without changing the UI search or pulling
+// other documents from Saved Messages into an existing cloud root.
+pub(super) fn import(
+    session: &mut Session,
+    profile: &Path,
+    chat: i64,
+    folder: &Path,
+    paths: Vec<String>,
+    seen: &mut std::collections::HashMap<i64, DriveFile>,
+    report: &mut dyn FnMut(Value) -> Result<()>,
+) -> Result<Value> {
+    ensure!(
+        session.drive_target_id() == chat && (1..=64).contains(&paths.len()),
+        "Проверьте папку и чат"
+    );
+    let account = session.user_id();
+    let root = import_root(folder, profile, account)?;
+    let label = root
+        .file_name()
+        .and_then(|n| n.to_str())
+        .context("Выберите папку")?;
+    let mut batch: BTreeMap<String, i64> = paths.into_iter().map(|p| (p, 0)).collect();
+    let limit = session.drive_limit()?.saturating_mul(4096);
+    let result = run_progress(
+        session,
+        profile,
+        account,
+        chat,
+        &root,
+        Policy {
+            limit,
+            repair: true,
+            imports: Some(&mut batch),
+        },
+        report,
+    )?;
+    let mut files = Vec::new();
+    for (relative, id) in batch {
+        if id == 0 {
+            continue;
+        }
+        let file = session.drive_info(id)?;
+        if let Some(remote) = parse_in(label, chat, file)
+            && remote.relative == relative
+            && let Some(doc) = super::cloud::original(&remote.file, chat)
+        {
+            files.push(json!({"relative":relative,"doc":doc}));
+            seen.insert(id, remote.file);
+        }
+    }
+    Ok(json!({"ok":true,"files":files,"conflicts":result["conflicts"]}))
+}
+
+struct Policy<'a> {
+    imports: Option<&'a mut BTreeMap<String, i64>>,
+    limit: u64,
+    repair: bool,
+}
+
+pub(super) fn reconcile(
+    session: &mut Session,
+    profile: &Path,
+    chat: i64,
+    folder: &Path,
+    repair: bool,
+    report: &mut dyn FnMut(Value) -> Result<()>,
+) -> Result<Value> {
+    ensure!(
+        session.drive_target_id() == chat,
+        "Изменился получатель синхронизации"
+    );
+    let account = session.user_id();
+    let limit = session.drive_limit()?.saturating_mul(4096);
+    run_progress(
+        session,
+        profile,
+        account,
+        chat,
+        folder,
+        Policy {
+            limit,
+            repair,
+            imports: None,
+        },
+        report,
+    )
+}
+
+#[derive(Default, Deserialize, Serialize)]
+struct Index {
+    // Independent of sent IDs: a successful upload may not yet be searchable.
+    cursor: i64,
+    records: BTreeMap<String, Record>,
+}
+
+#[derive(Deserialize, Serialize, PartialEq)]
+struct Record {
+    id: i64,
+    remote: String,
+    local: String,
+    size: u64,
+    modified: Option<u64>,
+}
+
+impl Record {
+    fn conflict(&self) -> bool {
+        self.local != self.remote || self.id == 0
+    }
+}
+
+fn timestamp(meta: &Metadata) -> Option<u64> {
+    meta.modified()
+        .ok()?
+        .duration_since(UNIX_EPOCH)
+        .ok()?
+        .as_nanos()
+        .try_into()
+        .ok()
+}
+
+impl Index {
+    fn load(path: &Path) -> Result<Self> {
+        let meta = match fs::symlink_metadata(path) {
+            Ok(meta) => meta,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Self::default()),
+            Err(e) => return Err(e.into()),
+        };
+        ensure!(
+            meta.is_file() && !unsafe_meta(&meta) && meta.len() <= 64 * 1024 * 1024,
+            "Недопустимый индекс синхронизации"
+        );
+        let index: Self = serde_json::from_reader(BufReader::new(File::open(path)?))
+            .context("Повреждён индекс синхронизации. Передача приостановлена")?;
+        ensure!(
+            index.records.len() <= MAX_ENTRIES && index.cursor >= 0,
+            "Недопустимый индекс синхронизации"
+        );
+        Ok(index)
+    }
+
+    fn store(&self, path: &Path) -> Result<()> {
+        let mut temp = tempfile::NamedTempFile::new_in(path.parent().context("Нет профиля")?)?;
+        {
+            let mut writer = BufWriter::new(temp.as_file_mut());
+            serde_json::to_writer(&mut writer, self)?;
+            writer.flush()?;
+        }
+        temp.as_file().sync_all()?;
+        temp.persist(path).map_err(|e| e.error)?;
+        Ok(())
+    }
+}
+
+// Two small durable lines per upload avoid rewriting the whole index for every
+// document in a large folder. A torn final line never proves delivery.
+struct Journal {
+    path: PathBuf,
+    file: Option<File>,
+}
+
+impl Journal {
+    fn recover(path: &Path, index: &mut Index) -> Result<Self> {
+        let journal = Self {
+            path: path.with_extension("log"),
+            file: None,
+        };
+        if journal.path.try_exists()? {
+            let meta = fs::symlink_metadata(&journal.path)?;
+            ensure!(
+                meta.is_file() && !unsafe_meta(&meta) && meta.len() <= 128 * 1024 * 1024,
+                "Недопустимый журнал синхронизации"
+            );
+            if meta.len() > 0 {
+                let mut reader = BufReader::new(File::open(&journal.path)?);
+                let mut line = Vec::new();
+                while reader.read_until(b'\n', &mut line)? > 0 && line.ends_with(b"\n") {
+                    let (id, record): (String, Record) =
+                        serde_json::from_slice(&line).context("Повреждён журнал синхронизации")?;
+                    index.records.insert(id, record);
+                    ensure!(
+                        index.records.len() <= MAX_ENTRIES,
+                        "Переполнен индекс синхронизации"
+                    );
+                    line.clear();
+                }
+                index.store(path)?;
+                File::create(&journal.path)?.sync_all()?;
+            }
+        }
+        Ok(journal)
+    }
+
+    fn save(&mut self, id: &str, record: &Record) -> Result<()> {
+        if self.file.is_none() {
+            self.file = Some(
+                fs::OpenOptions::new()
+                    .create(true)
+                    .write(true)
+                    .truncate(true)
+                    .open(&self.path)?,
+            );
+        }
+        let file = self.file.as_mut().context("Нет журнала синхронизации")?;
+        let mut bytes = serde_json::to_vec(&(id, record))?;
+        bytes.push(b'\n');
+        file.write_all(&bytes)?;
+        file.sync_all()?;
+        Ok(())
+    }
+
+    fn clear(self) -> Result<()> {
+        if let Some(file) = self.file {
+            file.set_len(0)?;
+            file.sync_all()?;
+        }
+        Ok(())
+    }
+}
+
+fn unsafe_meta(meta: &Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        // Hidden, system, reparse point, offline or recall-on-access.
+        meta.file_attributes() & (0x2 | 0x4 | 0x400 | 0x1000 | 0x40000 | 0x400000) != 0
+    }
+    #[cfg(not(windows))]
+    meta.is_symlink()
+}
+
+pub(super) fn allowed(name: &str) -> bool {
+    if files::validate_name(name).is_err() || name.starts_with(['.', '~', '$']) {
+        return false;
+    }
+    let lower = name.to_ascii_lowercase();
+    !matches!(
+        lower.as_str(),
+        "appdata"
+            | "programdata"
+            | "program files"
+            | "program files (x86)"
+            | "windows"
+            | "system volume information"
+            | "desktop.ini"
+            | "thumbs.db"
+            | "node_modules"
+            | "tdata"
+            | "tfs-desktop"
+            | "tfs-agent"
+            | "tfs-telegram"
+            | "tfs-telegram-test"
+            | "tdlib-prod"
+            | "tdlib-test"
+            | "id_rsa"
+            | "id_dsa"
+            | "id_ed25519"
+            | "id_ecdsa"
+            | "credentials"
+            | "login data"
+            | "login data-journal"
+            | "cookies"
+            | "cookies-journal"
+            | "web data"
+            | "logins.json"
+            | "secrets.json"
+            | "credentials.json"
+    ) && !lower.rsplit_once('.').is_some_and(|(_, ext)| {
+        matches!(
+            ext,
+            "key"
+                | "pem"
+                | "pfx"
+                | "p12"
+                | "kdbx"
+                | "session"
+                | "sqlite"
+                | "sqlite-wal"
+                | "sqlite-shm"
+                | "db"
+                | "rdp"
+                | "ovpn"
+                | "ppk"
+                | "dpapi"
+                | "tdbinlog"
+                | "tfskey"
+                | "tfschunk"
+                | "tfsjoin"
+                | "tfspart"
+                | "tfsbackup"
+                | "tfslink"
+                | "tfswrapped"
+                | "tfs"
+                | "tfs-lock"
+                | "tmp"
+                | "crdownload"
+                | "part"
+                | "lnk"
+                | "url"
+                | "exe"
+                | "com"
+                | "bat"
+                | "cmd"
+                | "vbs"
+                | "ps1"
+                | "scr"
+                | "msi"
+                | "dll"
+        )
+    })
+}
+
+// Keep each directory component pinned across a send or save. Never traverse a
+// junction while constructing the subdirectories named in an untrusted caption.
+pub(super) fn pin(dir: &Path) -> Result<File> {
+    pin_directory(dir, false)
+}
+
+#[cfg(windows)]
+fn is_cloud_directory(file: &File) -> bool {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_ATTRIBUTE_TAG_INFO, FileAttributeTagInfo, GetFileInformationByHandleEx,
+    };
+    let mut tag = FILE_ATTRIBUTE_TAG_INFO::default();
+    // SAFETY: the handle stays open and tag is a correctly sized output buffer.
+    let ok = unsafe {
+        GetFileInformationByHandleEx(
+            file.as_raw_handle(),
+            FileAttributeTagInfo,
+            (&raw mut tag).cast(),
+            std::mem::size_of_val(&tag) as u32,
+        )
+    };
+    ok != 0
+        && tag.FileAttributes & 0x410 == 0x410
+        && tag.FileAttributes & 6 == 0
+        && tag.ReparseTag & 0xffff0fff == 0x9000001a
+}
+
+#[cfg(not(windows))]
+fn is_cloud_directory(_: &File) -> bool {
+    false
+}
+
+fn pin_directory(dir: &Path, allow_cloud: bool) -> Result<File> {
+    let mut options = fs::OpenOptions::new();
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        // FILE_READ_ATTRIBUTES, FILE_SHARE_READ, BACKUP_SEMANTICS | OPEN_REPARSE_POINT.
+        options
+            .access_mode(0x80)
+            .share_mode(1)
+            .custom_flags(0x0200_0000 | 0x0020_0000);
+    }
+    #[cfg(not(windows))]
+    options.read(true);
+    let handle = options.open(dir)?;
+    let meta = handle.metadata()?;
+    ensure!(
+        meta.is_dir() && (!unsafe_meta(&meta) || allow_cloud && is_cloud_directory(&handle)),
+        "Недоступная или скрытая папка"
+    );
+    Ok(handle)
+}
+
+fn destination(root: &Path, relative: &str, create: bool) -> Result<(PathBuf, Vec<File>)> {
+    let mut path = root.to_path_buf();
+    let mut pins = Vec::new();
+    if let Some((parent, _)) = relative.rsplit_once('/') {
+        for component in parent.split('/') {
+            path.push(component);
+            if create && !path.try_exists()? {
+                fs::create_dir(&path)?;
+            }
+            pins.push(pin(&path)?);
+            ensure!(
+                paths::resolve(&path)? == path,
+                "Неоднозначный путь синхронизации"
+            );
+        }
+    }
+    Ok((path, pins))
+}
+
+fn import_path(root: &Path, relative: &str) -> Result<(PathBuf, Vec<File>)> {
+    let mut pins = Vec::new();
+    let mut path = root.to_path_buf();
+    let mut components = relative.split('/').peekable();
+    while let Some(component) = components.next() {
+        ensure!(allowed(component), "Недопустимый путь");
+        path.push(component);
+        if components.peek().is_some() {
+            pins.push(pin(&path)?);
+        }
+    }
+    ensure!(
+        path.starts_with(root) && path.canonicalize()? == path,
+        "Путь изменился"
+    );
+    Ok((path, pins))
+}
+
+fn key(name: &str) -> String {
+    blake3::hash(name.to_uppercase().as_bytes())
+        .to_hex()
+        .to_string()
+}
+
+fn digest(mut file: File) -> Result<String> {
+    // files::source checks a magic prefix, leaving the cursor past it.
+    file.rewind()?;
+    Ok(blake3::Hasher::new()
+        .update_reader(file)?
+        .finalize()
+        .to_hex()
+        .to_string())
+}
+
+fn caption(root: &str, relative: &str, hash: &str) -> String {
+    format!("{PREFIX}{hash}\n{root}/{relative}")
+}
+
+struct Remote {
+    relative: String,
+    hash: String,
+    file: DriveFile,
+}
+
+// Expose the authenticated tree as display metadata only. Never resolve a
+// caption against the user's filesystem when rendering or renaming a file.
+pub(super) fn tree_path(file: &DriveFile) -> Option<&str> {
+    let (header, path) = file.caption.split_once('\n')?;
+    if !file.mine
+        || !(header.starts_with(PREFIX) || header.starts_with("#TFSVersion1_"))
+        || header
+            .split_whitespace()
+            .next_back()
+            .is_none_or(|s| blake3::Hash::from_hex(s).is_err())
+        || !path.contains('/')
+        || path.rsplit('/').next()? != file.name
+        || path.split('/').count() > 65
+        || !path.split('/').all(allowed)
+    {
+        return None;
+    }
+    Some(path)
+}
+
+fn parse(root: &str, file: DriveFile) -> Option<Remote> {
+    parse_in(root, 0, file)
+}
+
+fn parse_in(root: &str, chat: i64, file: DriveFile) -> Option<Remote> {
+    let (hash, path) = file.caption.strip_prefix(PREFIX)?.split_once('\n')?;
+    let (folder, relative) = path.split_once('/')?;
+    if file.chat_id != chat
+        || !file.mine
+        || file.id <= 0
+        || file.caption.encode_utf16().count() > MAX_CAPTION
+        || folder != root
+        || relative.rsplit('/').next()? != file.name
+        || !relative.split('/').all(allowed)
+        || relative.split('/').count() > 64
+        || hash.len() != 64
+        || !hash
+            .bytes()
+            .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase())
+    {
+        return None;
+    }
+    Some(Remote {
+        relative: relative.into(),
+        hash: hash.into(),
+        file,
+    })
+}
+
+fn changes(
+    drive: &mut impl Drive,
+    root: &str,
+    cursor: i64,
+) -> Result<(i64, BTreeMap<String, Remote>)> {
+    let mut changes = BTreeMap::<String, Remote>::new();
+    let mut high = cursor;
+    let mut before = None;
+    loop {
+        let page = drive.page(before)?;
+        for file in page.files {
+            high = high.max(file.id);
+            if let Some(item) = parse(root, file) {
+                let id = key(&item.relative);
+                if changes
+                    .get(&id)
+                    .is_none_or(|older| older.file.id < item.file.id)
+                {
+                    changes.insert(id, item);
+                    ensure!(
+                        changes.len() <= MAX_ENTRIES,
+                        "Слишком много документов в папке"
+                    );
+                }
+            }
+        }
+        // Revisit a whole page so slightly delayed search indexing is harmless.
+        let Some(next) = page.next.filter(|&n| n > cursor) else {
+            break;
+        };
+        ensure!(
+            before.is_none_or(|old| next < old),
+            "Повтор страницы Telegram"
+        );
+        before = Some(next);
+    }
+    Ok((high, changes))
+}
+
+#[derive(Default)]
+struct Stats {
+    unresolved_cloud: bool,
+    collisions: BTreeSet<String>,
+    uploaded: u64,
+    downloaded: u64,
+    conflicts: u64,
+    skipped: u64,
+}
+
+struct Local {
+    relative: String,
+    size: u64,
+    modified: Option<u64>,
+}
+
+fn scan(
+    root: &Path,
+    stats: &mut Stats,
+    mut directory: impl FnMut(&str),
+) -> Result<BTreeMap<String, Local>> {
+    let mut found = BTreeMap::new();
+    let mut dirs = vec![(root.to_path_buf(), String::new())];
+    let mut count = 0;
+    while let Some((path, parent)) = dirs.pop() {
+        let _dir = pin(&path)?;
+        ensure!(paths::resolve(&path)? == path, "Каталог изменился");
+        for item in fs::read_dir(path)? {
+            count += 1;
+            ensure!(
+                count <= MAX_ENTRIES,
+                "Для синхронизации выберите папку до 100 000 элементов"
+            );
+            let item = item?;
+            let meta = item.metadata()?;
+            #[cfg(windows)]
+            {
+                use std::os::windows::fs::MetadataExt;
+                // A cloud placeholder may already be hydrated, but the
+                // ordinary reader still cannot safely follow its reparse tag.
+                stats.unresolved_cloud |=
+                    meta.file_attributes() & (0x400 | 0x1000 | 0x40000 | 0x400000) != 0;
+            }
+            let Some(name) = item
+                .file_name()
+                .to_str()
+                .filter(|n| allowed(n))
+                .map(str::to_owned)
+            else {
+                stats.skipped += 1;
+                continue;
+            };
+            let relative = if parent.is_empty() {
+                name
+            } else {
+                format!("{parent}/{name}")
+            };
+            if unsafe_meta(&meta) || relative.split('/').count() > 64 {
+                stats.skipped += 1;
+            } else if meta.is_dir() {
+                directory(&relative);
+                dirs.push((item.path(), relative));
+            } else if meta.is_file() {
+                ensure!(
+                    found
+                        .insert(
+                            key(&relative),
+                            Local {
+                                relative,
+                                size: meta.len(),
+                                modified: timestamp(&meta),
+                            }
+                        )
+                        .is_none(),
+                    "Имена файлов неоднозначны для Windows"
+                );
+            } else {
+                stats.skipped += 1;
+            }
+        }
+    }
+    Ok(found)
+}
+
+pub(super) fn checked_root(folder: &Path, profile: &Path, account: i64) -> Result<PathBuf> {
+    check_root(files::selection(folder)?, profile, account)
+}
+
+fn import_root(folder: &Path, profile: &Path, account: i64) -> Result<PathBuf> {
+    ensure!(folder.is_absolute(), "Выберите папку");
+    // Only the confirmed CF root itself may have a cloud tag. All ancestors,
+    // nested directories and new leaves must still be ordinary entries.
+    let parent = paths::resolve(folder.parent().context("Выберите папку")?)?;
+    let root = parent.join(folder.file_name().context("Выберите папку")?);
+    let _guard = pin_directory(&root, true)?;
+    ensure!(root.canonicalize()? == root, "Каталог изменился");
+    check_root(files::validate_selection(root)?, profile, account)
+}
+
+fn check_root(root: PathBuf, profile: &Path, account: i64) -> Result<PathBuf> {
+    let profile = paths::resolve(profile)?;
+    root.file_name()
+        .and_then(|s| s.to_str())
+        .filter(|s| allowed(s))
+        .context("Выберите отдельную папку с документами")?;
+    ensure!(
+        account > 0 && !paths::overlaps(&root, &profile),
+        "Проверьте аккаунт и папку"
+    );
+    #[cfg(windows)]
+    {
+        // Test folders and explicitly chosen temporary folders may be under
+        // LocalAppData\Temp. Other application profiles must remain private.
+        let temporary = std::env::temp_dir().canonicalize().ok();
+        for var in ["LOCALAPPDATA", "APPDATA", "PROGRAMDATA", "SystemRoot"] {
+            if let Some(path) =
+                std::env::var_os(var).and_then(|p| PathBuf::from(p).canonicalize().ok())
+            {
+                let under_temp = var == "LOCALAPPDATA"
+                    && temporary
+                        .as_ref()
+                        .is_some_and(|p| root.starts_with(p) && root != *p);
+                ensure!(
+                    under_temp || !paths::overlaps(&root, &path),
+                    "Нельзя синхронизировать системные каталоги и профили приложений"
+                );
+            }
+        }
+    }
+    for ancestor in root.ancestors().skip(1).filter_map(Path::file_name) {
+        let name = ancestor.to_string_lossy().to_ascii_lowercase();
+        ensure!(
+            !matches!(
+                name.as_str(),
+                ".ssh"
+                    | ".gnupg"
+                    | ".aws"
+                    | ".azure"
+                    | ".git"
+                    | ".env"
+                    | ".config"
+                    | ".codex"
+                    | "tdata"
+                    | "tdlib-prod"
+                    | "tdlib-test"
+                    | "tfs-agent"
+            ),
+            "Нельзя синхронизировать служебную папку"
+        );
+    }
+    Ok(root)
+}
+
+pub(super) fn backup_items(root: &Path) -> Result<(Vec<tfs_agent::Item>, u64)> {
+    let mut stats = Stats::default();
+    let mut items = Vec::new();
+    let files = scan(root, &mut stats, |path| {
+        items.push(tfs_agent::Item {
+            path: path.into(),
+            directory: true,
+            size: 0,
+            modified_ns: None,
+        })
+    })?;
+    ensure!(
+        !stats.unresolved_cloud,
+        "Копия остановлена. Подключите облачную папку в TFS или выберите папку без ссылок."
+    );
+    ensure!(
+        !files.is_empty() || stats.skipped == 0,
+        "В папке нет доступных данных для Backup."
+    );
+    items.extend(files.into_values().map(|f| tfs_agent::Item {
+        path: f.relative,
+        directory: false,
+        size: f.size,
+        modified_ns: f.modified,
+    }));
+    items.sort_unstable_by(|a, b| a.path.cmp(&b.path));
+    Ok((items, stats.skipped))
+}
+
+// Compare only the selected account's own documents already seen in the
+// current chat. A filename/size match on its own does not prove delivery.
+pub(super) fn compare<'a>(
+    profile: &Path,
+    account: i64,
+    chat: i64,
+    folder: &Path,
+    seen: impl Iterator<Item = &'a DriveFile>,
+    receipt: impl Fn(&DriveFile) -> Option<String>,
+) -> Result<Value> {
+    let root = checked_root(folder, profile, account)?;
+    let _pin = pin(&root)?;
+    let label = root
+        .file_name()
+        .and_then(|n| n.to_str())
+        .context("Выберите папку")?;
+    let identity = key(&format!(
+        "{account}/{chat}/{}",
+        root.to_str().context("Выберите папку")?
+    ));
+    let index = Index::load(&profile.join(format!("sync-v1-{identity}.json")))?;
+    let mut stats = Stats::default();
+    let local = scan(&root, &mut stats, |_| {})?;
+    let mut remote = BTreeMap::new();
+    for file in seen.filter(|f| f.mine && f.chat_id == chat && f.id > 0 && allowed(&f.name)) {
+        let mut hash = receipt(file);
+        let mut path = file.name.as_str();
+        if let Some(tag) = file.caption.strip_prefix(PREFIX) {
+            let Some((sum, full)) = tag.split_once('\n') else {
+                continue;
+            };
+            let Some((base, relative)) = full.split_once('/') else {
+                continue;
+            };
+            if base != label
+                || relative.rsplit('/').next() != Some(&file.name)
+                || blake3::Hash::from_hex(sum).is_err()
+            {
+                continue;
+            }
+            path = relative;
+            hash = Some(sum.to_owned());
+        } else if file.caption.starts_with("#TFSVersion1_")
+            && let Some(sum) = file
+                .caption
+                .lines()
+                .next()
+                .and_then(|line| line.split_whitespace().next_back())
+            && blake3::Hash::from_hex(sum).is_ok()
+        {
+            if let Some(full) = tree_path(file) {
+                let Some((base, relative)) = full.split_once('/') else {
+                    continue;
+                };
+                if base != label {
+                    continue;
+                }
+                path = relative;
+            }
+            hash = Some(sum.to_owned());
+        }
+        let entry = remote.entry(key(path)).or_insert((file, hash.clone()));
+        if file.id > entry.0.id {
+            *entry = (file, hash);
+        }
+    }
+    let mut entries = Vec::new();
+    for (id, item) in local {
+        let mut message = 0;
+        let mut state = match index.records.get(&id) {
+            Some(record) if !record.conflict() => "indexed",
+            Some(_) => "unknown",
+            None => "local",
+        };
+        if let Some((file, hash)) = remote.get(&id) {
+            message = file.id;
+            state = if item.size != file.size {
+                "changed"
+            } else if let Some(expected) = hash {
+                let read = || -> Result<String> {
+                    let (parent, _pins) = destination(&root, &item.relative, false)?;
+                    let (path, input) = files::source(&parent.join(&file.name))?;
+                    ensure!(path.starts_with(&root), "Путь изменился");
+                    digest(input)
+                };
+                match read() {
+                    Ok(actual) if &actual == expected => "synced",
+                    Ok(_) => "changed",
+                    Err(_) => "unknown",
+                }
+            } else {
+                "similar"
+            };
+        }
+        entries.push(
+            json!({"relative":item.relative,"size":item.size,"message":message,"state":state,
+            "date":item.modified.unwrap_or_default()/1_000_000_000}),
+        );
+    }
+    Ok(json!({"ok":true,"entries":entries,"skipped":stats.skipped}))
+}
+
+#[cfg(test)]
+fn run(
+    drive: &mut impl Drive,
+    profile: &Path,
+    account: i64,
+    chat: i64,
+    folder: &Path,
+    limit: u64,
+) -> Result<Value> {
+    run_progress(
+        drive,
+        profile,
+        account,
+        chat,
+        folder,
+        Policy {
+            limit,
+            repair: false,
+            imports: None,
+        },
+        &mut |_| Ok(()),
+    )
+}
+
+// A group is push-only. Never pass group documents to the download loop.
+// Look for replacement messages even if the local index is stale or lost.
+fn audit_group(
+    drive: &mut impl Drive,
+    chat: i64,
+    label: &str,
+    local: &BTreeMap<String, Local>,
+    index: &mut Index,
+    stats: &mut Stats,
+) -> Result<BTreeMap<String, Remote>> {
+    let mut before = None;
+    let mut tagged = BTreeMap::<String, Remote>::new();
+    let mut other = BTreeSet::new();
+    let mut pages = 0;
+    loop {
+        pages += 1;
+        ensure!(pages <= 10_000, "Не удалось проверить всю историю группы");
+        let page = drive.group_page(before)?;
+        for file in page.files {
+            if file.chat_id != chat || !file.mine || file.id <= 0 {
+                continue;
+            }
+            if file.caption.starts_with(PREFIX) {
+                if let Some(item) = parse_in(label, chat, file) {
+                    let k = key(&item.relative);
+                    if local.contains_key(&k)
+                        && tagged.get(&k).is_none_or(|x| x.file.id < item.file.id)
+                    {
+                        tagged.insert(k, item);
+                    }
+                }
+            } else {
+                let k = key(&file.name);
+                if local.get(&k).is_some_and(|x| x.size == file.size) {
+                    other.insert(k);
+                }
+            }
+        }
+        let Some(next) = page.next else { break };
+        ensure!(
+            next > 0 && before.is_none_or(|old| next < old),
+            "Повтор страницы Telegram"
+        );
+        before = Some(next);
+    }
+    let ids: Vec<_> = index
+        .records
+        .iter()
+        .filter(|(k, r)| {
+            local.contains_key(*k)
+                && !r.conflict()
+                && tagged.get(*k).is_none_or(|item| item.file.id < r.id)
+        })
+        .map(|(_, r)| r.id)
+        .collect();
+    let missing = if ids.is_empty() {
+        BTreeSet::new()
+    } else {
+        drive.missing(&ids)?
+    };
+    // Remove stale links only in memory. An upload must be acknowledged
+    // and checkpointed before replacing the persisted index entry.
+    index
+        .records
+        .retain(|k, r| !local.contains_key(k) || !missing.contains(&r.id) || r.conflict());
+    for k in other {
+        if !tagged.contains_key(&k) && !index.records.contains_key(&k) {
+            // An untagged same-size file may be a manual upload. No hash proof:
+            // flag the collision instead of guessing or silently duplicating it.
+            stats.conflicts += 1;
+            stats.collisions.insert(k);
+        }
+    }
+    Ok(tagged)
+}
+
+fn run_progress(
+    drive: &mut impl Drive,
+    profile: &Path,
+    account: i64,
+    chat: i64,
+    folder: &Path,
+    Policy {
+        limit,
+        repair,
+        mut imports,
+    }: Policy<'_>,
+    report: &mut dyn FnMut(Value) -> Result<()>,
+) -> Result<Value> {
+    let root = if imports.is_some() {
+        import_root(folder, profile, account)?
+    } else {
+        checked_root(folder, profile, account)?
+    };
+    let profile = paths::resolve(profile)?;
+    let label = root
+        .file_name()
+        .and_then(|s| s.to_str())
+        .context("Неверное имя папки")?;
+    let _root = pin_directory(&root, imports.is_some())?;
+    let identity = key(&format!(
+        "{account}/{chat}/{}",
+        root.to_str().context("Неверный путь папки")?
+    ));
+    let path = profile.join(format!("sync-v1-{identity}.json"));
+    let mut index = Index::load(&path)?;
+    let mut journal = Journal::recover(&path, &mut index)?;
+    let mut stats = Stats::default();
+    // Enumerate and check the whole selection before any upload, including the first one.
+    let local = if let Some(batch) = imports.as_deref() {
+        let mut found = BTreeMap::new();
+        for relative in batch.keys() {
+            if relative.split('/').count() > 64 || !relative.split('/').all(allowed) {
+                continue;
+            }
+            let Ok((file, _pins)) = import_path(&root, relative) else {
+                continue;
+            };
+            let Ok(meta) = fs::symlink_metadata(&file) else {
+                continue;
+            };
+            if meta.is_file() && !unsafe_meta(&meta) {
+                found.insert(
+                    key(relative),
+                    Local {
+                        relative: relative.clone(),
+                        size: meta.len(),
+                        modified: timestamp(&meta),
+                    },
+                );
+            }
+        }
+        found
+    } else {
+        scan(&root, &mut stats, |_| {})?
+    };
+    let (cursor, mut remote) = if imports.is_some() {
+        let tagged = if local.is_empty() {
+            BTreeMap::new()
+        } else {
+            audit_group(drive, chat, label, &local, &mut index, &mut stats)?
+        };
+        (index.cursor, tagged)
+    } else if chat == 0 {
+        changes(drive, label, index.cursor)?
+    } else if repair || local.keys().any(|k| !index.records.contains_key(k)) {
+        (
+            0,
+            audit_group(drive, chat, label, &local, &mut index, &mut stats)?,
+        )
+    } else {
+        (0, BTreeMap::new())
+    };
+    let mut dirty = false;
+    let mut retry_page = false;
+    for (id, item) in local {
+        if stats.collisions.contains(&id) {
+            continue;
+        }
+        let relative = item.relative;
+        let incoming = remote.remove(&id);
+        if item.size > limit || item.size == 0 {
+            stats.skipped += 1;
+            retry_page |= incoming.is_some();
+            continue;
+        }
+        let old = index.records.get(&id);
+        let newer = incoming.filter(|item| {
+            old.is_none_or(|r| {
+                item.file.id > r.id || (item.file.id == r.id && item.hash != r.remote)
+            })
+        });
+        if let Some(record) = old
+            && imports.is_none()
+            && newer.is_none()
+            && item.modified.is_some()
+            && record.modified == item.modified
+            && record.size == item.size
+        {
+            stats.conflicts += u64::from(record.conflict());
+            continue;
+        }
+        let candidate = if imports.is_some() {
+            import_path(&root, &relative)
+        } else {
+            destination(&root, &relative, false).map(|(dir, pins)| {
+                (
+                    dir.join(relative.rsplit('/').next().unwrap_or_default()),
+                    pins,
+                )
+            })
+        };
+        let Ok((file, _pins)) = candidate else {
+            stats.skipped += 1;
+            retry_page |= newer.is_some();
+            continue;
+        };
+        let meta = fs::symlink_metadata(&file)?;
+        if !meta.is_file()
+            || unsafe_meta(&meta)
+            || meta.len() == 0
+            || meta.len() > limit
+            || PREFIX.len() + 66 + label.encode_utf16().count() + relative.encode_utf16().count()
+                > MAX_CAPTION
+        {
+            stats.skipped += 1;
+            retry_page |= newer.is_some();
+            continue;
+        }
+        let source = if imports.is_some() {
+            files::checked_source(&file).map(|guard| (file, guard))
+        } else {
+            files::source(&file)
+        };
+        let Ok((file, guard)) = source else {
+            stats.skipped += 1;
+            retry_page |= newer.is_some();
+            continue;
+        };
+        ensure!(
+            file.starts_with(&root),
+            "Исходный файл вышел за пределы папки"
+        );
+        if unsafe_meta(&guard.metadata()?) || !super::cloud::single_link(&guard)? {
+            stats.skipped += 1;
+            continue;
+        }
+        let meta = guard.metadata()?;
+        let local = digest(guard.try_clone()?)?;
+        let mut record = Record {
+            id: newer
+                .as_ref()
+                .map(|r| r.file.id)
+                .or_else(|| old.map(|r| r.id))
+                .unwrap_or(0),
+            remote: newer
+                .as_ref()
+                .map(|r| r.hash.clone())
+                .or_else(|| old.map(|r| r.remote.clone()))
+                .unwrap_or_default(),
+            local,
+            size: meta.len(),
+            modified: timestamp(&meta),
+        };
+        ensure!(
+            old.is_some() || index.records.len() < MAX_ENTRIES,
+            "Переполнен индекс синхронизации"
+        );
+        let conflict = newer.is_some() && old.is_none_or(|r| r.remote != record.remote)
+            || old.is_some_and(|r| r.conflict() && (r.id != 0 || r.local == record.local));
+        if record.remote != record.local && !conflict {
+            // Checkpoint uncertainty first. Never send the same bytes automatically
+            // if the process dies after Telegram accepted them but before the reply.
+            record.id = 0;
+            report(json!({"event":"sync","relative":relative,"stage":"sending"}))?;
+            // A part is not a committed file. If staging or chunk transport
+            // fails, allow a retry until the logical document is about to send.
+            let sent = drive.send(
+                &file,
+                &caption(label, &relative, &record.local),
+                &mut || journal.save(&id, &record),
+            )?;
+            ensure!(
+                sent.chat_id == chat && sent.id > 0 && sent.size == record.size,
+                "Проверьте отправленный документ"
+            );
+            record.id = sent.id;
+            record.remote.clone_from(&record.local);
+            journal.save(&id, &record)?;
+            stats.uploaded += 1;
+            report(json!({"event":"sync","relative":relative,"stage":"sent"}))?;
+        } else if record.remote != record.local {
+            stats.conflicts += 1;
+        }
+        if !record.conflict()
+            && let Some(batch) = imports.as_deref_mut()
+        {
+            batch.insert(relative, record.id);
+        }
+        if old != Some(&record) {
+            index.records.insert(id, record);
+            dirty = true;
+        }
+    }
+    ensure!(
+        chat == 0 || remote.is_empty(),
+        "Группа доступна только для отправки"
+    );
+    for (id, item) in remote {
+        let old = index.records.get(&id);
+        if old.is_some_and(|r| r.id > item.file.id || (r.id == item.file.id && !r.conflict())) {
+            continue; // A local removal is not a request to delete or re-download.
+        }
+        ensure!(
+            old.is_some() || index.records.len() < MAX_ENTRIES,
+            "Переполнен индекс синхронизации"
+        );
+        let Ok((parent, _pins)) = destination(&root, &item.relative, true) else {
+            stats.skipped += 1;
+            retry_page = true;
+            continue;
+        };
+        if fs::symlink_metadata(parent.join(&item.file.name)).is_ok() {
+            stats.conflicts += 1;
+            retry_page = true;
+            continue;
+        }
+        let saved = files::save(&parent, &profile, &item.file, |part| {
+            drive.download(&item.file, part)?;
+            ensure!(
+                digest(File::open(part)?)? == item.hash,
+                "Содержимое документа не совпадает с подписью TFS"
+            );
+            Ok(())
+        })?;
+        let meta = fs::metadata(saved)?;
+        index.records.insert(
+            id,
+            Record {
+                id: item.file.id,
+                local: item.hash.clone(),
+                remote: item.hash,
+                size: meta.len(),
+                modified: timestamp(&meta),
+            },
+        );
+        dirty = true;
+        stats.downloaded += 1;
+    }
+    // Keep the old watermark when a local lock prevented us from checking a
+    // corresponding remote version. A later pass must see the conflict too.
+    if dirty || (!retry_page && cursor != index.cursor) {
+        if !retry_page {
+            index.cursor = cursor;
+        }
+        index.store(&path)?;
+    }
+    journal.clear()?;
+    Ok(
+        json!({"ok":true,"uploaded":stats.uploaded,"downloaded":stats.downloaded,
+        "conflicts":stats.conflicts,"skipped":stats.skipped}),
+    )
+}

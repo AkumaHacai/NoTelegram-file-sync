@@ -12,9 +12,12 @@ pub(super) fn validate_name(name: &str) -> Result<()> {
     tfs_agent::validate_path(name).context("Недопустимое имя файла Windows")
 }
 
-fn selection(path: &Path) -> Result<PathBuf> {
+pub(super) fn selection(path: &Path) -> Result<PathBuf> {
     ensure!(path.is_absolute(), "Выберите локальный путь");
-    let path = paths::resolve(path)?;
+    validate_selection(paths::resolve(path)?)
+}
+
+pub(super) fn validate_selection(path: PathBuf) -> Result<PathBuf> {
     telegram::exclude_sessions(&path)?;
     let desktop = telegram::profile_path(true)?.with_file_name("TFS-Desktop");
     if desktop.try_exists()? {
@@ -33,7 +36,7 @@ fn guard(path: &Path) -> Result<File> {
     {
         use std::os::windows::fs::OpenOptionsExt;
         // Hold the original against replacement or modification until send returns.
-        options.share_mode(1); // FILE_SHARE_READ
+        options.share_mode(1).custom_flags(0x0020_0000); // FILE_SHARE_READ, OPEN_REPARSE_POINT
     }
     let file = options
         .open(path)
@@ -49,7 +52,26 @@ pub(super) fn source(path: &Path) -> Result<(PathBuf, File)> {
         .and_then(|n| n.to_str())
         .context("Выберите файл")?;
     validate_name(name)?;
-    let mut reader = guard(&path)?;
+    ensure!(
+        !matches!(
+            path.extension()
+                .and_then(|s| s.to_str())
+                .map(str::to_ascii_lowercase)
+                .as_deref(),
+            Some("tfslink" | "tfswrapped")
+        ),
+        "Служебные файлы TFS нельзя отправлять вручную."
+    );
+    let reader = checked_source(&path)?;
+    Ok((path, reader))
+}
+
+pub(super) fn checked_source(path: &Path) -> Result<File> {
+    let name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .context("Выберите файл")?;
+    let mut reader = guard(path)?;
     let size = reader.metadata()?.len();
     ensure!(size > 0, "Нельзя отправить пустой файл");
     let mut magic = [0; 8];
@@ -60,11 +82,11 @@ pub(super) fn source(path: &Path) -> Result<(PathBuf, File)> {
         !name.to_ascii_lowercase().ends_with(".tfskey") && &magic != b"TFSKEY01",
         "Ключ восстановления TFS нельзя отправлять в Telegram"
     );
-    Ok((path, reader))
+    Ok(reader)
 }
 
 // Tag both preview and exported documents before exposing them by their real name.
-fn downloaded(path: &Path, size: u64) -> Result<()> {
+pub(super) fn downloaded(path: &Path, size: u64) -> Result<()> {
     let meta = fs::symlink_metadata(path)?;
     ensure!(
         meta.is_file() && meta.len() == size,

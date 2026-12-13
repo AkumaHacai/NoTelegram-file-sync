@@ -1,0 +1,214 @@
+using Microsoft.Win32.SafeHandles;
+using System.Runtime.InteropServices;
+using System.Text;
+using System.Security.Cryptography;
+
+namespace TfsDesktop;
+
+// x64 ABI from Windows SDK cfapi.h. The sync root belongs to one account and
+// one destination. Never update or unregister an unknown provider's root.
+internal static class CloudNative
+{
+    const string Lib = "cldapi.dll";
+    private static readonly Guid ProviderId = new("A55832C6-6E1A-49C3-A844-6D1623702B71");
+    [StructLayout(LayoutKind.Sequential, CharSet=CharSet.Unicode)]
+    struct Registration
+    {
+        public int Size;
+        public string Name, Version;
+        public IntPtr Root;
+        public int RootLength;
+        public IntPtr Identity;
+        public int Length;
+        public Guid Provider;
+    }
+    [StructLayout(LayoutKind.Sequential)]
+    struct Policies
+    {
+        public int Size;
+        public ushort Hydration, HydrationFlags, Population, PopulationFlags;
+        public int InSync, HardLink, Management;
+    }
+    [StructLayout(LayoutKind.Sequential, CharSet=CharSet.Unicode)]
+    struct Placeholder
+    {
+        public string Name;
+        public long Creation, Access, Write, Change;
+        public int Attributes;
+        public long Size;
+        public IntPtr Identity;
+        public int Length, Flags, Result;
+        public long Usn;
+    }
+    [StructLayout(LayoutKind.Explicit, Size=152)]
+    internal struct CallbackInfo
+    {
+        [FieldOffset(0)] public int Size;
+        [FieldOffset(8)] public long Connection;
+        [FieldOffset(72)] public long FileId;
+        [FieldOffset(80)] public long SizeBytes;
+        [FieldOffset(88)] public IntPtr Identity;
+        [FieldOffset(96)] public int Length;
+        [FieldOffset(104)] public IntPtr NormalizedPath;
+        [FieldOffset(112)] public long Transfer;
+        [FieldOffset(144)] public long Request;
+    }
+    [StructLayout(LayoutKind.Explicit, Size=32)]
+    internal struct Range
+    {
+        [FieldOffset(16)] public long Offset;
+        [FieldOffset(24)] public long Length;
+    }
+    [StructLayout(LayoutKind.Sequential)]
+    internal struct CallbackEntry { public int Type; public IntPtr Function; }
+    internal delegate void Callback(in CallbackInfo info, in Range range);
+    [StructLayout(LayoutKind.Sequential)]
+    struct Operation
+    {
+        public int Size, Type;
+        public long Connection, Transfer, Correlation, SyncStatus, Request;
+    }
+    [StructLayout(LayoutKind.Explicit, Size=40)]
+    struct Data
+    {
+        [FieldOffset(0)] public int Size;
+        [FieldOffset(12)] public int Status;
+        [FieldOffset(16)] public IntPtr Buffer;
+        [FieldOffset(24)] public long Offset;
+        [FieldOffset(32)] public long Length;
+    }
+    [DllImport(Lib,CharSet=CharSet.Unicode,ExactSpelling=true)]
+    static extern int CfRegisterSyncRoot(string path, in Registration registration,in Policies policies,int flags);
+    [DllImport(Lib,CharSet=CharSet.Unicode,ExactSpelling=true)]
+    internal static extern int CfUnregisterSyncRoot(string path);
+    [DllImport(Lib,CharSet=CharSet.Unicode,ExactSpelling=true)]
+    static extern int CfGetSyncRootInfoByPath(string path,int kind,[Out] byte[] info,int length,out int returned);
+    [DllImport(Lib,CharSet=CharSet.Unicode,ExactSpelling=true)]
+    internal static extern int CfConnectSyncRoot(string path,[In] CallbackEntry[] callbacks,IntPtr context,int flags,out long connection);
+    [DllImport(Lib)] internal static extern int CfDisconnectSyncRoot(long connection);
+    [DllImport(Lib)] static extern int CfExecute(in Operation op,in Data data);
+    [DllImport(Lib)] internal static extern int CfReportProviderProgress(long connection,long transfer,long total,long done);
+    [DllImport(Lib,CharSet=CharSet.Unicode,ExactSpelling=true)]
+    static extern int CfCreatePlaceholders(string path,ref Placeholder file,int count,int flags,out int created);
+    [DllImport(Lib)] static extern int CfGetPlaceholderInfo(SafeFileHandle h,int kind,[Out] byte[] data,int length,out int returned);
+    [DllImport(Lib)] static extern int CfUpdatePlaceholder(SafeFileHandle h,IntPtr metadata,byte[] identity,int length,
+        IntPtr ranges,int count,int flags,IntPtr usn,IntPtr overlapped);
+    [DllImport(Lib)] static extern int CfConvertToPlaceholder(SafeFileHandle h,byte[] identity,int length,int flags,IntPtr usn,IntPtr overlapped);
+    [DllImport(Lib)] static extern int CfDehydratePlaceholder(SafeFileHandle h,long offset,long length,int flags,IntPtr overlapped);
+    [DllImport("kernel32.dll",CharSet=CharSet.Unicode,SetLastError=true)]
+    private static extern SafeFileHandle CreateFileW(string path,uint access,int share,IntPtr security,int disposition,int flags,IntPtr template);
+    [DllImport("kernel32.dll",SetLastError=true)]
+    static extern bool GetFileInformationByHandle(SafeFileHandle h,[Out] byte[] info);
+    [DllImport("kernel32.dll",SetLastError=true)]
+    static extern bool GetFileInformationByHandleEx(SafeFileHandle h,int kind,[Out] byte[] info,int size);
+
+    internal static void Check(int hr)
+    {
+        if (hr<0) throw new IOException($"Windows Cloud Files (0x{hr:X8})",hr);
+    }
+    internal static SafeFileHandle LockRoot(string path)
+    {
+        var h=CreateFileW(path,0x80,3,0,3,0x02200000,0);
+        if(h.IsInvalid){ h.Dispose(); throw new IOException(); }
+        return h;
+    }
+    internal static void Register(string root,string scope,bool selected=false,bool reconnect=false)
+    {
+        byte[] tag=SHA256.HashData(Encoding.UTF8.GetBytes("TFS-cloud-1/"+scope));
+        var buffer=new byte[4096];
+        if(CfGetSyncRootInfoByPath(root,1,buffer,buffer.Length,out int used)>=0)
+        {
+            // CF_SYNC_ROOT_STANDARD_INFO, including both 256-WCHAR arrays.
+            if(used<1056+tag.Length || BitConverter.ToInt32(buffer,1052)!=tag.Length ||
+                !tag.AsSpan().SequenceEqual(buffer.AsSpan(1056,tag.Length))) throw new IOException("Foreign sync root");
+            return;
+        }
+        if(reconnect) throw new IOException("Missing sync root");
+        if(!selected && Directory.EnumerateFileSystemEntries(root).Any()) throw new IOException("Unregistered folder contains files");
+        var pin=GCHandle.Alloc(tag,GCHandleType.Pinned);
+        try
+        {
+            var reg=new Registration { Size=Marshal.SizeOf<Registration>(),Name="NotTelegram File Sync",Version="1.0",
+                Provider=ProviderId,Root=pin.AddrOfPinnedObject(),RootLength=tag.Length };
+            // FULL hydration, eagerly populated names, no auto-dehydration or hardlinks.
+            var policies=new Policies { Size=Marshal.SizeOf<Policies>(),Hydration=2,Population=3,InSync=0x100 };
+            Check(CfRegisterSyncRoot(root,reg,policies,6));
+        }
+        finally { pin.Free(); }
+    }
+
+    internal static void Create(string root,string name,string key,long bytes,long date)
+    {
+        var id=Encoding.ASCII.GetBytes(key);
+        var pin=GCHandle.Alloc(id,GCHandleType.Pinned);
+        try
+        {
+            long time=DateTimeOffset.FromUnixTimeSeconds(date).ToFileTime();
+            var file=new Placeholder {Name=name,Size=bytes,Creation=time,Access=time,Write=time,Change=time,
+                Attributes=0x80,Flags=2,Identity=pin.AddrOfPinnedObject(),Length=id.Length};
+            Check(CfCreatePlaceholders(root,ref file,1,1,out int created));
+            Check(file.Result);
+            if(created!=1) throw new IOException();
+            File.WriteAllText(Path.Combine(root,name)+":Zone.Identifier","[ZoneTransfer]\r\nZoneId=3\r\n");
+        }
+        finally { pin.Free(); }
+    }
+
+    internal static void Transfer(CallbackInfo info,long start,long count,IntPtr data,int status=0)
+    {
+        var op=new Operation {Size=Marshal.SizeOf<Operation>(),Connection=info.Connection,Transfer=info.Transfer,Request=info.Request};
+        var args=new Data {Size=40,Buffer=data,Offset=start,Length=count,Status=status};
+        Check(CfExecute(op,args));
+    }
+
+    internal readonly record struct State(string? Identity,bool InSync,bool Offline,bool Pinned,long Size);
+    internal static State Inspect(SafeFileHandle h)
+    {
+        byte[] info=new byte[52],tag=new byte[8];
+        if(!GetFileInformationByHandle(h,info) || !GetFileInformationByHandleEx(h,9,tag,8) ||
+            BitConverter.ToInt32(info,40)!=1 || (BitConverter.ToInt32(info,0)&0x10)!=0)
+            throw new IOException();
+        long size=((long)BitConverter.ToUInt32(info,32)<<32) | BitConverter.ToUInt32(info,36);
+        int attributes=BitConverter.ToInt32(tag);
+        if((attributes&0x400)==0) return new(null,false,false,false,size);
+        if((BitConverter.ToUInt32(tag,4)&0xffff0fff)!=0x9000001a) throw new IOException("Unexpected reparse point");
+        var data=new byte[4096+64];
+        Check(CfGetPlaceholderInfo(h,0,data,data.Length,out int used));
+        int length=BitConverter.ToInt32(data,24);
+        if(length!=64 || used<28+length) throw new IOException("Unknown placeholder");
+        return new(Encoding.ASCII.GetString(data,28,length),BitConverter.ToInt32(data,4)==1,
+            (attributes&0x441000)!=0,BitConverter.ToInt32(data,0)==1,size);
+    }
+
+    internal static State Inspect(string path)
+    {
+        using var h=CreateFileW(path,0x80,7,0,3,0x00200000,0);
+        if(h.IsInvalid) throw new IOException();
+        return Inspect(h);
+    }
+
+    internal static FileStream Exclusive(string path)
+    {
+        var h=CreateFileW(path,0xc0000000,0,0,3,0x00200000,0);
+        try
+        {
+            if(h.IsInvalid) throw new IOException("File in use",Marshal.GetHRForLastWin32Error());
+            if(Inspect(h).Offline) throw new IOException();
+            return new FileStream(h,FileAccess.ReadWrite);
+        }
+        catch { h.Dispose(); throw; }
+    }
+
+    internal static void Mark(SafeFileHandle h,string key,bool synced=true)
+    {
+        var id=Encoding.ASCII.GetBytes(key);
+        Check(Inspect(h).Identity==null ? CfConvertToPlaceholder(h,id,id.Length,synced?1:0,0,0)
+            : CfUpdatePlaceholder(h,0,id,id.Length,0,0,synced?2:64,0,0));
+    }
+    internal static void Evict(SafeFileHandle h,string key)
+    {
+        var file=Inspect(h);
+        if(file.Identity!=key || file.Offline || !file.InSync || file.Pinned) throw new IOException();
+        Check(CfDehydratePlaceholder(h,0,-1,0,0));
+    }
+}

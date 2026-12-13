@@ -39,6 +39,7 @@ fn session(replies: Vec<Value>) -> (Session, Sent) {
             client: Client::new(wire),
             user: ME,
             saved: ME,
+            drive_chat: ME,
             cache: PathBuf::new(),
             sent_files: Default::default(),
         },

@@ -8,6 +8,7 @@
     <Platforms>x64</Platforms>
     <RuntimeIdentifier>win-x64</RuntimeIdentifier>
     <UseWinUI>true</UseWinUI>
+    <DefineConstants Condition="'$(TfsPreview)'=='true'">$(DefineConstants);TFS_PREVIEW</DefineConstants>
     <WindowsPackageType>None</WindowsPackageType>
     <WindowsAppSDKSelfContained>true</WindowsAppSDKSelfContained>
     <SelfContained>true</SelfContained>
@@ -16,10 +17,18 @@
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <ApplicationManifest>app.manifest</ApplicationManifest>
+    <ApplicationIcon>..\brand\NotTelegramFileSync.ico</ApplicationIcon>
+    <AssemblyTitle>NotTelegram File Sync</AssemblyTitle>
+    <Product>NotTelegram File Sync</Product>
+    <Description>Unofficial file manager for Telegram</Description>
     <DefaultItemExcludes>$(DefaultItemExcludes);out/**;tests/**</DefaultItemExcludes>
     <RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>
   </PropertyGroup>
   <ItemGroup>
+    <EmbeddedResource Include="Translations.txt;Labels.txt;ManagerLabels.txt;StorageLabels.txt;CloudLabels.txt" />
+    <Content Include="..\brand\NotTelegramFileSync.ico;..\brand\icon-128x128.png"
+             Link="Brand\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest"
+             CopyToPublishDirectory="PreserveNewest" />
     <PackageReference Include="Microsoft.WindowsAppSDK.WinUI" Version="2.7.0" />
     <PackageReference Include="Microsoft.Windows.SDK.BuildTools" Version="10.0.28000.3231" />
     <Content Include="..\target\release\tfs.exe" Link="tfs.exe" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />

@@ -1,49 +1,77 @@
-# Telegram File Sync
+![NotTelegram File Sync — unofficial file manager for Telegram](brand/github-banner.png)
 
-[English](README.md) · [Русский](README.ru.md) · [فارسی](README.fa.md)
+[English](README.md) · [Русский](README.ru.md) · [فارسی](README.fa.md) · [简体中文](README.zh-CN.md)
 
-Telegram File Sync (TFS) is a Windows file manager prototype for Telegram Saved Messages. It uses a Rust core, TDLib and a native WinUI 3 interface.
+# Telegram file sync and encrypted backups for Windows
 
-The app is designed to upload files as ordinary Telegram documents, list them, open a temporary copy and save them to a folder. The original filenames are preserved. No local archive or recovery key is needed for this workflow.
+**NotTelegram File Sync (NoTFS)** connects a Windows folder to Telegram Saved Messages or a group you administer. Browse documents, keep local copies, or let File Explorer fetch a file when you open it. NoTFS is an independent desktop client built with Rust, TDLib and WinUI 3.
 
-**Status:** Local tests and the desktop build pass. Telegram login and file transfers have not yet been tested against Telegram's servers. Keep an independent copy of important files.
+**Windows 11 x64 · Alpha · Build from source · Apache-2.0**
 
-## Build and run
+[Get started](#get-started) · [Restore a backup](#restore-a-backup) · [Test results](docs/status.md) · [Russian user guide](docs/desktop.md)
 
-You need Windows 11 x64, .NET SDK 10, Rust and MSVC build tools. The first build needs internet access to obtain dependencies, including a pinned TDLib package.
+> Start with copies of a few files. Keep an independent backup. Ordinary uploads, sync and files on demand expose contents and relative paths to the destination chat. Only **Backups** encrypts the snapshot before upload.
+
+## Which mode do I need?
+
+| What you want | Choose | What happens on your PC |
+|---|---|---|
+| Send or retrieve a document | **Upload** or **Download** | You choose the files. **Open** gives you a temporary copy. |
+| Keep a folder on disk and send changes | **Sync** | Originals stay put. New or edited files go to Telegram while the app runs. |
+| Reclaim space on an NTFS drive | **Save disk space** | Verified files become placeholders in the same folder. Windows downloads each whole file on first read. |
+| Recover a folder as it was today | **Backups → Back up** | NoTFS creates a compressed, encrypted snapshot on request. Originals stay put. |
+
+![Files on demand workflow. Upload Notes.txt, read it back for verification, open it in Explorer, then save an edit as a new version.](brand/files-on-demand.gif)
+
+*Illustrated workflow with sample data. Opening a file can also mean a preview or an indexer reading it.*
+
+## Get started
+
+Install the .NET 10 SDK, Rust with the MSVC toolchain and Visual Studio C++ Build Tools with the Windows SDK. Close any running copy before rebuilding. The first build downloads dependencies and verifies the pinned TDLib package.
 
 ```powershell
+git clone https://github.com/AkumaHacai/telegram-file-sync.git
+cd telegram-file-sync
 .\desktop\build.ps1
 .\desktop\out\TfsDesktop.exe
 ```
 
-The output is in `desktop/out`. Copy the whole folder when moving the build.
+Keep the entire `desktop/out` folder together. The interface supports English, Russian, Persian and Simplified Chinese.
 
-To sign in, create your own [Telegram API ID and API hash](https://core.telegram.org/api/obtaining_api_id), enter them in the app and scan the QR code with Telegram on your phone. The app also asks for your two-step verification password if required.
+1. Get your own [Telegram API ID and API hash](https://core.telegram.org/api/obtaining_api_id). Enter them in the app. Sign in by scanning the QR code in Telegram on your phone. Enter your Telegram two-step verification password if prompted. This creates a session with access to your account.
+2. Start in **Saved Messages**. Use **+** for an eligible group you own or administer. Right-click a group to hide it. Refresh keeps your selection of chats.
+3. Try **Upload** with a text file. Search by name and press **Enter** to search the chat. Download a copy and compare it with the original. The list shows documents, including files sent as documents.
+4. For a folder, select **Sync**, check the path and destination, then confirm. Comparing a folder alone sends nothing. Optional Explorer integration is under **Settings → Add to File Explorer**. Right-click a folder and select **Show more options → Sync with NoTFS**.
 
-The application interface is currently in Russian.
+### Keep local copies or free up space
 
-## Files and privacy
+**Sync** checks the folder every minute while active. Groups receive uploads only. Saved Messages can also restore missing files from your own matching NoTFS folder. Existing files are not overwritten. Deletions do not propagate. Restart ordinary sync after closing the app or changing chats.
 
-- Upload individual files with the picker or by dragging them into the window. Confirm the list before sending.
-- Open supported file types as a temporary read-only copy. Save a file to a folder to edit it, then upload the edited file separately.
-- Search applies to the pages already loaded. The document list does not include photos or videos sent as media messages.
-- TFS currently limits each upload to 1.99 GB for a regular account or 3.99 GB for Premium. Folder uploads, automatic syncing and Explorer integration are planned.
+**Save disk space → Choose folder… → Upload and free space** takes over the selected folder and its subfolders. The app reads back uploads before releasing local contents. New files follow the same process. Saving an edit creates a new Telegram version. Use **Cloud connected → Free up space** to release verified copies again. **Delete** can lose unsent changes.
 
-Documents are stored in Telegram's cloud. TFS does not add encryption or compression in this mode. Telegram can access file names and contents, and the Telegram session has access to the account. Temporary files may remain after a crash.
+Keep NoTFS running for downloads and uploads. The selected folder reconnects when you reopen the app with the same account. This is not a two-way mirror across PCs. A separate TFS Cloud folder is also available for browsing uploads.
 
-For implementation details, see the [desktop guide](docs/desktop.md), [drive design and test plan](docs/drive.md) and [separate encrypted archive CLI](docs/archive-cli.md). These documents are currently in Russian.
+### What happens to a large file?
 
-## Tests
+A single direct upload is limited to 1.99 GB, or 3.99 GB with Premium. Folder sync splits larger files automatically. Keep every part and the `.tfsjoin` catalog in Telegram. NoTFS shows one file and verifies it on reassembly. Sync sends the original bytes. Backup uses Zstandard compression when it helps, so the two sizes can differ substantially.
+
+## Restore a backup
+
+1. Before your first backup, choose **Settings → Backup keys**. Save the default `.tfskey` separately from the source folder. If you choose Saved Messages or the backup chat, keep both the `.tfswrapped` message and the separate backup password.
+2. Choose **Backups → Back up**. Check the destination, file count, size and skipped items. Select **Back up and send**. Keep the `.tfsbackup` catalog and **all** `.tfspart` messages in the original chat.
+3. In the same Telegram account and chat, open **Backups**, select the snapshot and click **Restore…**. Provide your key or backup password and select a parent folder. Check the files in the newly created folder before relying on the backup.
+
+A lost key or missing part can prevent recovery. Backing up a connected online-only folder downloads the selected data into a temporary **unencrypted** directory. Allow space for the full selection, cache and an archive part. A crash can leave temporary files behind.
+
+## Development
+
+[Validation log (RU)](docs/sync-validation.md) · [Architecture (RU)](docs/drive.md) · [Local archive CLI (RU)](docs/archive-cli.md) · [License](LICENSE)
 
 ```powershell
 cargo fmt --all -- --check
 cargo clippy --locked --workspace --all-targets -- -D warnings
 cargo test --locked --workspace --release
+dotnet run --project desktop/tests/AdapterSmoke.csproj -c Release
 ```
 
-The build script also runs offline checks for the desktop window and its protocol.
-
-## License
-
-The TFS project is licensed under [Apache License 2.0](LICENSE). Third-party dependencies and bundled skills retain their own licenses.
+The [status report](docs/status.md) separates local tests from Telegram trials, including the large-file and NTFS checks. Third-party dependencies and development skills retain their own licenses. NoTFS is unaffiliated with Telegram.

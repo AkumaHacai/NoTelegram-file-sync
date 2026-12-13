@@ -20,3 +20,12 @@ __pycache__/
 *.tdbinlog
 *.tdbinlog.*
 tdjson.dll
+*.tfsbackup
+*.tfspart
+*.tfswrapped
+*.tfsjoin
+*.tfslink
+
+# Optional local design tools
+/.agents/skills/impeccable/
+/.agents/skills/ui-ux-pro-max/

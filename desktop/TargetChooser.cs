@@ -1,0 +1,149 @@
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Automation;
+using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Input;
+using Windows.System;
+
+namespace TfsDesktop;
+
+// Display-only snapshot for an open flyout. Telegram IDs, not filtered row
+// indexes or titles, identify the requested destination.
+public sealed class TargetOption
+{
+    internal Target Target { get; }
+    public string Name { get; }
+    public string FullName => Target.Id == 0 ? Name : $"{Name}  ·  ID {Target.Id}";
+    public string Glyph => char.ConvertFromUtf32((int)(Target.Id == 0 ? Symbol.Bookmarks : Symbol.People));
+    public string SelectionLabel { get; }
+    public Visibility Mark { get; }
+
+    internal TargetOption(Target target, bool selected)
+    {
+        Target = target;
+        Name = target.Id == 0 ? Locale.T("Избранное") : DriveClient.Display(target.Title, 256);
+        SelectionLabel = selected ? Locale.T("Выбрано") : "";
+        Mark = selected ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    public override string ToString() => Name;
+}
+
+public sealed partial class MainWindow
+{
+    private TargetOption[] _targetOptions = [];
+
+    private void TargetPickerLoaded(object sender, RoutedEventArgs args) => UpdateTargetButton();
+
+    private void UpdateTargetButton()
+    {
+        var current = new TargetOption(_destination, true);
+        TargetGlyph.Glyph = current.Glyph;
+        bool active = DestinationActive;
+        BackupButton.IsEnabled = SyncFolderButton.IsEnabled = UploadButton.IsEnabled = Manager.AllowDrop = Search.IsEnabled = active;
+        TargetTitle.Text = active ? current.Name : T("Выберите чат");
+        ToolTipService.SetToolTip(TargetTitle, active ? current.FullName : TargetTitle.Text);
+    }
+
+    private void PrepareTargets(object sender, object args)
+    {
+        ChooserPanel.FlowDirection = Manager.FlowDirection;
+        ChooserPanel.Language = PageRoot.Language;
+        var root = TargetPicker.XamlRoot.Size;
+        ChooserPanel.Width = Math.Clamp(root.Width - 48, 180, 324);
+        TargetRows.MaxHeight = 48 * Math.Clamp(Math.Floor(root.Height * .44 / 48), 2, 5);
+        TargetSearch.PlaceholderText = T("Поиск групп");
+        AutomationProperties.SetName(TargetSearch, T("Поиск групп"));
+        AutomationProperties.SetName(TargetRows, T("Поиск групп"));
+        NoTargets.Text = T("Группы не найдены");
+        // Saved Messages is always pinned in the sidebar. The + flyout is for groups.
+        _targetOptions = _targets.Where(t => t.Id < 0 && t.Allowed).DistinctBy(t => t.Id)
+            .Select(t => new TargetOption(t, t.Id == _destination.Id)).ToArray();
+        TargetSearch.Text = "";
+        ShowMatchingTargets();
+    }
+
+    private void FocusTargetSearch(object sender, object args)
+    {
+        TargetSearch.Focus(FocusState.Programmatic);
+        var selected = _targetOptions.FirstOrDefault(row => row.Target.Id == _destination.Id);
+        if (selected is not null) TargetRows.ScrollIntoView(selected);
+    }
+
+    private void ClearTargets(object sender, object args)
+    {
+        _targetOptions = [];
+        TargetRows.ItemsSource = null;
+        TargetSearch.Text = "";
+    }
+
+    private void FilterTargets(object sender, TextChangedEventArgs args)
+    {
+        if (_targetOptions.Length > 0) ShowMatchingTargets();
+    }
+
+    private void ShowMatchingTargets()
+    {
+        string filter = TargetSearch.Text.Trim();
+        var rows = filter.Length == 0 ? _targetOptions :
+            _targetOptions.Where(row => row.Name.Contains(filter, StringComparison.OrdinalIgnoreCase)).ToArray();
+        TargetRows.ItemsSource = rows;
+        TargetRows.Visibility = rows.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+        NoTargets.Visibility = rows.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
+        if (rows.Length > 0 && filter.Length > 0) TargetRows.ScrollIntoView(rows[0]);
+    }
+
+    private async Task ChooseTarget(TargetOption option)
+    {
+        TargetPopup.Hide();
+        if (_busy || option.Target.Id == _destination.Id) return;
+        var live = _targets.FirstOrDefault(t => t.Allowed && t.Id == option.Target.Id);
+        if (live is not null)
+        {
+            await ChangeTargetAsync(live);
+            if(_destination.Id==live.Id) RememberTarget();
+        }
+    }
+
+    private async void TargetClicked(object sender, ItemClickEventArgs args)
+    {
+        if (args.ClickedItem is TargetOption row) await ChooseTarget(row);
+    }
+
+    private async void TargetKey(object sender, KeyRoutedEventArgs args)
+    {
+        if (args.Key == VirtualKey.Escape)
+        {
+            args.Handled = true;
+            TargetPopup.Hide();
+            return;
+        }
+        int count = TargetRows.Items.Count;
+        if (count == 0) return;
+        if (TargetSearch.FocusState != FocusState.Unfocused)
+        {
+            if (args.Key == VirtualKey.Enter)
+            {
+                args.Handled = true;
+                var first = (TargetOption)TargetRows.Items[0];
+                var current = string.IsNullOrWhiteSpace(TargetSearch.Text)
+                    ? _targetOptions.FirstOrDefault(r => r.Target.Id == _destination.Id) : null;
+                await ChooseTarget(current ?? first);
+            }
+            else if (args.Key is VirtualKey.Down or VirtualKey.Up)
+            {
+                args.Handled = true;
+                int index = args.Key == VirtualKey.Down ? 0 : count - 1;
+                TargetRows.ScrollIntoView(TargetRows.Items[index]);
+                TargetRows.UpdateLayout();
+                (TargetRows.ContainerFromIndex(index) as ListViewItem)?.Focus(FocusState.Keyboard);
+            }
+        }
+        else if (args.Key == VirtualKey.Up &&
+            TargetRows.ContainerFromIndex(0) is ListViewItem { FocusState: not FocusState.Unfocused })
+        {
+            args.Handled = true;
+            TargetSearch.Focus(FocusState.Keyboard);
+        }
+        // Native ListView handles navigation and Enter/Space via ItemClick.
+    }
+}

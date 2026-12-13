@@ -1,5 +1,8 @@
 //! One child process per WinUI window. No listening socket, no account supplied by the UI.
+mod backup;
+mod cloud;
 mod files;
+mod sync;
 #[cfg(test)]
 mod tests;
 
@@ -15,14 +18,114 @@ use tfs_agent::SessionDir;
 use tfs_telegram::{DriveFile, LoginUi, Session};
 use zeroize::Zeroizing;
 
+fn default_fresh() -> bool {
+    true
+}
+
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "lowercase", deny_unknown_fields)]
 enum Request {
     Login,
-    List { before: Option<i64> },
-    Upload { path: PathBuf },
-    Open { id: i64 },
-    Save { id: i64, folder: PathBuf },
+    Targets,
+    CloudImport {
+        chat: i64,
+        folder: PathBuf,
+        paths: Vec<String>,
+    },
+    CloudList {
+        chat: i64,
+        before: Option<i64>,
+    },
+    CloudGet {
+        chat: i64,
+        id: i64,
+        version: String,
+        #[serde(default = "default_fresh")]
+        fresh: bool,
+    },
+    CloudStage {
+        chat: i64,
+        id: i64,
+        version: String,
+    },
+    CloudPut {
+        chat: i64,
+        id: i64,
+        version: String,
+        path: PathBuf,
+    },
+    CloudRelease {
+        chat: i64,
+        path: PathBuf,
+    },
+    UsedChats {
+        #[serde(default)]
+        skip: Vec<i64>,
+    },
+    Locate {
+        chat: i64,
+        id: i64,
+    },
+    Select {
+        chat: i64,
+    },
+    CompareFolder {
+        chat: i64,
+        folder: PathBuf,
+    },
+    Sync {
+        chat: i64,
+        folder: PathBuf,
+        #[serde(default)]
+        repair: bool,
+    },
+    BackupPlan {
+        chat: i64,
+        folder: PathBuf,
+    },
+    Backup {
+        chat: i64,
+        folder: PathBuf,
+        key: PathBuf,
+        #[serde(default)]
+        key_mode: backup::key::KeyMode,
+        #[serde(default, deserialize_with = "backup::key::passphrase")]
+        passphrase: Option<Zeroizing<String>>,
+        token: String,
+    },
+    RestoreBackup {
+        chat: i64,
+        id: i64,
+        key: PathBuf,
+        #[serde(default)]
+        key_mode: backup::key::KeyMode,
+        #[serde(default, deserialize_with = "backup::key::passphrase")]
+        passphrase: Option<Zeroizing<String>>,
+        dest: PathBuf,
+    },
+    List {
+        before: Option<i64>,
+        #[serde(default)]
+        chat: i64,
+        #[serde(default)]
+        query: String,
+    },
+    Upload {
+        path: PathBuf,
+        #[serde(default)]
+        chat: i64,
+    },
+    Open {
+        id: i64,
+        #[serde(default)]
+        chat: i64,
+    },
+    Save {
+        id: i64,
+        folder: PathBuf,
+        #[serde(default)]
+        chat: i64,
+    },
     Logout,
 }
 
@@ -77,13 +180,44 @@ impl<R: BufRead, W: Write> LoginUi for Pipe<R, W> {
 }
 
 fn display(file: &DriveFile) -> Value {
-    json!({"id":file.id,"name":file.name,"size":file.size,"date":file.date})
+    json!({"id":file.id,"name":file.name,"size":file.size,"date":file.date,
+        "mine":file.mine,"tree":sync::tree_path(file),"key_mode":backup::key::displayed_mode(file)})
 }
 
 #[derive(Default)]
 struct Library {
+    cloud: cloud::Workspace,
     seen: HashMap<i64, DriveFile>,
     previews: files::Previews,
+    query: String,
+}
+
+impl Request {
+    fn check_destination(&self, active: i64) -> Result<()> {
+        match self {
+            Self::Select { chat } => ensure!(*chat <= 0, "Личные чаты недоступны"),
+            Self::List { chat, .. }
+            | Self::CloudImport { chat, .. }
+            | Self::CloudList { chat, .. }
+            | Self::CloudGet { chat, .. }
+            | Self::CloudStage { chat, .. }
+            | Self::CloudPut { chat, .. }
+            | Self::CloudRelease { chat, .. }
+            | Self::Locate { chat, .. }
+            | Self::Open { chat, .. }
+            | Self::Save { chat, .. }
+            | Self::Upload { chat, .. }
+            | Self::BackupPlan { chat, .. }
+            | Self::Backup { chat, .. }
+            | Self::RestoreBackup { chat, .. }
+            | Self::CompareFolder { chat, .. }
+            | Self::Sync { chat, .. } => {
+                ensure!(*chat <= 0 && *chat == active, "Выберите чат заново");
+            }
+            _ => {}
+        }
+        Ok(())
+    }
 }
 
 impl Library {
@@ -100,12 +234,172 @@ impl Library {
         session: &mut Session,
         profile: &SessionDir,
         request: Request,
+        report: &mut dyn FnMut(Value) -> Result<()>,
     ) -> Result<Value> {
+        request.check_destination(session.drive_target_id())?;
         match request {
-            Request::List { before } => {
-                let page = session.drive_page(before)?;
+            Request::CloudList { before, .. } => cloud::list(session, before),
+            Request::CloudGet {
+                id, version, fresh, ..
+            } => self.cloud.get(session, profile.path(), id, &version, fresh),
+            Request::CloudStage { id, version, .. } => {
+                self.cloud.stage(session, profile.path(), id, &version)
+            }
+            Request::CloudPut {
+                id, version, path, ..
+            } => {
+                let (response, file) =
+                    self.cloud
+                        .put(session, profile.path(), id, &version, &path)?;
+                self.seen.insert(file.id, file);
+                Ok(response)
+            }
+            Request::CloudRelease { path, .. } => self.cloud.release(&path),
+            Request::Locate { id, .. } => {
+                let file = session.drive_info(id)?;
+                files::validate_name(&file.name)?;
+                let response = json!({"ok":true,"file":display(&file)});
+                self.seen.insert(file.id, file);
+                Ok(response)
+            }
+            Request::UsedChats { skip } => {
+                let used = session.drive_used_chats(&skip)?;
+                let mut targets = Vec::new();
+                let mut recent = Vec::new();
+                for (target, documents) in used.recent {
+                    let visible: Vec<_> = documents
+                        .iter()
+                        .filter(|file| file.mine && files::validate_name(&file.name).is_ok())
+                        .map(display)
+                        .collect();
+                    if !visible.is_empty() {
+                        targets
+                            .push(json!({"id":target.id,"title":target.title,"kind":target.kind}));
+                        recent.push(json!({"chat":target.id,"files":visible}));
+                    }
+                }
+                Ok(
+                    json!({"ok":true,"targets":targets,"recent":recent,"checked":used.checked,"partial":used.partial}),
+                )
+            }
+            Request::Targets => {
+                let targets: Vec<_> = session
+                    .drive_targets()?
+                    .into_iter()
+                    .map(|t| json!({"id":t.id,"title":t.title,"kind":t.kind}))
+                    .collect();
+                Ok(json!({"ok":true,"targets":targets}))
+            }
+            Request::Select { chat } => {
+                let target = session.drive_select(chat)?;
+                *self = Self::default();
+                Ok(json!({"ok":true,"id":target.id,"title":target.title,"kind":target.kind}))
+            }
+            Request::BackupPlan { chat, folder } => {
+                session.drive_validate_target()?;
+                let job = backup::Job {
+                    profile: profile.path(),
+                    account: session.user_id(),
+                    chat,
+                    limit: session.drive_limit()?,
+                };
+                job.preview(&folder)
+            }
+            Request::Backup {
+                chat,
+                folder,
+                key,
+                key_mode,
+                passphrase,
+                token,
+            } => {
+                let key = key_mode.select(key, passphrase)?;
+                session.drive_validate_target()?;
+                let job = backup::Job {
+                    profile: profile.path(),
+                    account: session.user_id(),
+                    chat,
+                    limit: session.drive_limit()?,
+                };
+                let (mut result, root) = job.create(session, &folder, key, &token, report)?;
+                result["file"] = display(&root);
+                self.seen.insert(root.id, root);
+                Ok(result)
+            }
+            Request::RestoreBackup {
+                chat,
+                id,
+                key,
+                key_mode,
+                passphrase,
+                dest,
+            } => {
+                let key = key_mode.select(key, passphrase)?;
+                ensure!(
+                    self.seen.contains_key(&id),
+                    "Сначала обновите список файлов"
+                );
+                let root = session.drive_info(id)?;
+                self.check(&root)?;
+                let job = backup::Job {
+                    profile: profile.path(),
+                    account: session.user_id(),
+                    chat,
+                    limit: session.drive_limit()?,
+                };
+                job.restore(session, &root, key, &dest, report)
+            }
+            Request::CompareFolder { chat, folder } => {
+                session.drive_validate_target()?;
+                sync::compare(
+                    profile.path(),
+                    session.user_id(),
+                    chat,
+                    &folder,
+                    self.seen.values(),
+                    |f| session.drive_receipt(f),
+                )
+            }
+            Request::CloudImport {
+                chat,
+                folder,
+                paths,
+            } => {
+                session.drive_validate_target()?;
+                sync::import(
+                    session,
+                    profile.path(),
+                    chat,
+                    &folder,
+                    paths,
+                    &mut self.seen,
+                    report,
+                )
+            }
+            Request::Sync {
+                chat,
+                folder,
+                repair,
+            } => {
+                session.drive_validate_target()?;
+                let folder = files::selection(&folder)?;
+                ensure!(
+                    folder.is_dir() && folder.parent().is_some(),
+                    "Выберите папку"
+                );
+                sync::reconcile(session, profile.path(), chat, &folder, repair, report)
+            }
+            Request::List { before, query, .. } => {
+                let query = query.trim();
+                ensure!(
+                    query.encode_utf16().count() <= 256 && !query.chars().any(char::is_control),
+                    "Проверьте поисковый запрос"
+                );
+                ensure!(before.is_none() || query == self.query, "Обновите список");
+                let page = session.drive_catalog(before, query, false)?;
                 if before.is_none() {
                     self.seen.clear();
+                    query.clone_into(&mut self.query);
                 }
                 let mut files = Vec::with_capacity(page.files.len());
                 for file in page.files {
@@ -116,14 +410,14 @@ impl Library {
                 }
                 Ok(json!({"ok":true,"files":files,"next":page.next}))
             }
-            Request::Upload { path } => {
+            Request::Upload { path, .. } => {
                 let (path, _guard) = files::source(&path)?;
                 let file = session.drive_send(&path)?;
                 let response = json!({"ok":true,"file":display(&file)});
                 self.seen.insert(file.id, file);
                 Ok(response)
             }
-            Request::Open { id } | Request::Save { id, .. } => {
+            Request::Open { id, .. } | Request::Save { id, .. } => {
                 ensure!(
                     self.seen.contains_key(&id),
                     "Сначала обновите список файлов"
@@ -159,11 +453,14 @@ fn serve(test: bool, pipe: &mut Pipe<impl BufRead, impl Write>) -> Result<()> {
     let path = paths::resolve(&telegram::profile_path(!test)?)?;
     let profile = SessionDir::open(&path)?;
     let mut session = Session::connect_ui(profile.path(), test, pipe)?;
-    pipe.send(json!({"ok":true,"account":session.user_id(),"limit":session.drive_limit()?}))?;
+    let (premium, limit) = session.drive_plan()?;
+    pipe.send(json!({"ok":true,"account":session.user_id(),"limit":limit,"premium":premium}))?;
     let mut library = Library::default();
     while let Some(request) = pipe.read()? {
         let logout = matches!(request, Request::Logout);
-        match library.command(&mut session, &profile, request) {
+        match library.command(&mut session, &profile, request, &mut |event| {
+            pipe.send(event)
+        }) {
             Ok(response) => {
                 pipe.send(response)?;
                 if logout {

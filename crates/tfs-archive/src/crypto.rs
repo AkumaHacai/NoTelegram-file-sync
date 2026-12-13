@@ -30,6 +30,8 @@ pub(crate) enum Object<'a> {
     Header,
     Snapshot(u64),
     Block(&'a BlockRef),
+    BackupBlock(u32),
+    BackupCatalog,
 }
 
 impl Keys {
@@ -74,6 +76,15 @@ impl Keys {
                 aad.extend_from_slice(&block.len.to_le_bytes());
                 aad.extend_from_slice(block.hash.as_bytes());
                 &self.data
+            }
+            Object::BackupBlock(len) => {
+                aad.push(b'D');
+                aad.extend_from_slice(&len.to_le_bytes());
+                &self.data
+            }
+            Object::BackupCatalog => {
+                aad.push(b'C');
+                &self.meta
             }
         };
         (cipher, aad)

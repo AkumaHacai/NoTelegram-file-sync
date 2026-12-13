@@ -1,6 +1,14 @@
 using TfsDesktop;
 using System.Text.Json;
 
+if(args is ["--read-fixture",var fixture])
+{
+    Console.WriteLine(Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(await File.ReadAllBytesAsync(fixture))));
+    return;
+}
+
+if(args.Contains("--cloud-native")) { await NativeTest.Run(); await ProviderTest.Run(); return; }
+
 void Check(bool expected)
 {
     if (!expected) throw new Exception("Offline drive contract check failed.");
@@ -63,4 +71,181 @@ foreach (bool test in new[] { false, true })
     }
 }
 Check(DriveClient.Display("safe\u202e\n.txt") == "safe  .txt");
+using var actions=new StringWriter();
+using var targetClient=new DriveClient(new StringReader("""
+    {"ok":true,"targets":[{"id":0,"kind":"saved","title":"Saved"},{"id":-5,"kind":"group","title":"Group"},{"id":16,"kind":"chat","title":"Private"},{"id":-6,"kind":"channel","title":"News"},{"id":19,"kind":"group","title":"Invalid"},{"id":-5,"kind":"group","title":"Duplicate"}]}
+    {"ok":true,"id":-5,"kind":"group","title":"Group"}
+    {"ok":true,"file":{"id":9,"name":"doc.txt","size":9,"date":200}}
+    {"event":"sync","relative":"док/一.txt","stage":"sending"}
+    {"event":"sync","relative":"док/一.txt","stage":"sent"}
+    {"ok":true,"uploaded":3,"downloaded":0,"skipped":2,"conflicts":1}
+    {"ok":true,"files":[],"next":30}
+    {"ok":true,"files":[],"next":null}
+    {"ok":true,"path":"read"}
+    {"ok":true,"path":"write"}
+    {"ok":true,"id":-7,"kind":"channel","title":"Not a group"}
+    """),actions);
+var targets=await targetClient.TargetsAsync();
+Check(targets.Count==2 && targets[1].Id==-5);
+try { await targetClient.SelectAsync(16); throw new Exception("Private destination accepted"); }
+catch (InvalidDataException) { }
+var group=await targetClient.SelectAsync(targets[1].Id);
+Check(group.Kind=="group" && group.Title=="Group");
+Check((await targetClient.UploadAsync(path,group.Id)).Name=="doc.txt");
+var syncEvents=new List<SyncUpdate>();
+Check(await targetClient.SyncAsync(@"C:\Тест",group.Id,syncEvents.Add,true)==new SyncResult(3,0,1,2));
+Check(syncEvents.SequenceEqual(new SyncUpdate[]{new("док/一.txt","sending"),new("док/一.txt","sent")}));
+using var compareOut=new StringWriter();
+using var comparer=new DriveClient(new StringReader("""
+    {"ok":true,"entries":[{"relative":"док/一.txt","size":12,"date":123,"message":22,"state":"synced"}],"skipped":1}
+    """),compareOut);
+var comparison=await comparer.CompareAsync(@"C:\Тест",group.Id);
+Check(comparison.Skipped==1 && comparison.Entries.Single()==new LocalEntry("док/一.txt",12,123,22,"synced"));
+Check(JsonSerializer.Deserialize<JsonElement>(compareOut.ToString()).GetProperty("op").GetString()=="comparefolder");
+var hits=await targetClient.ListAsync(null,group.Id,"план 版本");
+Check(hits.Next==30);
+Check((await targetClient.ListAsync(hits.Next,group.Id,"план 版本")).Next==null);
+Check(await targetClient.OpenAsync(9,group.Id)=="read");
+Check(await targetClient.SaveAsync(9,@"C:\Тест",group.Id)=="write");
+var requests=actions.ToString().Split('\n',StringSplitOptions.RemoveEmptyEntries)
+    .Select(x=>JsonSerializer.Deserialize<JsonElement>(x)).ToArray();
+Check(requests.Skip(1).All(x=>x.GetProperty("chat").GetInt64()==-5));
+Check(requests[3].GetProperty("repair").GetBoolean());
+Check(requests[3].GetProperty("folder").GetString()==@"C:\Тест");
+Check(requests[4].GetProperty("query").GetString()=="план 版本" &&
+    requests[5].GetProperty("query").GetString()=="план 版本" && requests[5].GetProperty("before").GetInt64()==30);
+try { await targetClient.SelectAsync(-7); throw new Exception("Channel destination accepted"); }
+catch (InvalidDataException) { }
+Check(!session.Premium);
+using var operations = new StringWriter();
+using var backups = new DriveClient(new StringReader("""
+    {"ok":true,"account":42,"limit":3990000000,"premium":true}
+    {"ok":true,"files":2,"bytes":8594128935,"skipped":1,"limit":3990000000,"token":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"}
+    {"event":"backup","stage":"pack","files":0,"bytes":0,"parts":0}
+    {"event":"backup","stage":"upload","files":2,"bytes":8594128935,"parts":3}
+    {"ok":true,"files":2,"bytes":8594128935,"parts":3,"skipped":1,"stored":8200000300,"catalog":"Backup-demo.tfsbackup"}
+    {"event":"backup","stage":"download","files":0,"bytes":0,"parts":0}
+    {"event":"backup","stage":"restore","files":1,"bytes":8589934592,"parts":3}
+    {"ok":true,"files":2,"bytes":8594128935,"parts":3,"skipped":1,"stored":8200000300,"catalog":"Backup-demo.tfsbackup"}
+    {"ok":false,"error":"Ключ не подходит или каталог повреждён."}
+    """),operations);
+var premium = await backups.LoginAsync(_=>throw new Exception(),()=>throw new Exception());
+Check(premium.Premium && premium.Limit == 3990000000);
+const string folderPath = @"C:\Test";
+const string keyPath = @"C:\Keys\backup.tfskey";
+var plan = await backups.PlanBackupAsync(folderPath, -9);
+Check(plan.Bytes == 8594128935 && plan.Limit == premium.Limit);
+var updates = new List<BackupProgress>();
+var snapshot = await backups.BackupAsync(folderPath,keyPath,-9,plan.Token,updates.Add);
+var restored = await backups.RestoreBackupAsync(101,keyPath,@"C:\New",-9,updates.Add);
+Check(snapshot == restored && snapshot.Stored==8200000300 && restored.Parts == 3 && restored.Bytes == plan.Bytes);
+Check(updates.Select(p=>p.Stage).SequenceEqual(["pack","upload","download","restore"]));
+Check(updates.Last().Bytes == 8589934592);
+try { await backups.RestoreBackupAsync(101,keyPath,@"C:\New",-9,updates.Add); throw new Exception(); }
+catch (InvalidOperationException ex) when (ex.Message.StartsWith("Ключ")) { }
+var ops=operations.ToString().Split('\n',StringSplitOptions.RemoveEmptyEntries)
+    .Select(x=>JsonSerializer.Deserialize<JsonElement>(x)).ToArray();
+Check(ops.Select(x=>x.GetProperty("op").GetString()).SequenceEqual(["login","backupplan","backup","restorebackup","restorebackup"]));
+Check(ops.Skip(1).All(x=>x.GetProperty("chat").GetInt64()==-9));
+Check(ops[2].GetProperty("token").GetString()==plan.Token && ops[2].GetProperty("key").GetString()==keyPath);
+Check(ops[3].GetProperty("dest").GetString()==@"C:\New" && ops[3].GetProperty("id").GetInt64()==101);
+Console.WriteLine("Passed: backup plan, account tier, 64-bit progress, confirmation, restore.");
+Console.WriteLine("Passed: destinations, explicit chat identity, folder sync results.");
 Console.WriteLine("Passed: offline drive protocol, QR renewal, repeated 2FA, paging, upload, open, save, logout, preview containment.");
+
+Check(!ops[2].TryGetProperty("passphrase",out _));
+using var cloudWriter = new StringWriter();
+using var cloud = new DriveClient(new StringReader("""
+    {"ok":true,"targets":[{"id":-5,"kind":"group","title":"Group"}],"checked":[-5,-8],"partial":true,"recent":[{"chat":-5,"files":[{"id":101,"name":"Backup-test.tfsbackup","size":50,"date":1,"mine":true,"key_mode":"saved"}]}]}
+    {"ok":true,"file":{"id":101,"name":"Backup-test.tfsbackup","size":50,"date":1,"mine":true,"key_mode":"saved"}}
+    {"ok":true,"file":{"id":102,"name":"foreign.txt","size":50,"date":1,"mine":false}}
+    {"ok":true,"files":1,"bytes":42,"parts":1,"skipped":0,"catalog":"Backup-new.tfsbackup","file":{"id":103,"name":"Backup-new.tfsbackup","size":42,"date":1,"mine":true,"key_mode":"chat"}}
+    {"ok":true,"files":1,"bytes":42,"parts":1,"skipped":0,"catalog":"Backup-test.tfsbackup"}
+    """), cloudWriter);
+var history = await cloud.UsedChatsAsync([-6]);
+Check(history.Partial && history.Checked.SequenceEqual([-5L,-8L]) && history.Targets.Single() == group);
+var listed = history.Recent.Single().Files.Single();
+Check(listed is { KeyMode:"saved", IsBackup:true, Visible:true, Mine:true } && await cloud.LocateAsync(-5,101)==listed);
+try { await cloud.LocateAsync(-5,102); throw new Exception(); } catch (InvalidDataException) {}
+const string sample = "test-fixture-only";
+foreach (var (key,mode,phrase) in new[] { (keyPath,"saved",sample),("","chat","short"),("","other",sample),(keyPath,"local",sample) })
+{
+    try { await cloud.BackupAsync(folderPath,key,-5,plan.Token,updates.Add,mode,phrase); throw new Exception(); }
+    catch (InvalidDataException) {}
+}
+var created = await cloud.BackupAsync(folderPath,"",-5,plan.Token,updates.Add,"chat",sample);
+Check(created.File is { KeyMode:"chat", Id:103 });
+Check((await cloud.RestoreBackupAsync(101,"",@"C:\New",-5,updates.Add,listed.KeyMode,sample)).Files == 1);
+var commands=cloudWriter.ToString().Split('\n',StringSplitOptions.RemoveEmptyEntries)
+    .Select(x=>JsonSerializer.Deserialize<JsonElement>(x)).ToArray();
+Check(commands.Length==5 && commands[0].GetProperty("skip")[0].GetInt64()==-6);
+Check(commands.Skip(3).All(c=>c.GetProperty("key").GetString()=="" && c.GetProperty("passphrase").GetString()==sample));
+Check(commands[3].GetProperty("key_mode").GetString()=="chat" && commands[4].GetProperty("key_mode").GetString()=="saved");
+
+var temp = Directory.CreateTempSubdirectory("tfs-links-");
+try
+{
+    var root = temp.FullName;
+    var scope = DriveLink.Scope(42,false);
+    DriveLink.Welcome(root,"TFS");
+    DriveFile[] docs = [listed,new(102,"Test.pdf",10,1,true),new(103,"Test.pdf",20,1,true),
+        new(104,"key.tfskey",10,1,true),new(105,"x.tfswrapped",10,1,true),new(106,"x.tfspart",20,1,true),
+        new(107,"foreign.pdf",10,1),new(108,"x.tfslink",10,1,true),new(109,@"..\unsafe?.txt",10,1,true)];
+    for (int i=0;i<2;i++) DriveLink.Publish(root,scope,group,"Group","Files",docs);
+    var dir = Path.Combine(root,"Group");
+    var links = Directory.GetFiles(dir).Select(p=>DriveLink.Read(root,p)).ToList();
+    Check(links.Select(l=>l.Message).Order().SequenceEqual([0L,101,102,103,109]));
+    Check(links.All(l=>l.Allowed(42,false) && !l.Allowed(42,true) && !l.Allowed(43,false) && l.Chat==-5));
+    var original=Path.Combine(dir,"Test.pdf.tfslink");
+    File.WriteAllText(original,"user");
+    DriveLink.Publish(root,scope,group,"Group","Files",docs);
+    Check(File.ReadAllText(original)=="user");
+    DriveLink.Publish(root,DriveLink.Scope(43,false),group,"Group","Files",[]);
+    Check(Directory.GetDirectories(root).Length==2);
+    try { DriveLink.Read(root,Path.Combine(root,"..","outside.tfslink")); throw new Exception(); }
+    catch (InvalidDataException) {}
+}
+finally { temp.Delete(true); }
+Console.WriteLine("Passed: cloud key requests, discovery, account-scoped Explorer links, filtering and collisions.");
+
+using var cloudLines=new StringWriter();
+using var protocol=new DriveClient(new StringReader("""
+    {"ok":true,"next":30,"files":[{"id":42,"root":42,"parent":0,"version":"x","name":"doc.txt","size":20,"date":11,"mine":true,"digest":""}]}
+    {"ok":false,"error":"cloud-read"}
+    {"ok":false,"error":"cloud-check"}
+    {"ok":false,"error":"cloud-write"}
+    """),cloudLines);
+var remote=new DriveClient.CloudStore(protocol,-4,false);
+var listing=await remote.List(null);
+var firstDoc=listing.Files.Single();
+Check(listing.Next==30 && firstDoc.Valid);
+foreach(bool verify in new[]{false,true})
+{
+    try { await remote.Read(firstDoc,_=>throw new Exception(),default,verify); throw new Exception(); }
+    catch(InvalidOperationException ex) when(ex.Message=="cloud-"+(verify?"check":"read")){}
+}
+try { await remote.Write(firstDoc,_=>throw new Exception(),default); throw new Exception(); }
+catch(InvalidOperationException ex) when(ex.Message=="cloud-write"){}
+var sentCloud=cloudLines.ToString().Split('\n',StringSplitOptions.RemoveEmptyEntries)
+    .Select(x=>JsonSerializer.Deserialize<JsonElement>(x)).ToArray();
+Check(sentCloud.Select(x=>x.GetProperty("op").GetString()).SequenceEqual(["cloudlist","cloudget","cloudget","cloudstage"]));
+Check(sentCloud.All(x=>x.GetProperty("chat").GetInt64()==-4));
+Check(!sentCloud[1].GetProperty("fresh").GetBoolean() && sentCloud[2].GetProperty("fresh").GetBoolean());
+Check(sentCloud.Skip(1).All(x=>x.GetProperty("id").GetInt64()==42 && x.GetProperty("version").GetString()=="x"));
+Console.WriteLine("Passed: cloud document version binding and strict read-back mode.");
+
+
+using var importLines = new StringWriter();
+using var importClient = new DriveClient(new StringReader("""
+    {"event":"sync","relative":"Windows 11/Документы/read me.txt","stage":"sending"}
+    {"event":"sync","relative":"Windows 11/Документы/read me.txt","stage":"sent"}
+    {"ok":true,"files":[{"relative":"Windows 11/Документы/read me.txt","doc":{"id":42,"root":42,"parent":0,"version":"x","name":"read me.txt","size":20,"date":11,"mine":true,"digest":""}}],"conflicts":0}
+    {"ok":true,"next":null,"files":[{"id":42,"name":"read me.txt","size":20,"date":11,"tree":"Test/Windows 11/Документы/read me.txt"}]}
+    """),importLines);
+var importStore = new DriveClient.CloudStore(importClient,-4,false);
+var stages = new List<SyncUpdate>();
+var imported = await importStore.Import(@"C:\Test",["Windows 11/Документы/read me.txt"],default,stages.Add);
+Check(imported.Files.Single().Doc.Valid && stages.Count==2 && stages.All(s=>s.Relative==imported.Files.Single().Relative));
+var shown=(await importClient.ListAsync(null,-4)).Files.Single();
+Check(shown.FolderLabel==@"Test\Windows 11\Документы" && shown.DisplayName=="read me.txt");
+Console.WriteLine("Passed: nested upload stages, response framing, and folder label.");

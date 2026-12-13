@@ -1,0 +1,233 @@
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Controls;
+using Windows.Foundation;
+
+namespace TfsDesktop;
+
+public sealed partial class MainWindow
+{
+    private Rect RootBounds(FrameworkElement element) =>
+        element.TransformToVisual(PageRoot).TransformBounds(new Rect(0, 0, element.ActualWidth, element.ActualHeight));
+
+    // Test the synchronous, in-memory adapter only. Inspect the old view at
+    // the instant the adapter reads the first page of the newly selected chat.
+    private sealed class PageProbe(Action beforePage) : TextReader
+    {
+        private int _step;
+        public override Task<string?> ReadLineAsync()
+        {
+            if (++_step == 1) return Task.FromResult<string?>("""{"ok":true,"id":-999,"kind":"group","title":"Studio"}""");
+            if (_step != 2) throw new InvalidDataException("Unexpected smoke command");
+            beforePage();
+            return Task.FromResult<string?>("""{"ok":true,"files":[{"id":7,"name":"Studio.pdf","size":1000,"date":100000}],"next":null}""");
+        }
+    }
+
+    private void CheckLoadingGeometry()
+    {
+        if (!App.Smoke || _client != null) throw new InvalidOperationException("Expected offline smoke mode");
+        var target = new Target(-999, "Studio", "group");
+        var oldTitle = TargetTitle.Text;
+        var oldCount = Files.Items.Count;
+        FrameworkElement[] anchors = [Manager, Sidebar, SidebarChats, SpaceButton, LocalFolderButton, DriveFolderButton,
+            FileCard, Search, Files, StatusHeading, RefreshButton, UploadButton, BackupButton, SyncFolderButton];
+        var baseline = anchors.ToDictionary(item => item, RootBounds);
+        void Stable(string stage)
+        {
+            PageRoot.UpdateLayout();
+            foreach (var (item, expected) in baseline)
+            {
+                var now = RootBounds(item);
+                if (Math.Abs(now.Left-expected.Left) > .5 || Math.Abs(now.Top-expected.Top) > .5 ||
+                    Math.Abs(now.Width-expected.Width) > .5 || Math.Abs(now.Height-expected.Height) > .5)
+                    throw new InvalidOperationException($"{item.Name} moved {stage}: {expected} -> {now}");
+            }
+        }
+        bool inspected = false;
+        _targets.Add(target);
+        _client = new DriveClient(new PageProbe(() =>
+        {
+            Progress.Opacity = 1;
+            Stable("while loading");
+            Notify(new string('W', 220), InfoBarSeverity.Warning);
+            Stable("with notification");
+            if (Status.Background is not Microsoft.UI.Xaml.Media.SolidColorBrush { Color.A: 255, Opacity: 1 } ||
+                Status.Opacity != 1)
+                throw new InvalidDataException("Notification surface must be opaque");
+            if (RootBounds(Progress).Bottom > RootBounds(Manager).Top ||
+                RootBounds(Status).Bottom > RootBounds(SelectionPanel).Top ||
+                RootBounds(Status).Height < 1 || RootBounds(Progress).Height < 1 ||
+                TargetTitle.Text != oldTitle || Files.Items.Count != oldCount || Empty.Visibility != Visibility.Collapsed)
+                throw new InvalidDataException("Loading covered actions or cleared the old list");
+            inspected = true;
+        }), new StringWriter());
+        try
+        {
+            var operation = Run("Обновляем список…", () => SwitchChatAsync(target));
+            if (!operation.IsCompletedSuccessfully || !inspected || TargetTitle.Text != target.Title ||
+                Files.Items.Count != 1 || Files.Items[0] is not DriveFile { Id: 7 } || Selected != null)
+                throw new InvalidDataException("Chat switch did not commit title and list together: " + Status.Message);
+            Status.IsOpen = false;
+            Stable("after switching");
+        }
+        finally
+        {
+            _client.Dispose();
+            _client = null;
+            _targets.Remove(target);
+            _destination = Saved;
+            RebuildPicker();
+        }
+        ShowPage(Authentication);
+        PasswordStep.Visibility=PasswordError.Visibility=Visibility.Visible;
+        PageRoot.UpdateLayout();
+        if(ConfirmPassword.IsEnabled || LoginNetwork.Visibility==Visibility.Visible ||
+            RootBounds(PasswordError).Bottom>RootBounds(ConfirmPassword).Top ||
+            RootBounds(ConfirmPassword).Bottom>RootBounds(CancelLoginButton).Top ||
+            RootBounds(CancelLoginButton).Bottom>PageRoot.ActualHeight)
+            throw new InvalidDataException("Cloud password layout or disabled state");
+        ClearAuthentication();
+        Notify("Неверный пароль. Проверьте раскладку и повторите ввод.", InfoBarSeverity.Error);
+        PageRoot.UpdateLayout();
+        if (RootBounds(Status).Bottom > RootBounds(CancelLoginButton).Top)
+            throw new InvalidDataException("Notification covers Cancel login");
+        ShowPage(Manager);
+        Stable("after page switch");
+        App.Record($"Stable loading geometry {Locale.Codes[Locale.Current]}");
+    }
+
+    // Smoke only. Exercise the same selection and translations as a real listing.
+    private void CheckBackupActions()
+    {
+        if (!Equals(OpenButton.Content, T("Открыть")) || SelectionPanel.Visibility != Visibility.Visible ||
+            SaveButton.Visibility != Visibility.Visible || SelectedFileName.Text != Selected?.DisplayName)
+            throw new InvalidDataException("Normal file action");
+        double selectedHeight = Files.ActualHeight;
+        Files.SelectedIndex = -1;
+        PageRoot.UpdateLayout();
+        if (SelectionPanel.Visibility != Visibility.Collapsed || SelectedFileName.Text != "" ||
+            FileSummary.Visibility != Visibility.Visible || Math.Abs(Files.ActualHeight - selectedHeight) > 1)
+            throw new InvalidDataException("Stale selection panel");
+        _files.Add(new DriveFile(2, "Backup-0123456789abcdef0123456789abcdef.tfsbackup", 200, 100000));
+        _backupsOnly=true;
+        Filter();
+        if(Files.Items.Count!=1 || BackupButton.Visibility!=Visibility.Visible || UploadButton.Visibility!=Visibility.Collapsed) throw new InvalidDataException("Backup tab");
+        Files.SelectedIndex = 0;
+        PageRoot.UpdateLayout();
+        if (!OpenButton.IsEnabled || !Equals(OpenButton.Content, T("Восстановить…")) ||
+            SaveButton.Visibility != Visibility.Collapsed || SelectionPanel.Visibility != Visibility.Visible ||
+            FileSummary.Visibility != Visibility.Collapsed || SelectedFileName.Text != Selected?.DisplayName)
+            throw new InvalidDataException("Missing backup action");
+        var text = new TextBlock
+        {
+            Text = T("Восстановить…"), FontFamily = OpenButton.FontFamily,
+            FontSize = OpenButton.FontSize, FontWeight = OpenButton.FontWeight
+        };
+        text.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
+        if (text.DesiredSize.Width + OpenButton.Padding.Left + OpenButton.Padding.Right > OpenButton.ActualWidth)
+            throw new InvalidOperationException("Restore label clipped");
+        if (!Inside(@"C:\Data", @"c:\DATA\Key.tfskey") || Inside(@"C:\Data", @"C:\Data2\Key.tfskey"))
+            throw new InvalidDataException("Backup folder boundary");
+        _backupsOnly=false;
+        Filter();
+        Files.SelectedIndex = 0;
+        PageRoot.UpdateLayout();
+    }
+
+    // Measure rendered template content, including the native ListViewItem insets.
+    private Rect BoundsOf(FrameworkElement element) =>
+        element.TransformToVisual(Manager).TransformBounds(
+            new Rect(0, 0, element.ActualWidth, element.ActualHeight));
+
+    private void CheckAxes()
+    {
+        if (Files.ContainerFromIndex(0) is not ListViewItem { ContentTemplateRoot: FrameworkElement row })
+            throw new InvalidOperationException("No file row to measure");
+
+        void Match(string label, double a, double b)
+        {
+            App.Record($"{label} {a:F1} / {b:F1}");
+            if (Math.Abs(a - b) > 1) throw new InvalidOperationException($"Misaligned {label}");
+        }
+
+        double CenterY(FrameworkElement element)
+        {
+            var bounds = BoundsOf(element);
+            return bounds.Top + bounds.Height / 2;
+        }
+        Match("chat title", CenterY(FilesHeading), CenterY(TargetPicker));
+        Match("chat icon", CenterY(TargetGlyph), CenterY(TargetTitle));
+        Match("left rail", BoundsOf(Sidebar).Left, BoundsOf(SidebarChats).Left);
+        Match("local folder", BoundsOf(LocalFolderButton).Left, BoundsOf(DriveFolderButton).Left);
+        Match("local folder width", BoundsOf(LocalFolderButton).Width, BoundsOf(DriveFolderButton).Width);
+        if (BoundsOf(LocalFolderButton).Top < BoundsOf(SpaceButton).Bottom ||
+            BoundsOf(LocalFolderButton).Bottom > BoundsOf(DriveFolderButton).Top)
+            throw new InvalidOperationException("Local folder command overlaps another sidebar action");
+        Match("action buttons", CenterY(SaveButton), CenterY(OpenButton));
+        Match("selection", BoundsOf(SelectionPanel).Right, BoundsOf(Files).Right + 8);
+        var date = BoundsOf(DateHeading);
+        var status = BoundsOf(StatusHeading);
+        var value = (TextBlock)row.FindName("RowStatus");
+        var name = BoundsOf(NameHeading);
+        var size = BoundsOf(SizeHeading);
+        Match("name", name.Left, BoundsOf((FrameworkElement)row.FindName("RowName")).Left);
+        Match("status", status.Left, BoundsOf(value).Left);
+        Match("date", date.Left, BoundsOf((FrameworkElement)row.FindName("RowDate")).Left);
+        Match("size", size.Right, BoundsOf((FrameworkElement)row.FindName("RowSize")).Right);
+        var statusWidth = date.Left - status.Left - 12;
+        var sample = new TextBlock { FontFamily = value.FontFamily, FontSize = value.FontSize, Language = PageRoot.Language };
+        foreach (var key in new[] { "Синхронизирован", "Только на ПК", "В Telegram", "Отправляется", "На устройстве", "Проверка" })
+        {
+            sample.Text = T(key);
+            sample.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
+            if (sample.DesiredSize.Width > statusWidth + 1)
+                throw new InvalidOperationException($"Status label clipped: {sample.Text}");
+        }
+        Match("square refresh", BoundsOf(RefreshButton).Width, BoundsOf(RefreshButton).Height);
+        Match("toolbar start", BoundsOf(UploadButton).Left, BoundsOf(FileCard).Left + 17);
+        Match("toolbar end", BoundsOf(RefreshButton).Right, BoundsOf(FileCard).Right - 17);
+        Match("footer", BoundsOf(RefreshButton).Right + 4, BoundsOf(ClearSelectionButton).Right);
+        if (Search.ActualWidth < 150 || Files.ActualHeight < 120 || SidebarChats.ActualHeight < 96)
+            throw new InvalidOperationException("Insufficient space for file manager");
+        foreach (var button in new[] { RefreshButton, SyncFolderButton, UploadButton })
+        {
+            Match(button.Name + " top", BoundsOf(Search).Top, BoundsOf(button).Top);
+            Match(button.Name + " bottom", BoundsOf(Search).Bottom, BoundsOf(button).Bottom);
+        }
+    }
+
+#if TFS_PREVIEW
+    // Preview only. F2 toggles the registration lines without affecting layout or focus.
+    private void SetupGuides()
+    {
+        var layer = new Canvas { IsHitTestVisible=false, Visibility=Visibility.Collapsed };
+        Grid.SetColumnSpan(layer, 2);
+        Manager.Children.Add(layer);
+        PageRoot.PreviewKeyDown += (_, args) =>
+        {
+            if (args.Key != Windows.System.VirtualKey.F2) return;
+            args.Handled = true;
+            if (layer.Visibility == Visibility.Visible) { layer.Visibility = Visibility.Collapsed; return; }
+            layer.Children.Clear();
+            void Rule(double x, double y, double width, double height)
+            {
+                var line = new Border { Width=width, Height=height, Background=new Microsoft.UI.Xaml.Media.SolidColorBrush(
+                    Windows.UI.Color.FromArgb(132, 50, 233, 203)) };
+                Canvas.SetLeft(line, x - Manager.Padding.Left);
+                Canvas.SetTop(line, y - Manager.Padding.Top);
+                layer.Children.Add(line);
+            }
+            var card=BoundsOf(FileCard);
+            foreach (double x in new[] {card.Left, BoundsOf(FileCount).Left, BoundsOf(NameHeading).Left,
+                BoundsOf(StatusHeading).Left, BoundsOf(DateHeading).Left, BoundsOf(UploadButton).Left, BoundsOf(SizeHeading).Right, card.Right})
+                Rule(x, Manager.Padding.Top, 1, Manager.ActualHeight-Manager.Padding.Top-Manager.Padding.Bottom);
+            foreach (var item in new FrameworkElement[] {TargetPicker, Search, SaveButton})
+            {
+                var box=BoundsOf(item);
+                Rule(card.Left,box.Top+box.Height/2,card.Width,1);
+            }
+            layer.Visibility=Visibility.Visible;
+        };
+    }
+#endif
+}

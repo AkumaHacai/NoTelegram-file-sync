@@ -156,7 +156,7 @@ pub fn parameters(profile: &Path, test_dc: bool, create: bool) -> Result<(Value,
         "use_file_database":false, "use_chat_info_database":false,
         "use_message_database":false, "use_secret_chats":false,
         "api_id":id, "api_hash":hash.as_str(),
-        "system_language_code":"ru", "device_model":"TFS Desktop",
+        "system_language_code":"ru", "device_model":"NotTelegram File Sync",
         "system_version":"Windows", "application_version":env!("CARGO_PKG_VERSION")
     });
     Ok((params, cache.canonicalize()?))

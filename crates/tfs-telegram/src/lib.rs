@@ -1,4 +1,4 @@
-//! A single TDLib user session scoped to the account's own Saved Messages.
+//! A single TDLib user session. Archive operations always use Saved Messages.
 use std::fs::File;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
@@ -11,8 +11,10 @@ use tempfile::NamedTempFile;
 mod drive;
 mod probe;
 mod protocol;
-pub use drive::{DriveFile, DrivePage};
+mod target;
+pub use drive::{DriveFile, DrivePage, UsedChats};
 pub use probe::RangeSample;
+pub use target::DriveTarget;
 #[cfg(test)]
 mod tests;
 use protocol::{Client, kind, number};
@@ -33,8 +35,9 @@ pub struct Session {
     client: Client,
     user: i64,
     saved: i64,
+    drive_chat: i64,
     cache: PathBuf,
-    sent_files: std::collections::BTreeMap<i64, drive::Receipt>,
+    sent_files: std::collections::BTreeMap<(i64, i64), drive::Receipt>,
 }
 
 /// Local, synchronous login prompts on the thread that calls `Session::connect_ui`.
@@ -144,6 +147,7 @@ impl Session {
                 client,
                 user,
                 saved,
+                drive_chat: saved,
                 cache,
                 sent_files: Default::default(),
             })

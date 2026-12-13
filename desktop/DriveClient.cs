@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Globalization;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 
 namespace TfsDesktop;
 
@@ -22,16 +23,51 @@ internal sealed record Credentials(string Id, string Hash)
     }
 }
 
-public sealed record DriveFile(long Id, string Name, long Size, long Date)
+public sealed record DriveFile(long Id, string Name, long Size, long Date, bool Mine = false,
+    [property:JsonPropertyName("key_mode")] string KeyMode = "local")
 {
-    public string DisplayName => DriveClient.Display(Name, 300);
-    public string SizeLabel => Bytes(Size);
+    public string? Tree {get;init;}
+    [JsonIgnore] public bool Nested => Tree is {} path && path.EndsWith("/"+Name,StringComparison.Ordinal) && path.IndexOf('/')>0 && path.IndexOf('/')!=path.LastIndexOf('/');
+    [JsonIgnore] public string FolderLabel => Nested ? DisplayPath[..DisplayPath.LastIndexOf('\\')] : "";
+    [JsonIgnore] public string DisplayPath => Tree is {} path && path.EndsWith("/"+Name,StringComparison.Ordinal)
+        ? DriveClient.Display(path.Replace('/','\\'),1024) : DisplayName;
+    [JsonIgnore] public string StatusLabel {get;init;}="";
+    [JsonIgnore] public string StatusHint {get;init;}="";
+    [JsonIgnore] public bool VerifiedMatch {get;init;}
+    [JsonIgnore] public string? LocalPath {get;init;}
+    [JsonIgnore] public bool LocalOnly => Id<0;
+    public bool IsBackup => !LocalOnly && Name.EndsWith(".tfsbackup", StringComparison.OrdinalIgnoreCase);
+    public bool IsPart => Name.EndsWith(".tfspart", StringComparison.OrdinalIgnoreCase);
+    public bool Visible => !IsPart && Path.GetExtension(Name).ToLowerInvariant() is not (".tfsjoin" or ".tfschunk") && !Name.EndsWith(".tfswrapped", StringComparison.OrdinalIgnoreCase)
+        && !Name.EndsWith(".tfskey", StringComparison.OrdinalIgnoreCase)
+        && !Name.EndsWith(".tfslink", StringComparison.OrdinalIgnoreCase);
+    public string DisplayName
+    {
+        get
+        {
+            if (!IsBackup || !Name.StartsWith("Backup-", StringComparison.OrdinalIgnoreCase))
+                return DriveClient.Display(Name,300);
+            string label = CultureInfo.CurrentUICulture.TwoLetterISOLanguageName switch
+            {
+                "ru" => "Резервная копия", "fa" => "نسخهٔ پشتیبان", "zh" => "备份", _ => "Backup"
+            };
+            string id = Path.GetFileNameWithoutExtension(Name)[7..];
+            return $"{label} · {DriveClient.Display(id,8)}";
+        }
+    }
+    public override string ToString() => $"{DisplayName}, {DateLabel}, {SizeLabel}";
+    public string SizeLabel => IsBackup ? "—" : Bytes(Size);
     public string DateLabel => Date is >= 0 and <= 253402300799
         ? DateTimeOffset.FromUnixTimeSeconds(Date).LocalDateTime.ToString("dd.MM.yyyy  HH:mm") : "—";
 
     public static string Bytes(long bytes)
     {
-        string[] units = ["Б", "КБ", "МБ", "ГБ", "ТБ", "ПБ", "ЭБ"];
+        string[] units = CultureInfo.CurrentUICulture.TwoLetterISOLanguageName switch
+        {
+            "ru" => ["Б", "КБ", "МБ", "ГБ", "ТБ", "ПБ", "ЭБ"],
+            "fa" => ["بایت", "کیلوبایت", "مگابایت", "گیگابایت", "ترابایت", "پتابایت", "اگزابایت"],
+            _ => ["B","KB","MB","GB","TB","PB","EB"]
+        };
         double value = bytes;
         int unit = 0;
         while (value >= 1000 && unit < units.Length - 1) { value /= 1000; unit++; }
@@ -39,12 +75,27 @@ public sealed record DriveFile(long Id, string Name, long Size, long Date)
     }
 }
 
-internal sealed record Session(long Account, long Limit);
+internal sealed record Session(long Account, long Limit, bool Premium = false);
+internal sealed record BackupPlan(long Files, long Bytes, long Skipped, long Limit, string Token);
+internal sealed record BackupProgress(string Stage, long Files, long Bytes, long Parts);
+internal sealed record BackupResult(long Files, long Bytes, long Parts, long Skipped, string Catalog, DriveFile? File = null, long Stored = 0);
+internal sealed record RecentFiles(long Chat, List<DriveFile> Files);
+internal sealed record UsedChats(List<Target> Targets, long[] Checked, bool Partial, List<RecentFiles> Recent);
+internal sealed record Target(long Id, string Title, string Kind)
+{
+    // The Rust adapter additionally verifies membership and administration rights.
+    internal bool Allowed => (Id == 0 && Kind == "saved") ||
+        (Id < 0 && Kind == "group" && !string.IsNullOrWhiteSpace(Title));
+}
+internal sealed record Comparison(List<LocalEntry> Entries,long Skipped);
+internal sealed record LocalEntry(string Relative,long Size,long Date,long Message,string State);
+internal sealed record SyncUpdate(string Relative,string Stage);
+internal sealed record SyncResult(int Uploaded, int Downloaded, int Conflicts, int Skipped);
 internal sealed record Listing(List<DriveFile> Files, long? Next);
 
 /// Each session has a single reader. Never echo requests, raw protocol lines,
 /// standard error, credentials, QR payloads or 2FA input in diagnostics.
-internal sealed class DriveClient : IDisposable
+internal sealed partial class DriveClient : IDisposable
 {
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
     private readonly TextReader _reader;
@@ -155,25 +206,145 @@ internal sealed class DriveClient : IDisposable
         }
     }
 
-    private async Task<JsonElement> RequestAsync(object request)
+    // The WinUI thread and Windows Cloud Files callbacks share one TDLib
+    // session. Serialize complete commands including multi-event responses.
+    private readonly SemaphoreSlim _commands = new(1,1);
+    private async Task<JsonElement> RequestAsync(object request, CancellationToken cancel=default,Action<SyncUpdate>? progress=null)
     {
-        await WriteAsync(request);
-        return await ReadAsync();
+        await _commands.WaitAsync(cancel).ConfigureAwait(false);
+        try
+        {
+            await WriteAsync(request).ConfigureAwait(false);
+            while(true)
+            {
+                var response=await ReadAsync().ConfigureAwait(false);
+                if(progress==null || !response.TryGetProperty("event",out var ev)) return response;
+                if(ev.GetString()!="sync") throw new InvalidDataException();
+                progress(response.Deserialize<SyncUpdate>(Json) ?? throw new InvalidDataException());
+            }
+        }
+        finally { _commands.Release(); }
     }
 
-    internal async Task<Listing> ListAsync(long? before) =>
-        (await RequestAsync(new { op = "list", before })).Deserialize<Listing>(Json)
+    internal async Task<Listing> ListAsync(long? before, long chat = 0, string query = "") =>
+        (await RequestAsync(new { op = "list", before, chat, query })).Deserialize<Listing>(Json)
             ?? throw new InvalidDataException("Нет ответа со списком файлов.");
 
-    internal async Task<DriveFile> UploadAsync(string path) =>
-        (await RequestAsync(new { op = "upload", path })).GetProperty("file").Deserialize<DriveFile>(Json)
+    internal async Task<List<Target>> TargetsAsync()
+    {
+        var targets = (await RequestAsync(new { op = "targets" })).GetProperty("targets").Deserialize<List<Target>>(Json)
+            ?? throw new InvalidDataException();
+        return targets.Where(t => t.Allowed).DistinctBy(t => t.Id).ToList();
+    }
+
+    internal async Task<UsedChats> UsedChatsAsync(IEnumerable<long> skip) =>
+        (await RequestAsync(new { op = "usedchats", skip })).Deserialize<UsedChats>(Json)
+            ?? throw new InvalidDataException();
+
+    internal async Task<DriveFile> LocateAsync(long chat, long id)
+    {
+        if (chat > 0 || id <= 0) throw new InvalidDataException();
+        var file = (await RequestAsync(new { op = "locate", chat, id })).GetProperty("file").Deserialize<DriveFile>(Json);
+        return file is { Visible:true, Mine:true } && file.Id == id ? file : throw new InvalidDataException();
+    }
+
+    internal async Task<Target> SelectAsync(long chat)
+    {
+        if (chat > 0) throw new InvalidDataException();
+        var target = (await RequestAsync(new { op = "select", chat })).Deserialize<Target>(Json)
+            ?? throw new InvalidDataException();
+        if (!target.Allowed || target.Id != chat) throw new InvalidDataException();
+        return target;
+    }
+
+    internal async Task<Comparison> CompareAsync(string folder,long chat) =>
+        (await RequestAsync(new { op="comparefolder",folder,chat })).Deserialize<Comparison>(Json)
+            ?? throw new InvalidDataException();
+
+    internal async Task<SyncResult> SyncAsync(string folder, long chat, Action<SyncUpdate>? progress=null,bool repair=false)
+    {
+        await _commands.WaitAsync();
+        try
+        {
+            await WriteAsync(new {op="sync",folder,chat,repair});
+            while(true)
+            {
+                var response=await ReadAsync();
+                if(!response.TryGetProperty("event",out var ev))
+                    return response.Deserialize<SyncResult>(Json) ?? throw new InvalidDataException();
+                if(ev.GetString()!="sync") throw new InvalidDataException();
+                progress?.Invoke(response.Deserialize<SyncUpdate>(Json) ?? throw new InvalidDataException());
+            }
+        }
+        finally { _commands.Release(); }
+    }
+
+    internal async Task<BackupPlan> PlanBackupAsync(string folder, long chat)
+    {
+        if (chat > 0) throw new InvalidDataException();
+        var plan = (await RequestAsync(new { op = "backupplan", folder, chat })).Deserialize<BackupPlan>(Json);
+        return plan is { Files: >= 0, Bytes: >= 0, Skipped: >= 0, Limit: > 0, Token.Length: 64 }
+            ? plan : throw new InvalidDataException();
+    }
+
+    internal Task<BackupResult> BackupAsync(string folder, string key, long chat, string token, Action<BackupProgress> progress,
+        string mode = "local", string password = "") =>
+        BackupOperation(KeyRequest(new { op = "backup", folder, key, chat, token },key,mode,password), chat, progress);
+
+    internal Task<BackupResult> RestoreBackupAsync(long id, string key, string dest, long chat, Action<BackupProgress> progress,
+        string mode = "local", string password = "") =>
+        BackupOperation(KeyRequest(new { op = "restorebackup", id, key, dest, chat },key,mode,password), chat, progress);
+
+    private static object KeyRequest(object command, string key, string mode, string password)
+    {
+        if (mode == "local" && key.Length != 0 && password.Length == 0) return command;
+        if (mode is not ("saved" or "chat") || key.Length != 0 || password.EnumerateRunes().Count() is < 12 or > 256)
+            throw new InvalidDataException("Проверьте место хранения ключа.");
+        var request = JsonSerializer.SerializeToNode(command)!.AsObject();
+        request["key_mode"] = mode;
+        request["passphrase"] = password;
+        return request;
+    }
+
+    private async Task<BackupResult> BackupOperation(object request, long chat, Action<BackupProgress> progress)
+    {
+        await _commands.WaitAsync();
+        try { return await ReadBackupAsync(request,chat,progress); }
+        finally { _commands.Release(); }
+    }
+
+    private async Task<BackupResult> ReadBackupAsync(object request,long chat,Action<BackupProgress> progress)
+    {
+        if (chat > 0) throw new InvalidDataException();
+        await WriteAsync(request);
+        while (true)
+        {
+            var message = await ReadAsync();
+            if (!message.TryGetProperty("event", out var ev))
+            {
+                var result = message.Deserialize<BackupResult>(Json);
+                return result is { Files: >= 0, Bytes: >= 0, Parts: >= 0, Skipped: >= 0, Catalog.Length: > 0 }
+                    ? result : throw new InvalidDataException();
+            }
+            if (ev.GetString() != "backup") throw new InvalidDataException();
+            var update = message.Deserialize<BackupProgress>(Json);
+            if (update is not { Stage: "pack" or "upload" or "download" or "restore", Files: >= 0, Bytes: >= 0, Parts: >= 0 })
+                throw new InvalidDataException();
+            progress(update);
+        }
+    }
+
+    internal async Task<DriveFile> UploadAsync(string path, long chat = 0) =>
+        (await RequestAsync(new { op = "upload", path, chat })).GetProperty("file").Deserialize<DriveFile>(Json)
             ?? throw new InvalidDataException("Нет подтверждения загрузки.");
 
-    internal async Task<string> OpenAsync(long id) =>
-        (await RequestAsync(new { op = "open", id })).GetProperty("path").GetString()
+    internal async Task<string> OpenAsync(long id, long chat = 0) =>
+        (await RequestAsync(new { op = "open", id, chat })).GetProperty("path").GetString()
             ?? throw new InvalidDataException("Нет пути временной копии.");
 
-    internal static string CheckedPreviewPath(string raw, bool test)
+    internal static string CheckedPreviewPath(string raw, bool test) => CheckedTemporaryPath(raw,test,"view-");
+
+    internal static string CheckedTemporaryPath(string raw, bool test,string prefix)
     {
         if (raw.StartsWith(@"\\?\", StringComparison.Ordinal)) raw = raw[4..];
         string root = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
@@ -183,13 +354,13 @@ internal sealed class DriveClient : IDisposable
         string path = Path.GetFullPath(raw);
         string? dir = Path.GetDirectoryName(path);
         if (dir is null || !string.Equals(Path.GetDirectoryName(dir), root, StringComparison.OrdinalIgnoreCase)
-            || !Path.GetFileName(dir).StartsWith("view-", StringComparison.Ordinal)
+            || !Path.GetFileName(dir).StartsWith(prefix, StringComparison.Ordinal)
             || string.IsNullOrEmpty(Path.GetFileName(path)) || Path.GetFileName(path).Contains(':'))
             throw new InvalidDataException("Неожиданный путь временной копии.");
         return path;
     }
-    internal async Task<string> SaveAsync(long id, string folder) =>
-        (await RequestAsync(new { op = "save", id, folder })).GetProperty("path").GetString()
+    internal async Task<string> SaveAsync(long id, string folder, long chat = 0) =>
+        (await RequestAsync(new { op = "save", id, folder, chat })).GetProperty("path").GetString()
             ?? throw new InvalidDataException("Нет пути сохранённого файла.");
     internal Task LogoutAsync() => RequestAsync(new { op = "logout" });
 

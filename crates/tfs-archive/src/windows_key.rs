@@ -161,5 +161,8 @@ fn published_key_retains_owner_and_system_only() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let key = dir.path().join("key");
     crate::init(&dir.path().join("archive"), &key)?;
-    verify(&File::open(key)?)
+    verify(&File::open(key)?)?;
+    let backup = dir.path().join("backup.tfskey");
+    crate::BackupCodec::create(&backup)?;
+    verify(&File::open(backup)?)
 }

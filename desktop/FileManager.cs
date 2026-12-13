@@ -1,0 +1,98 @@
+using System.Collections.ObjectModel;
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Input;
+using Windows.System;
+
+namespace TfsDesktop;
+
+public static class FileArtwork
+{
+    // The catalog has its own lock in the same 20 DIP icon column.
+    public static string Document(string name, bool isBackup)
+    {
+        if (isBackup) return "";
+        var glyph = Path.GetExtension(name).ToLowerInvariant() switch
+        {
+            ".jpg" or ".jpeg" or ".png" or ".bmp" or ".gif" or ".webp" or ".svg" or ".heic" => Symbol.Pictures,
+            ".mp3" or ".wav" or ".ogg" or ".opus" or ".m4a" or ".flac" => Symbol.MusicInfo,
+            ".mp4" or ".mkv" or ".mov" or ".avi" or ".webm" => Symbol.Video,
+            ".zip" or ".7z" or ".rar" or ".tar" or ".gz" => Symbol.Folder,
+            _ => Symbol.Document
+        };
+        return char.ConvertFromUtf32((int)glyph);
+    }
+}
+
+public sealed partial class MainWindow
+{
+    private readonly ObservableCollection<TargetOption> _sidebarRows = [];
+    private long? _highlightedChat;
+
+    private void ClearSelection(object sender, RoutedEventArgs args)
+    {
+        if (_busy) return;
+        Files.SelectedIndex = -1;
+        Files.Focus(FocusState.Programmatic);
+    }
+
+    private void SelectionKey(object sender, KeyRoutedEventArgs args)
+    {
+        if (args.Key != VirtualKey.Escape || Selected == null) return;
+        args.Handled = true;
+        ClearSelection(sender, args);
+    }
+
+    private bool _backupsOnly;
+    private void SelectSection(object sender,RoutedEventArgs args)
+    {
+        if(!_busy) _backupsOnly=ReferenceEquals(sender,BackupsTab);
+        Filter();
+    }
+
+    private void UpdateSection()
+    {
+        FilesMark.Visibility=VisibleIf(!_backupsOnly);
+        BackupsMark.Visibility=VisibleIf(_backupsOnly);
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetItemStatus(FilesTab,_backupsOnly ? "" : T("Выбрано"));
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetItemStatus(BackupsTab,_backupsOnly ? T("Выбрано") : "");
+        UploadButton.Visibility=VisibleIf(!_backupsOnly);
+        BackupButton.Visibility=VisibleIf(_backupsOnly);
+        SyncFolderButton.Visibility=VisibleIf(!_backupsOnly && _space==null);
+        SectionHint.Text=T(_backupsOnly ? "Выберите копию и нажмите «Восстановить»." :
+            _space!=null ? "Файлы скачиваются при открытии." : "Синхронизация оставляет файлы на ПК.");
+    }
+
+    private void RebuildSidebar()
+    {
+        var options = UsedTargets().Where(t => t.Allowed).DistinctBy(t => t.Id)
+            .OrderBy(t => t.Id != 0)
+            .Select(t => new TargetOption(t, t.Id == _destination.Id)).ToArray();
+        SidebarChats.ItemsSource ??= _sidebarRows;
+        // Keep unchanged ListView containers alive during background refreshes.
+        for (int i = 0; i < options.Length; i++)
+        {
+            var next = options[i];
+            if (i >= _sidebarRows.Count) _sidebarRows.Add(next);
+            else if (_sidebarRows[i].Target != next.Target || _sidebarRows[i].Name != next.Name ||
+                     _sidebarRows[i].Mark != next.Mark || _sidebarRows[i].SelectionLabel != next.SelectionLabel)
+                _sidebarRows[i] = next;
+        }
+        while (_sidebarRows.Count > options.Length) _sidebarRows.RemoveAt(_sidebarRows.Count - 1);
+        if (Manager.Visibility == Visibility.Visible && _highlightedChat != _destination.Id &&
+            _sidebarRows.FirstOrDefault(row => row.Mark == Visibility.Visible) is { } current)
+        {
+            _highlightedChat = current.Target.Id;
+            SidebarChats.ScrollIntoView(current);
+        }
+    }
+
+    private async void SidebarClicked(object sender, ItemClickEventArgs args)
+    {
+        if (_busy || args.ClickedItem is not TargetOption option || option.Target.Id == _destination.Id) return;
+        // A saved shortcut never grants access. Resolve the current allowed
+        // target again just as the group picker does.
+        if (_targets.FirstOrDefault(t => t.Allowed && option.Target.Id == t.Id) is { } target)
+            await ChangeTargetAsync(target);
+    }
+}

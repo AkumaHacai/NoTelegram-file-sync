@@ -1,0 +1,44 @@
+![NotTelegram File Sync](brand/github-banner.png)
+
+[English](README.md) · [Русский](README.ru.md) · [فارسی](README.fa.md) · [简体中文](README.zh-CN.md)
+
+# Windows 上的 Telegram 文件同步与加密备份
+
+NotTelegram File Sync（NoTFS）是用 Rust、TDLib 和 WinUI 3 开发的非官方 Windows 桌面客户端。你可以将文件夹连接到 Telegram 的“收藏夹”或你管理的群组。
+
+**Windows 11 x64 · Alpha 测试版 · 需要从源码构建**
+
+请先用几个文件的副本试用，并独立保存重要数据。普通上传、同步和按需下载不会额外加密文件。群成员可以看到文件内容和相对路径。只有备份模式会在上传前加密快照。
+
+| 目标 | 操作 |
+|---|---|
+| 发送或取回单个文件 | 选择上传或下载。直接打开的是临时副本。 |
+| 保留本地文件并上传更改 | 启动同步。程序运行时每分钟检查一次。群组只接收上传，删除操作不会同步。 |
+| 节省 NTFS 磁盘空间 | 选择文件夹并确认上传。程序下载并核对文件后释放本地空间。在资源管理器中首次读取时，程序会下载整个文件。 |
+| 保留某个时间点的文件夹 | 手动创建加密备份。原文件保留在电脑上。 |
+
+![按需文件示意图。上传、验证、打开文件，然后将修改保存为新版本。](brand/files-on-demand.gif)
+
+## 开始使用
+
+安装 .NET 10 SDK、Rust MSVC 工具链、Visual Studio C++ 生成工具和 Windows SDK。再次构建前请关闭应用。
+
+```powershell
+git clone https://github.com/AkumaHacai/telegram-file-sync.git
+cd telegram-file-sync
+.\desktop\build.ps1
+.\desktop\out\TfsDesktop.exe
+```
+
+1. 保留整个 `desktop/out` 目录。获取自己的 [Telegram API ID 和 API Hash](https://core.telegram.org/api/obtaining_api_id)。用手机上的 Telegram 扫描二维码，按提示输入两步验证密码。
+2. 先在收藏夹试传一个文本文件，下载后核对内容。通过 **+** 添加你管理的群组，右键可以隐藏群组。仅比较文件夹不会上传数据。
+3. 同步时，超过 1.99 GB 的文件会自动分卷，Premium 用户的分卷上限为 3.99 GB。请保留所有分卷和 `.tfsjoin` 目录文件。
+4. 按需下载和上传修改需要保持应用运行。保存修改后会生成新版本。使用释放空间命令，避免删除未上传的修改。重新启动应用并登录同一账户后，按需文件夹会重新连接。普通同步需要重新启动。
+
+## 恢复备份
+
+创建备份前，请单独保存 `.tfskey`。如果把密钥存入 Telegram，请同时保留 `.tfswrapped` 消息和独立的备份密码。检查文件数量和跳过的项目后再发送备份。请在原聊天中保留 `.tfsbackup` 和所有 `.tfspart` 文件。
+
+使用同一账户打开原聊天，进入备份列表，选中快照并点击恢复。提供密钥或备份密码，选择父目录并核对新文件夹中的文件。备份按需文件夹时，需要足够空间存放全部未加密的临时文件、缓存和一个分卷。程序异常退出时，临时文件可能会保留。
+
+[测试记录](docs/status.md) · [英文说明](README.md) · [Apache-2.0 许可证](LICENSE)

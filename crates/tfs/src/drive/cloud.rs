@@ -1,0 +1,422 @@
+//! The Cloud Files provider owns placeholders. Rust only touches normal files
+//! in a private, per-request directory underneath the locked TDLib profile.
+use super::{display, files, sync};
+use crate::paths;
+use anyhow::{Context, Result, ensure};
+use serde_json::{Value, json};
+use std::collections::{BTreeMap, HashMap};
+use std::fs::{self, File};
+use std::io::{Seek, Write};
+use std::path::{Path, PathBuf};
+use tempfile::TempDir;
+use tfs_telegram::{DriveFile, DrivePage, Session};
+
+#[cfg(test)]
+mod tests;
+
+const STALE: &str = "Версия файла изменилась. Обновите список.";
+const CONFLICT: &str = "Обнаружена более новая версия или конфликт. Локальные изменения сохранены.";
+const BAD_PATH: &str = "Неверный временный путь облачного файла.";
+const CHANGED: &str = "Файл изменился. Перед повтором проверьте историю версий.";
+const FRESH: &str =
+    "Не удалось проверить загрузку из Telegram. Обновите подключение и повторите попытку.";
+const PREFIX: &str = "#TFSVersion1_";
+const MAX_TRANSFERS: usize = 8;
+
+pub(super) trait Drive {
+    fn account(&self) -> i64;
+    fn chat(&self) -> i64;
+    fn page(&mut self, before: Option<i64>, query: &str) -> Result<DrivePage>;
+    fn recent(&mut self) -> Result<Vec<DriveFile>>;
+    fn info(&mut self, id: i64) -> Result<DriveFile>;
+    fn fetch(&mut self, file: &DriveFile, path: &Path, fresh: bool) -> Result<blake3::Hash>;
+    fn send(&mut self, path: &Path, caption: &str) -> Result<DriveFile>;
+}
+
+impl Drive for Session {
+    fn account(&self) -> i64 {
+        self.user_id()
+    }
+    fn chat(&self) -> i64 {
+        self.drive_target_id()
+    }
+    fn page(&mut self, before: Option<i64>, query: &str) -> Result<DrivePage> {
+        self.drive_catalog(before, query, true)
+    }
+    fn recent(&mut self) -> Result<Vec<DriveFile>> {
+        self.drive_recent()
+    }
+    fn info(&mut self, id: i64) -> Result<DriveFile> {
+        self.drive_info(id)
+    }
+    fn fetch(&mut self, file: &DriveFile, path: &Path, fresh: bool) -> Result<blake3::Hash> {
+        if fresh {
+            self.drive_download_fresh(file, path)
+        } else {
+            self.drive_download_for_read(file, path)
+        }
+    }
+    fn send(&mut self, path: &Path, caption: &str) -> Result<DriveFile> {
+        self.drive_send_sync(path, caption, &mut || Ok(()))
+    }
+}
+
+struct Revision {
+    root: i64,
+    parent: i64,
+    previous: Option<blake3::Hash>,
+    digest: Option<blake3::Hash>,
+}
+
+fn revision(file: &DriveFile, chat: i64) -> Option<Revision> {
+    if !file.mine
+        || file.chat_id != chat
+        || file.id <= 0
+        || file.size == 0
+        || file.unique_id.is_empty()
+        || file.unique_id.len() > 512
+        || !sync::allowed(&file.name)
+        || matches!(
+            file.name
+                .rsplit_once('.')
+                .map(|(_, ext)| ext.to_ascii_lowercase())
+                .as_deref(),
+            Some(
+                "tfspart"
+                    | "tfsbackup"
+                    | "scf"
+                    | "hta"
+                    | "reg"
+                    | "js"
+                    | "library-ms"
+                    | "search-ms"
+                    | "website"
+                    | "pif"
+                    | "cpl"
+            )
+        )
+    {
+        return None;
+    }
+    let Some(meta) = file.caption.strip_prefix(PREFIX) else {
+        return Some(Revision {
+            root: file.id,
+            parent: 0,
+            previous: None,
+            digest: None,
+        });
+    };
+    let header = if let Some((header, _)) = meta.split_once('\n') {
+        sync::tree_path(file)?;
+        header
+    } else {
+        meta
+    };
+    let mut fields = header.split(' ');
+    let root = fields.next()?.parse().ok()?;
+    let parent = fields.next()?.parse().ok()?;
+    let previous = blake3::Hash::from_hex(fields.next()?).ok()?;
+    let digest = blake3::Hash::from_hex(fields.next()?).ok()?;
+    (root > 0 && root <= parent && parent < file.id && fields.next().is_none()).then_some(
+        Revision {
+            root,
+            parent,
+            previous: Some(previous),
+            digest: Some(digest),
+        },
+    )
+}
+
+fn metadata(file: &DriveFile, rev: &Revision) -> Value {
+    let mut value = display(file);
+    value["version"] = json!(file.unique_id);
+    value["root"] = json!(rev.root);
+    value["parent"] = json!(rev.parent);
+    value["digest"] = json!(rev.digest.map(|h| h.to_string()).unwrap_or_default());
+    value
+}
+
+pub(super) fn original(file: &DriveFile, chat: i64) -> Option<Value> {
+    let rev = revision(file, chat)?;
+    (rev.parent == 0).then(|| metadata(file, &rev))
+}
+
+pub(super) fn list(drive: &mut impl Drive, before: Option<i64>) -> Result<Value> {
+    let page = drive.page(before, "")?;
+    let mut documents = BTreeMap::new();
+    for file in page.files {
+        if let Some(rev) = revision(&file, drive.chat()) {
+            documents.insert(file.id, metadata(&file, &rev));
+        }
+    }
+    if before.is_none() {
+        // Include confirmed uploads while full-text indexing catches up. The
+        // cursor remains the server cursor for the original document search.
+        let latest = documents.last_key_value().map_or(0, |(id, _)| *id);
+        for file in drive.recent()? {
+            if file.id > latest
+                && let Some(rev) = revision(&file, drive.chat())
+            {
+                documents.insert(file.id, metadata(&file, &rev));
+            }
+        }
+    }
+    let files: Vec<_> = documents.into_values().rev().collect();
+    Ok(json!({"ok":true,"files":files,"next":page.next}))
+}
+
+fn checked(drive: &mut impl Drive, id: i64, version: &str) -> Result<(DriveFile, Revision)> {
+    ensure!(
+        id > 0 && !version.is_empty() && version.len() <= 512,
+        "{STALE}"
+    );
+    let file = drive.info(id)?;
+    ensure!(file.id == id && file.unique_id == version, "{STALE}");
+    let rev = revision(&file, drive.chat()).context(STALE)?;
+    Ok((file, rev))
+}
+
+// Each confirmed upload records a high-water mark scoped to account/chat/root.
+// No filename, local content or Telegram credentials go into this record.
+fn head_path(profile: &Path, drive: &impl Drive, root: i64) -> PathBuf {
+    let identity = format!("{}/{}/{root}", drive.account(), drive.chat());
+    profile.join(format!("cloud-{}.head", blake3::hash(identity.as_bytes())))
+}
+
+fn check_head(drive: &mut impl Drive, file: &DriveFile, rev: &Revision, head: &Path) -> Result<()> {
+    if head.try_exists()? {
+        let md = fs::symlink_metadata(head)?;
+        ensure!(
+            md.is_file() && md.len() == 8 && paths::resolve(head)? == head,
+            "{CONFLICT}"
+        );
+        let raw: [u8; 8] = fs::read(head)?.try_into().ok().context(CONFLICT)?;
+        ensure!(i64::from_le_bytes(raw) <= file.id, "{CONFLICT}");
+    }
+    if let Some(hash) = rev.previous {
+        let previous = drive.info(rev.parent)?;
+        let prior = revision(&previous, drive.chat()).context(CONFLICT)?;
+        ensure!(
+            prior.root == rev.root
+                && previous.id == rev.parent
+                && previous.name == file.name
+                && hash == blake3::hash(previous.unique_id.as_bytes()),
+            "{CONFLICT}"
+        );
+    }
+    let assert_compatible = |candidate: &DriveFile, chat| -> Result<()> {
+        if let Some(other) = revision(candidate, chat)
+            && other.root == rev.root
+        {
+            ensure!(
+                candidate.id <= file.id && (candidate.id == file.id || other.parent != rev.parent),
+                "{CONFLICT}"
+            );
+        }
+        Ok(())
+    };
+    let query = format!("{PREFIX}{}", rev.root);
+    let mut cursor = None;
+    for _ in 0..4 {
+        let page = drive.page(cursor, &query)?;
+        for candidate in page.files {
+            assert_compatible(&candidate, drive.chat())?;
+        }
+        cursor = page.next;
+        if cursor.is_none_or(|id| id < rev.parent.max(rev.root)) {
+            break;
+        }
+    }
+    ensure!(
+        cursor.is_none_or(|id| id < rev.parent.max(rev.root)),
+        "{CONFLICT}"
+    );
+    for candidate in drive.recent()? {
+        assert_compatible(&candidate, drive.chat())?;
+    }
+    ensure!(drive.info(file.id)? == *file, "{STALE}");
+    Ok(())
+}
+
+struct Lease {
+    // Drop directory pin before cleanup. Only this process creates the folder.
+    _pin: File,
+    folder: TempDir,
+    file: DriveFile,
+    writable: bool,
+}
+
+#[derive(Default)]
+pub(super) struct Workspace {
+    leases: HashMap<PathBuf, Lease>,
+}
+
+impl Workspace {
+    fn allocate(
+        &self,
+        profile: &Path,
+        file: DriveFile,
+        writable: bool,
+    ) -> Result<(PathBuf, Lease)> {
+        ensure!(
+            self.leases.len() < MAX_TRANSFERS,
+            "Слишком много временных файлов. Завершите текущую операцию."
+        );
+        files::validate_name(&file.name)?;
+        let profile = paths::resolve(profile)?;
+        let folder = tempfile::Builder::new()
+            .prefix("cloud-")
+            .tempdir_in(&profile)?;
+        let pin = sync::pin(folder.path())?;
+        let path = folder.path().join(&file.name);
+        ensure!(
+            folder.path().parent() == Some(&profile)
+                && paths::resolve(&path)? == path
+                && !path.try_exists()?,
+            "{BAD_PATH}"
+        );
+        let text = path.to_str().context(BAD_PATH)?;
+        let public = PathBuf::from(text.strip_prefix(r"\\?\").unwrap_or(text));
+        ensure!(paths::resolve(&public)? == path, "{BAD_PATH}");
+        Ok((
+            public,
+            Lease {
+                _pin: pin,
+                folder,
+                file,
+                writable,
+            },
+        ))
+    }
+
+    pub(super) fn get(
+        &mut self,
+        drive: &mut impl Drive,
+        profile: &Path,
+        id: i64,
+        version: &str,
+        fresh: bool,
+    ) -> Result<Value> {
+        let (file, rev) = checked(drive, id, version)?;
+        tfs_agent::check_space(profile, file.size.saturating_mul(2))?;
+        let (path, lease) = self.allocate(profile, file, false)?;
+        let digest = drive.fetch(&lease.file, &path, fresh).context(FRESH)?;
+        let declared =
+            if lease.file.caption.starts_with("#TFS1 ") && sync::tree_path(&lease.file).is_some() {
+                lease
+                    .file
+                    .caption
+                    .split_whitespace()
+                    .nth(1)
+                    .and_then(|s| blake3::Hash::from_hex(s).ok())
+            } else {
+                rev.digest
+            };
+        ensure!(
+            declared.is_none_or(|expected| expected == digest),
+            "{FRESH}"
+        );
+        files::downloaded(&path, lease.file.size)?;
+        ensure!(drive.info(id)? == lease.file, "{STALE}");
+        let result = json!({"ok":true,"path":path,"file":metadata(&lease.file,&rev),"digest":digest.to_string()});
+        self.leases.insert(path, lease);
+        Ok(result)
+    }
+
+    pub(super) fn stage(
+        &mut self,
+        drive: &mut impl Drive,
+        profile: &Path,
+        id: i64,
+        version: &str,
+    ) -> Result<Value> {
+        let (file, _) = checked(drive, id, version)?;
+        let (path, lease) = self.allocate(profile, file, true)?;
+        let result = json!({"ok":true,"path":path});
+        self.leases.insert(path, lease);
+        Ok(result)
+    }
+
+    pub(super) fn put(
+        &mut self,
+        drive: &mut impl Drive,
+        profile: &Path,
+        id: i64,
+        version: &str,
+        path: &Path,
+    ) -> Result<(Value, DriveFile)> {
+        let lease = self.leases.get_mut(path).context(BAD_PATH)?;
+        ensure!(
+            lease.writable
+                && lease.folder.path().parent() == Some(paths::resolve(profile)?.as_path())
+                && paths::resolve(path)? == lease.folder.path().join(&lease.file.name),
+            "{BAD_PATH}"
+        );
+        let (file, rev) = checked(drive, id, version)?;
+        ensure!(file == lease.file, "{STALE}");
+        let mut reader = files::checked_source(path)?;
+        ensure!(single_link(&reader)?, "{BAD_PATH}");
+        reader.rewind()?;
+        let digest = blake3::Hasher::new().update_reader(&reader)?.finalize();
+        let head = head_path(
+            lease.folder.path().parent().context(BAD_PATH)?,
+            drive,
+            rev.root,
+        );
+        check_head(drive, &file, &rev, &head)?;
+        let previous = blake3::hash(version.as_bytes());
+        let mut caption = format!("{PREFIX}{} {id} {previous} {digest}", rev.root);
+        if let Some(tree) = sync::tree_path(&file) {
+            caption.push('\n');
+            caption.push_str(tree);
+        }
+        // Consume this upload lease before the request. An ambiguous timeout
+        // must never cause a silent resend of the same local transaction.
+        lease.writable = false;
+        let sent = drive.send(path, &caption).context(CHANGED)?;
+        let updated = revision(&sent, drive.chat()).context(CHANGED)?;
+        ensure!(
+            sent.caption == caption
+                && sent.name == file.name
+                && sent.size == reader.metadata()?.len()
+                && sent.id > id
+                && updated.parent == id
+                && updated.root == rev.root,
+            "{CHANGED}"
+        );
+        let mut tmp = tempfile::NamedTempFile::new_in(profile)?;
+        tmp.write_all(&sent.id.to_le_bytes())?;
+        tmp.as_file().sync_all()?;
+        tmp.persist(head).context(CHANGED)?;
+        let response =
+            json!({"ok":true,"file":metadata(&sent,&updated),"digest":digest.to_string()});
+        Ok((response, sent))
+    }
+
+    pub(super) fn release(&mut self, path: &Path) -> Result<Value> {
+        let Lease { _pin, folder, .. } = self.leases.remove(path).context(BAD_PATH)?;
+        drop(_pin);
+        folder.close().context(BAD_PATH)?;
+        Ok(json!({"ok":true}))
+    }
+}
+
+#[cfg(windows)]
+pub(super) fn single_link(file: &File) -> Result<bool> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{
+        BY_HANDLE_FILE_INFORMATION, GetFileInformationByHandle,
+    };
+    let mut info = BY_HANDLE_FILE_INFORMATION::default();
+    // SAFETY: the source remains open and the output structure is writable.
+    if unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut info) } == 0 {
+        return Err(std::io::Error::last_os_error().into());
+    }
+    Ok(info.nNumberOfLinks == 1)
+}
+
+#[cfg(unix)]
+pub(super) fn single_link(file: &File) -> Result<bool> {
+    use std::os::unix::fs::MetadataExt;
+    Ok(file.metadata()?.nlink() == 1)
+}

@@ -43,7 +43,88 @@ impl std::fmt::Display for PasswordRejected {
 
 impl std::error::Error for PasswordRejected {}
 
-fn error(event: &Value) -> anyhow::Error {
+// Only skip inaccessible individual items during discovery. Session failures,
+// timeouts, rate limits and malformed responses must still stop the operation.
+#[derive(Debug)]
+pub(crate) enum Unavailable {
+    Chat,
+    Document,
+    SenderFilter,
+    Request {
+        code: i64,
+        operation: &'static str,
+        reason: &'static str,
+    },
+}
+
+impl std::fmt::Display for Unavailable {
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Chat => {
+                out.write_str("Чат недоступен для документов. Проверьте права и автоудаление")
+            }
+            Self::Document => out.write_str("Документ недоступен в выбранном чате"),
+            Self::SenderFilter => {
+                out.write_str("Telegram отклонил фильтр отправителя (TDLib 400).")
+            }
+            Self::Request {
+                code,
+                operation,
+                reason,
+            } => write!(out, "{operation} (TDLib {code}). {reason}"),
+        }
+    }
+}
+
+impl std::error::Error for Unavailable {}
+
+// Only static labels are allowed. The request can contain paths, account IDs,
+// captions and search terms. The server error may echo any of them.
+const SENDER_SEARCH: &str = "Не удалось найти свои сообщения";
+
+fn operation(request: &Value) -> &'static str {
+    match kind(request) {
+        "searchChatMessages" if !request["sender_id"].is_null() => SENDER_SEARCH,
+        "searchChatMessages" if request["query"] == "" => "Не удалось получить список документов",
+        "searchChatMessages" if request["filter"].is_null() => "Не удалось проверить версии файла",
+        "searchChatMessages" => "Не удалось выполнить поиск документов",
+        "getChatHistory" => "Не удалось получить историю чата",
+        "getChat" | "getSupergroup" | "getBasicGroup" => "Не удалось проверить доступ к чату",
+        "getMessage" => "Не удалось открыть сообщение",
+        "downloadFile" => "Не удалось загрузить документ",
+        _ => "Telegram отклонил запрос",
+    }
+}
+
+fn reason(message: &str) -> &'static str {
+    match message {
+        "INPUT_FILTER_INVALID"
+        | "Filtering by sender is unsupported with the specified filter"
+        | "Non-empty query is unsupported with the specified filter" => {
+            "Telegram не поддерживает выбранные фильтры."
+        }
+        "SEARCH_QUERY_EMPTY" => "Telegram требует непустой запрос.",
+        "FROM_PEER_INVALID" | "Invalid message sender specified" => {
+            "Telegram отклонил фильтр отправителя."
+        }
+        "CHANNEL_PRIVATE"
+        | "CHANNEL_INVALID"
+        | "CHAT_ADMIN_REQUIRED"
+        | "CHAT_ID_INVALID"
+        | "PEER_ID_INVALID"
+        | "Chat not found"
+        | "Can't access the chat" => "Проверьте доступ к чату и права администратора.",
+        "MSG_ID_INVALID"
+        | "MESSAGE_ID_INVALID"
+        | "Invalid value of parameter from_message_id specified"
+        | "Parameter from_message_id must be identifier of a chat message or 0" => {
+            "Сообщение недоступно. Обновите список."
+        }
+        _ => "Обновите список и повторите попытку.",
+    }
+}
+
+fn error(event: &Value, operation: &'static str) -> anyhow::Error {
     // Whitelist known labels. Never forward a TDLib message, even on login failure.
     let code = event["code"].as_i64().unwrap_or(0);
     let message = event["message"].as_str().unwrap_or_default();
@@ -72,6 +153,20 @@ fn error(event: &Value) -> anyhow::Error {
         ) => {
             anyhow::anyhow!("Сессия Telegram отозвана или истекла. Подключитесь заново.")
         }
+        (
+            400,
+            "INPUT_FILTER_INVALID"
+            | "Filtering by sender is unsupported with the specified filter"
+            | "SEARCH_QUERY_EMPTY"
+            | "FROM_PEER_INVALID"
+            | "Invalid message sender specified",
+        ) if operation == SENDER_SEARCH => Unavailable::SenderFilter.into(),
+        (400 | 403 | 404, _) => Unavailable::Request {
+            code,
+            operation,
+            reason: reason(message),
+        }
+        .into(),
         _ => anyhow::anyhow!("ошибка TDLib {code}"),
     }
 }
@@ -135,13 +230,14 @@ impl Client {
     }
 
     pub fn call(&mut self, request: Value, timeout: Duration) -> Result<Value> {
+        let label = operation(&request);
         self.start(request)?;
         let end = Instant::now() + timeout;
         loop {
             let event = self.next(end)?;
             if event["@extra"] == self.seq {
                 if kind(&event) == "error" {
-                    return Err(error(&event));
+                    return Err(error(&event, label));
                 }
                 return Ok(event);
             }
@@ -149,6 +245,7 @@ impl Client {
     }
 
     pub fn send_document(&mut self, request: Value, chat: i64) -> Result<Value> {
+        const SEND: &str = "Не удалось отправить документ";
         self.start(request)?;
         let mut pending = None;
         let mut early = Vec::new();
@@ -157,7 +254,7 @@ impl Client {
             let mut event = self.next(end)?;
             if event["@extra"] == self.seq {
                 if kind(&event) == "error" {
-                    return Err(error(&event));
+                    return Err(error(&event, SEND));
                 }
                 ensure!(
                     kind(&event) == "message" && event["chat_id"] == chat,
@@ -207,7 +304,7 @@ impl Client {
                         retry.ceil()
                     );
                 }
-                return Err(error(&event["error"]));
+                return Err(error(&event["error"], SEND));
             }
             return Ok(event["message"].take());
         }
@@ -219,7 +316,7 @@ impl Client {
         while !self.closed {
             let event = self.next(end)?;
             if event["@extra"] == self.seq && kind(&event) == "error" {
-                return Err(error(&event));
+                return Err(error(&event, "Не удалось закрыть сессию"));
             }
         }
         Ok(())

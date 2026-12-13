@@ -1,0 +1,43 @@
+Язык|Language|زبان|语言
+Неофициальный файловый менеджер для Telegram|Unofficial file manager for Telegram|مدیر فایل غیررسمی برای تلگرام|非官方 Telegram 文件管理器
+Войти в Telegram|Log in to Telegram|ورود به تلگرام|登录 Telegram
+Настройки|Settings|تنظیمات|设置
+Telegram API даёт доступ к чатам и отправке сообщений. Файлы без сквозного шифрования.|TFS uses the Telegram API to read chats and send messages. Files aren’t end-to-end encrypted.|برنامه از طریق Telegram API به گفتگوها و ارسال پیام دسترسی دارد. فایل‌ها رمزگذاری سرتاسری ندارند.|TFS 通过 Telegram API 读取聊天内容并发送消息。文件未采用端到端加密。
+Назад|Back|بازگشت|返回
+Подключение Telegram|Connect to Telegram|اتصال به تلگرام|连接 Telegram
+Числовой идентификатор приложения|Numeric app ID|شناسهٔ عددی برنامه|应用的数字 ID
+32 символа|32 characters|۳۲ نویسه|32 个字符
+Запомнить API ID и API Hash для этого пользователя Windows|Remember API ID and API Hash for this Windows user|ذخیرهٔ API ID و API Hash برای این کاربر ویندوز|为当前 Windows 用户保存 API ID 和 API Hash
+Забыть сохранённые параметры|Forget saved settings|حذف تنظیمات ذخیره‌شده|清除已保存的设置
+Использовать тестовую сеть Telegram|Use Telegram’s test network|استفاده از شبکهٔ آزمایشی تلگرام|使用 Telegram 测试网络
+Добавить в Проводник|Add to File Explorer|افزودن به فایل اکسپلورر|添加到文件资源管理器
+Продолжить вход|Continue login|ادامهٔ ورود|继续登录
+Вход в Telegram|Telegram login|ورود به تلگرام|登录 Telegram
+QR-код для входа в Telegram|Telegram login QR code|کد QR ورود به تلگرام|Telegram 登录二维码
+Откройте Telegram → Настройки → Устройства → Подключить устройство. Не показывайте QR-код другим.|In Telegram, go to Settings → Devices → Link Desktop Device. Keep your QR code private.|در تلگرام به تنظیمات ← دستگاه‌ها ← اتصال دستگاه بروید. کد QR را به کسی نشان ندهید.|打开 Telegram，前往「设置」→「设备」→「连接桌面设备」。请勿向他人展示二维码。
+Пароль двухэтапной проверки Telegram|Telegram two-step verification password|رمز عبور تأیید دومرحله‌ای تلگرام|Telegram 两步验证密码
+Подтвердить|Confirm|تأیید|确认
+Отменить вход|Cancel login|لغو ورود|取消登录
+Файлы|Files|فایل‌ها|文件
+Чат|Chat|گفتگو|聊天
+Выйти|Log out|خروج|退出登录
+Поиск файлов · Enter|Search files · Enter|جستجوی فایل‌ها · Enter|搜索文件 · 回车
+Выберите чат|Choose a chat|یک گفتگو انتخاب کنید|选择聊天
+Поиск групп|Search groups|جستجوی گروه‌ها|搜索群组
+Избранное и группы|Saved Messages and groups|پیام‌های ذخیره‌شده و گروه‌ها|收藏夹和群组
+Группы не найдены|No groups found|گروهی یافت نشد|未找到群组
+Выбрано|Selected|انتخاب‌شده|已选择
+Поиск файлов|Search files|جستجوی فایل‌ها|搜索文件
+Обновить список|Refresh list|تازه‌سازی فهرست|刷新列表
+Синхронизация папки|Folder sync|همگام‌سازی پوشه|文件夹同步
+Папка|Folder|پوشه|文件夹
+Папка · резервная копия и синхронизация|Folder · back up and sync|پوشه · پشتیبان‌گیری و همگام‌سازی|文件夹 · 备份与同步
+Загрузить|Upload|بارگذاری|上传
+Имя файла|File name|نام فایل|文件名
+Дата загрузки|Upload date|تاریخ بارگذاری|上传日期
+Размер|Size|اندازه|大小
+Документы чата|Chat documents|اسناد گفتگو|聊天文档
+Показать ещё|Show more|نمایش بیشتر|显示更多
+Временная копия. Правки не синхронизируются.|Temporary copy. Edits won’t sync.|نسخهٔ موقت است. تغییرات همگام نمی‌شوند.|临时副本。修改不会同步。
+Сохранить в папку…|Save to folder…|ذخیره در پوشه…|保存到文件夹…
+Открыть|Open|باز کردن|打开

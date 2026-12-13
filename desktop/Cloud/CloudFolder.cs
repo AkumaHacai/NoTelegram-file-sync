@@ -1,0 +1,496 @@
+using System.Collections.Concurrent;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+
+namespace TfsDesktop;
+
+// Imports are scoped to a confirmed local root. Existing documents always use
+// the versioned write-back path, including atomic editor replacements.
+internal sealed partial class CloudFolder : IDisposable
+{
+    internal sealed record Entry(string Name,CloudDoc Doc,CloudDoc? Pending=null,string? Snapshot=null);
+    private readonly Dictionary<string,Entry> files=new(StringComparer.OrdinalIgnoreCase);
+    private readonly ConcurrentDictionary<string,CloudDoc> identities=new();
+    private readonly SemaphoreSlim operations=new(1,1);
+    private readonly CancellationTokenSource stop=new();
+    private readonly string scope, manifest;
+    private readonly ICloudStore store;
+    private readonly CloudConnection connection;
+    private readonly Action<Exception?> status;
+    internal event Action<Entry>? VersionVerified;
+    internal event Action<string,bool>? Transferring;
+    private readonly long limit;
+    internal bool SelectedFolder {get;}
+    private long? cursor;
+    private FileSystemWatcher? watcher;
+    private int changed=1;
+    private long lastWrite;
+    private readonly HashSet<long> pagination=[];
+    internal string Root {get;}
+    internal int Count => files.Count;
+    internal bool More => cursor.HasValue;
+
+    internal CloudFolder(string root,string preferences,string scope,ICloudStore store,long limit,Action<Exception?> status,bool selected=false,bool resume=false)
+    {
+        Root=root;
+        SelectedFolder=selected;
+        if((selected || resume) && !Directory.Exists(root)) throw new DirectoryNotFoundException();
+        this.scope=scope;
+        this.store=store;
+        this.limit=limit;
+        this.status=status;
+        if(!OperatingSystem.IsWindows() || !Environment.Is64BitProcess || new DriveInfo(Path.GetPathRoot(root)!).DriveFormat!="NTFS")
+            throw new IOException("NTFS");
+        Directory.CreateDirectory(preferences);
+        manifest=Path.Combine(preferences,$"cloud-{scope}.json");
+        if(resume && !File.Exists(manifest)) throw new InvalidDataException();
+        if(File.Exists(manifest))
+        {
+            using var input=File.OpenRead(manifest);
+            if(input.Length>64*1024*1024) throw new InvalidDataException();
+            foreach(var entry in JsonSerializer.Deserialize<Entry[]>(input) ?? throw new InvalidDataException())
+            {
+                if(!entry.Doc.Valid || !ValidEntry(entry) ||
+                    entry.Pending is {} pending && (!pending.Valid || pending.Root!=entry.Doc.Root ||
+                        pending.Parent!=entry.Doc.Id || pending.Name!=entry.Doc.Name || entry.Snapshot?.Length!=64))
+                    throw new InvalidDataException();
+                files.Add(entry.Name,entry);
+                Remember(entry);
+            }
+        }
+        Directory.CreateDirectory(root);
+        if(new DirectoryInfo(root).LinkTarget!=null) throw new IOException();
+        connection=new CloudConnection(root,scope,Fetch,e=>status(e),selected,resume || selected && files.Count>0);
+        try { if(!File.Exists(manifest)) Persist(); }
+        catch { connection.Dispose(); throw; }
+    }
+
+    private string Key(CloudDoc doc) => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(
+        FormattableString.Invariant($"tfs1/{scope}/{doc.Root}/{doc.Id}/{doc.Version}"))));
+    private void Remember(Entry entry)
+    {
+        identities[Key(entry.Doc)]=entry.Doc;
+        if(entry.Pending!=null) identities[Key(entry.Pending)]=entry.Pending;
+    }
+
+    private void Persist()
+    {
+        string tmp=manifest+"."+Guid.NewGuid().ToString("N")+".tmp";
+        using(var stream=new FileStream(tmp,FileMode.CreateNew,FileAccess.Write,FileShare.None))
+        {
+            JsonSerializer.Serialize(stream,files.Values);
+            stream.Flush(true);
+        }
+        File.Move(tmp,manifest,true);
+    }
+    private void Save(Entry entry)
+    {
+        files[entry.Name]=entry;
+        Remember(entry);
+        Persist();
+    }
+
+    private Task Fetch(string identity,long size,Func<string,Task> consume,CancellationToken cancel)
+    {
+        if(!identities.TryGetValue(identity,out var doc) || doc.Size!=size) throw new InvalidDataException();
+        return store.Read(doc,consume,cancel,fresh:false);
+    }
+
+    private bool ValidEntry(Entry entry) => !SelectedFolder ? CloudDoc.ValidName(entry.Name) :
+        entry.Name.Split('/').All(CloudDoc.ValidName) && Path.GetFileName(entry.Name)==entry.Doc.Name;
+
+    // Keep parent directories stable across the final open, including editor
+    // replacements. Never follow a junction out of the selected tree.
+    private sealed class Parents : IDisposable
+    {
+        private readonly Stack<IDisposable> pins=new();
+        internal Parents(string root,string relative)
+        {
+            try
+            {
+                foreach(string segment in relative.Split('/').SkipLast(1))
+                {
+                    root=Path.Combine(root,segment);
+                    pins.Push(CloudNative.LockRoot(root));
+                    if(File.GetAttributes(root).HasFlag(FileAttributes.ReparsePoint)) throw new IOException();
+                }
+            }
+            catch { Dispose(); throw; }
+        }
+        public void Dispose(){ while(pins.TryPop(out var pin)) pin.Dispose(); }
+    }
+
+    // A watcher is only a wakeup. Re-enumeration also handles directory moves,
+    // missed events and files copied while the application was closed.
+    private readonly Dictionary<string,(long Size,long Write,long Retry)> attempts=new(StringComparer.OrdinalIgnoreCase);
+    private static bool Candidate(string name) => CloudDoc.ValidName(name) &&
+        !name.StartsWith('~') && !name.StartsWith('$') && !name.EndsWith('~') &&
+        Path.GetExtension(name).ToLowerInvariant() is not (".tmp" or ".crdownload" or ".part" or ".partial" or ".swp" or ".download" or ".bak");
+
+    private IEnumerable<(string Path,long Size)> NewPaths()
+    {
+        var options=new EnumerationOptions { RecurseSubdirectories=true,MaxRecursionDepth=63,
+            AttributesToSkip=FileAttributes.Hidden|FileAttributes.System|FileAttributes.ReparsePoint|FileAttributes.Offline,
+            IgnoreInaccessible=true };
+        long now=Environment.TickCount64;
+        foreach(var path in Directory.EnumerateFiles(Root,"*",options))
+        {
+            stop.Token.ThrowIfCancellationRequested();
+            string relative=Path.GetRelativePath(Root,path).Replace('\\','/');
+            if(files.ContainsKey(relative) || relative.Length>950 || !relative.Split('/').All(Candidate)) continue;
+            try
+            {
+                using var parents=new Parents(Root,relative);
+                var info=new FileInfo(path);
+                if(!info.Exists || info.Length<1 || info.Length>limit) continue;
+                long write=info.LastWriteTimeUtc.Ticks;
+                if(attempts.TryGetValue(relative,out var last) && last.Size==info.Length && last.Write==write && last.Retry>now) continue;
+                using var local=CloudNative.Exclusive(path);
+                if(CloudNative.Inspect(local.SafeFileHandle).Identity!=null) continue;
+                attempts[relative]=(info.Length,write,now+60000);
+            }
+            catch(Exception e) when(e is IOException or UnauthorizedAccessException)
+            {
+                Interlocked.Exchange(ref changed,1);
+                continue;
+            }
+            yield return (relative,attempts[relative].Size);
+        }
+    }
+
+    // A multi-gigabyte document must not hold up the acknowledgement and
+    // read-back of its siblings. Bound the total bytes in each small batch.
+    internal static IEnumerable<string[]> ImportBatches(IEnumerable<(string Path,long Size)> candidates)
+    {
+        const long maxBytes=64L*1024*1024;
+        List<string> small=[],large=[];
+        long bytes=0;
+        foreach(var (path,size) in candidates)
+        {
+            if(size>=maxBytes){ large.Add(path); continue; }
+            if(small.Count==32 || bytes+size>maxBytes)
+            {
+                yield return small.ToArray();
+                small.Clear();
+                bytes=0;
+            }
+            small.Add(path);
+            bytes+=size;
+        }
+        if(small.Count!=0) yield return small.ToArray();
+        foreach(var path in large) yield return [path];
+    }
+
+    private async Task<int> ImportNew()
+    {
+        int added=0;
+        foreach(var paths in ImportBatches(NewPaths()))
+        {
+            stop.Token.ThrowIfCancellationRequested();
+            Transferring?.Invoke(paths[0],false);
+            var response=await store.Import(Root,paths,stop.Token,update=>
+            {
+                if(update.Stage=="sending") Transferring?.Invoke(update.Relative,true);
+            });
+            if(response.Conflicts>0) status(new InvalidOperationException("Конфликт имён. Локальные файлы сохранены."));
+            foreach(var item in response.Files)
+            {
+                var doc=item.Doc;
+                var entry=new Entry(item.Relative,doc);
+                if(!paths.Contains(item.Relative,StringComparer.Ordinal) || !doc.Valid || doc.Parent!=0 ||
+                    !ValidEntry(entry) || files.ContainsKey(entry.Name)) throw new InvalidDataException();
+                try
+                {
+                    Transferring?.Invoke(entry.Name,false);
+                    await Attach(entry);
+                    attempts.Remove(entry.Name);
+                    VersionVerified?.Invoke(entry);
+                    added++;
+                }
+                catch(Exception ex) when(ex is IOException or UnauthorizedAccessException or InvalidOperationException or InvalidDataException)
+                {
+                    status(ex);
+                }
+            }
+        }
+        return added;
+    }
+
+    private async Task Attach(Entry entry)
+    {
+        var doc=entry.Doc;
+        var expected=await HashRemote(store,doc,stop.Token);
+        stop.Token.ThrowIfCancellationRequested();
+        using var parents=new Parents(Root,entry.Name);
+        using var local=CloudNative.Exclusive(Path.Combine(Root,entry.Name));
+        var state=CloudNative.Inspect(local.SafeFileHandle);
+        if(state.Identity!=null || state.Size!=doc.Size || state.Pinned || Hash(local)!=expected)
+            throw new InvalidDataException();
+        stop.Token.ThrowIfCancellationRequested();
+        CloudNative.Mark(local.SafeFileHandle,Key(doc));
+        Save(entry);
+        CloudNative.Evict(local.SafeFileHandle,Key(doc));
+    }
+
+    internal async Task Refresh(bool more=false)
+    {
+        if(SelectedFolder) return;
+        await operations.WaitAsync(stop.Token);
+        try
+        {
+            if(!more){ cursor=null; pagination.Clear(); }
+            var known=files.Values.GroupBy(x=>x.Doc.Root).ToDictionary(g=>g.Key,g=>g.Max(x=>x.Pending?.Id ?? x.Doc.Id));
+            var additions=new Dictionary<string,Entry>(StringComparer.OrdinalIgnoreCase);
+            for(int page=0;page<4;page++)
+            {
+                stop.Token.ThrowIfCancellationRequested();
+                var result=await store.List(cursor);
+                foreach(var doc in result.Files.OrderByDescending(f=>f.Id))
+                {
+                    if(!doc.Valid || known.GetValueOrDefault(doc.Root)>=doc.Id) continue;
+                    string name=doc.Name;
+                    // Retain both versions if a different device has advanced the
+                    // remote head. Do not rewrite bytes of a local open file.
+                    if(files.ContainsKey(name) || additions.ContainsKey(name) || Path.Exists(Path.Combine(Root,name)))
+                    {
+                        string ext=Path.GetExtension(name);
+                        var stem=Path.GetFileNameWithoutExtension(name);
+                        name=$"{stem[..Math.Min(stem.Length,180)]} ({doc.Id}){ext}";
+                        if(!CloudDoc.ValidName(name) || files.ContainsKey(name) || additions.ContainsKey(name) || Path.Exists(Path.Combine(Root,name))) continue;
+                    }
+                    var entry=new Entry(name,doc);
+                    additions.Add(name,entry);
+                    known[doc.Root]=doc.Id;
+                }
+                cursor=result.Next;
+                if(cursor is null) break;
+                if(cursor<=0 || !pagination.Add(cursor.Value)) throw new InvalidDataException();
+            }
+            // Persist identity mappings before the OS can see a placeholder.
+            if(additions.Count>0)
+            {
+                stop.Token.ThrowIfCancellationRequested();
+                foreach(var entry in additions.Values) files.Add(entry.Name,entry);
+                try { Persist(); }
+                catch
+                {
+                    foreach(var name in additions.Keys) files.Remove(name);
+                    throw;
+                }
+                foreach(var entry in additions.Values) Remember(entry);
+            }
+            foreach(var file in files.Values)
+            {
+                stop.Token.ThrowIfCancellationRequested();
+                string path=Path.Combine(Root,file.Name);
+                if(Path.Exists(path) || file.Pending!=null) continue;
+                CloudNative.Create(Root,file.Name,Key(file.Doc),file.Doc.Size,file.Doc.Date);
+            }
+        }
+        finally { operations.Release(); }
+    }
+
+    internal Dictionary<long,string>? States(HashSet<long> ids)
+    {
+        if(!operations.Wait(0)) return null;
+        try
+        {
+            var result=new Dictionary<long,string>();
+            foreach(var entry in files.Values.Where(f=>ids.Contains(f.Doc.Id)))
+            {
+                try
+                {
+                    using var parents=new Parents(Root,entry.Name);
+                    var state=CloudNative.Inspect(Path.Combine(Root,entry.Name));
+                    result[entry.Doc.Id]=entry.Pending!=null ? "Проверка" : !state.InSync ?
+                        "Изменён на ПК" : state.Offline ? "В Telegram" : "На устройстве";
+                }
+                catch(IOException) { result[entry.Doc.Id]="Не подтверждено"; }
+            }
+            return result;
+        }
+        finally { operations.Release(); }
+    }
+
+    internal void Start()
+    {
+        try
+        {
+            watcher=new FileSystemWatcher(Root)
+            {
+                IncludeSubdirectories=SelectedFolder,
+                NotifyFilter=NotifyFilters.Size|NotifyFilters.LastWrite|NotifyFilters.FileName|NotifyFilters.DirectoryName
+            };
+            watcher.Changed+=Changed;
+            watcher.Renamed+=Changed;
+            watcher.Created+=Changed;
+            watcher.Error+=(_,_)=>Interlocked.Exchange(ref changed,1);
+            watcher.EnableRaisingEvents=true;
+        }
+        catch(Exception ex) when(ex is IOException or UnauthorizedAccessException) { watcher?.Dispose(); watcher=null; }
+        _=Task.Run(Watch);
+    }
+
+    private void Changed(object sender,FileSystemEventArgs args)
+    {
+        Interlocked.Exchange(ref lastWrite,Environment.TickCount64);
+        Interlocked.Exchange(ref changed,1);
+    }
+
+    private async Task Watch()
+    {
+        using var timer=new PeriodicTimer(TimeSpan.FromSeconds(2));
+        try
+        {
+            long nextScan=0;
+            while(await timer.WaitForNextTickAsync(stop.Token))
+            {
+                long now=Environment.TickCount64;
+                // Wait for a quiet interval after an editor's rename/write burst.
+                // A periodic sweep also recovers missed events and offline edits.
+                if(now-Interlocked.Read(ref lastWrite)<1200) continue;
+                if(Interlocked.Exchange(ref changed,0)==0 && now<nextScan) continue;
+                nextScan=now+(watcher==null ? 5000 : 60000);
+                try { await Scan(); }
+                catch(Exception e) when(!stop.IsCancellationRequested)
+                {
+                    status(e);
+                    nextScan=now+30000;
+                }
+            }
+        }
+        catch(Exception) when(stop.IsCancellationRequested) {}
+    }
+
+    // One writer for the local index. Hydration runs independently so it can
+    // service reads during a scan. No network operation holds an editor lock.
+    internal async Task<int> Scan(bool free=false)
+    {
+        await operations.WaitAsync(stop.Token);
+        try
+        {
+            int completed=0;
+            Exception? failure=null;
+            foreach(var entry in files.Values.ToArray())
+            {
+                stop.Token.ThrowIfCancellationRequested();
+                var path=Path.Combine(Root,entry.Name);
+                try
+                {
+                    using var parents=new Parents(Root,entry.Name);
+                    if(!File.Exists(path)) continue;
+                    var state=CloudNative.Inspect(path);
+                    if(state.Identity!=null && state.Identity!=Key(entry.Doc) &&
+                        (entry.Pending==null || state.Identity!=Key(entry.Pending))) continue;
+                    if(entry.Pending!=null || !state.InSync)
+                    {
+                        if(state.Offline || state.Size<1 || state.Size>limit)
+                            throw new InvalidOperationException("Правки остались на диске. Проверьте размер и доступность файла.");
+                        Transferring?.Invoke(entry.Name,entry.Pending==null);
+                        await Upload(entry,path);
+                        if(!free) completed++;
+                    }
+                    else if(free && !state.Offline && !state.Pinned)
+                    {
+                        Transferring?.Invoke(entry.Name,false);
+                        await Evict(entry,path);
+                        completed++;
+                    }
+                }
+                catch(IOException e) when(!free && e.HResult==unchecked((int)0x80070020))
+                {
+                    // Editor still owns the file. Retry quietly after release.
+                    Interlocked.Exchange(ref changed,1);
+                }
+                catch(Exception e) when(!stop.IsCancellationRequested)
+                {
+                    failure??=e;
+                }
+            }
+            if(SelectedFolder && !free) completed+=await ImportNew();
+            if(failure!=null) throw failure;
+            return completed;
+        }
+        finally { operations.Release(); Transferring?.Invoke("",false); }
+    }
+
+    private static string Hash(Stream stream) => Convert.ToHexString(SHA256.HashData(stream));
+    private static async Task<string> HashRemote(ICloudStore store,CloudDoc doc,CancellationToken token)
+    {
+        string? hash=null;
+        await store.Read(doc,async path=>
+        {
+            await using var remote=File.OpenRead(path);
+            hash=Convert.ToHexString(await SHA256.HashDataAsync(remote,token));
+        },token);
+        return hash ?? throw new InvalidDataException();
+    }
+
+    private async Task Upload(Entry entry,string path)
+    {
+        CloudDoc? sent=entry.Pending;
+        string? hash=entry.Snapshot;
+        if(sent==null)
+        {
+            // A recheck under a share-nothing handle prevents uploads of a
+            // partially written file and refuses symlinks, junctions and links.
+            using(var check=CloudNative.Exclusive(path))
+            {
+                var state=CloudNative.Inspect(check.SafeFileHandle);
+                if(state.InSync || state.Identity!=null && state.Identity!=Key(entry.Doc)) return;
+            }
+            sent=await store.Write(entry.Doc,async stage=>
+            {
+                using var source=CloudNative.Exclusive(path);
+                var state=CloudNative.Inspect(source.SafeFileHandle);
+                if(state.InSync || state.Size<1 || state.Size>limit || state.Identity!=null && state.Identity!=Key(entry.Doc))
+                    throw new IOException();
+                await using var target=new FileStream(stage,FileMode.CreateNew,FileAccess.ReadWrite,FileShare.None,65536,true);
+                await source.CopyToAsync(target,stop.Token);
+                await target.FlushAsync(stop.Token);
+                target.Position=0;
+                hash=Convert.ToHexString(await SHA256.HashDataAsync(target,stop.Token));
+            },stop.Token);
+            // Do not resend a confirmed upload if read-back or marking fails.
+            Save(entry with {Pending=sent,Snapshot=hash});
+        }
+        Transferring?.Invoke(entry.Name,false);
+        if(hash!=await HashRemote(store,sent,stop.Token)) throw new InvalidDataException();
+        stop.Token.ThrowIfCancellationRequested();
+        using var local=CloudNative.Exclusive(path);
+        var now=CloudNative.Inspect(local.SafeFileHandle);
+        if(now.Identity!=null && now.Identity!=Key(entry.Doc) && now.Identity!=Key(sent)) throw new IOException();
+        if(Hash(local)==hash)
+            CloudNative.Mark(local.SafeFileHandle,Key(sent));
+        else
+        {
+            // The editor saved again during the roundtrip. Advance the base
+            // identity without marking the newer local bytes as in sync.
+            CloudNative.Mark(local.SafeFileHandle,Key(sent),false);
+            Interlocked.Exchange(ref changed,1);
+        }
+        var verified=new Entry(entry.Name,sent);
+        Save(verified);
+        VersionVerified?.Invoke(verified);
+        status(null);
+    }
+
+    private async Task Evict(Entry entry,string path)
+    {
+        // Only a user action can dehydrate. Compare a fresh download byte-for-
+        // byte (SHA-256) while holding exclusive access for the final check.
+        string hash=await HashRemote(store,entry.Doc,stop.Token);
+        stop.Token.ThrowIfCancellationRequested();
+        using var local=CloudNative.Exclusive(path);
+        if(Hash(local)!=hash) throw new InvalidDataException();
+        CloudNative.Evict(local.SafeFileHandle,Key(entry.Doc));
+    }
+
+    public void Dispose()
+    {
+        stop.Cancel();
+        watcher?.Dispose();
+        connection.Dispose();
+    }
+}

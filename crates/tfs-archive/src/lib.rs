@@ -1,23 +1,26 @@
-//! Portable local TFS archive. The caller serializes writers and validates restore paths.
+//! Portable local TFS archive and a repository-free backup codec.
+//! The caller serializes writers and validates restore paths.
+mod codec;
 mod crypto;
 #[cfg(windows)]
 mod windows_key;
+mod wrapped;
 
 use std::fs::{self, File};
 use std::io::{BufWriter, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Context, Result, ensure};
+pub use codec::{BACKUP_CATALOG_OVERHEAD, BACKUP_OVERHEAD, BackupCodec};
 use crypto::{Keys, OVERHEAD, Object, RecoveryKey, generate_key};
 use serde::{Deserialize, Serialize};
 use tempfile::NamedTempFile;
+pub use wrapped::WRAPPED_KEY_SIZE;
 
 pub const BLOCK_SIZE: usize = 4 * 1024 * 1024;
 const MAX_VOLUME: u64 = 256 * 1024 * 1024;
 const MAX_MANIFEST: usize = 64 * 1024 * 1024;
-const RECORD_OVERHEAD: u64 = OVERHEAD as u64 + 1; // encrypted codec byte
-const RAW: u8 = 0;
-const ZSTD: u8 = 1;
+const RECORD_OVERHEAD: u64 = BACKUP_OVERHEAD as u64;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -173,15 +176,10 @@ fn publish(file: NamedTempFile, path: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Create a new repository and a portable, unwrapped recovery key.
-/// Store the key separately in a directory restricted to the owner.
-pub fn init(repo: &Path, key: &Path) -> Result<()> {
+fn prepare_key(key: &Path) -> Result<(Keys, NamedTempFile)> {
     ensure!(!key.try_exists()?, "файл ключа уже существует");
     let recovery = generate_key()?;
     let keys = Keys::from_key(&recovery)?;
-    let mut header = Vec::new();
-    keys.seal(Object::Header, &mut header)?;
-
     let parent = key.parent().context("не указан файл ключа")?;
     let parent = if parent.as_os_str().is_empty() {
         Path::new(".")
@@ -194,6 +192,15 @@ pub fn init(repo: &Path, key: &Path) -> Result<()> {
     #[cfg(not(windows))]
     let mut secret = NamedTempFile::new_in(parent)?;
     secret.write_all(&*recovery)?;
+    Ok((keys, secret))
+}
+
+/// Create a new repository and a portable, unwrapped recovery key.
+/// Store the key separately in a directory restricted to the owner.
+pub fn init(repo: &Path, key: &Path) -> Result<()> {
+    let (keys, secret) = prepare_key(key)?;
+    let mut header = Vec::new();
+    keys.seal(Object::Header, &mut header)?;
     fs::create_dir(repo).context("не удалось создать новый архив")?;
     fs::create_dir(repo.join("volumes"))?;
     fs::create_dir(repo.join("snapshots"))?;
@@ -220,7 +227,11 @@ fn load_recovery(key: &Path) -> Result<RecoveryKey> {
 pub fn vault_tag(key: &Path) -> Result<String> {
     let recovery = load_recovery(key)?;
     Keys::from_key(&recovery)?;
-    Ok(blake3::hash(&recovery[8..24]).to_hex()[..32].to_owned())
+    Ok(recovery_tag(&recovery))
+}
+
+fn recovery_tag(recovery: &RecoveryKey) -> String {
+    blake3::hash(&recovery[8..24]).to_hex()[..32].to_owned()
 }
 
 impl Archive {
@@ -323,21 +334,7 @@ impl Archive {
 
     fn decode_record(&self, block: &BlockRef, mut bytes: Vec<u8>) -> Result<Vec<u8>> {
         self.keys.unseal(Object::Block(block), &mut bytes)?;
-        let data = match bytes.pop() {
-            Some(RAW) => bytes,
-            Some(ZSTD) => {
-                let mut decoder = zstd::bulk::Decompressor::new()?;
-                decoder.window_log_max(22)?;
-                decoder.decompress(&bytes, block.len as usize)?
-            }
-            _ => bail!("неизвестный способ сжатия"),
-        };
-        ensure!(data.len() as u64 == block.len, "неверная длина блока");
-        ensure!(
-            blake3::hash(&data).to_hex().as_str() == block.hash,
-            "неверный хеш блока"
-        );
-        Ok(data)
+        codec::unpack(bytes, &block.hash, block.len as usize)
     }
 
     pub fn writer(&self) -> Result<Writer<'_>> {
@@ -395,18 +392,7 @@ impl Writer<'_> {
     }
 
     fn put_record(&mut self, data: &[u8], limit: u64) -> Result<BlockRef> {
-        ensure!(
-            (1..=BLOCK_SIZE).contains(&data.len()),
-            "недопустимая длина блока"
-        );
-        let mut payload = self.compressor.compress(data)?;
-        if payload.len() < data.len() {
-            payload.push(ZSTD);
-        } else {
-            payload.clear();
-            payload.extend_from_slice(data);
-            payload.push(RAW);
-        }
+        let mut payload = codec::pack(&mut self.compressor, data)?;
         let stored_len = (payload.len() + OVERHEAD) as u64;
         if self
             .current

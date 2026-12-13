@@ -1,9 +1,63 @@
 use super::*;
 use std::fs;
 
+#[test]
+fn cloudget_only_relaxes_freshness_on_explicit_false() -> Result<()> {
+    let mut request = json!({"op":"cloudget","chat":0,"id":9,"version":"uid"});
+    assert!(matches!(
+        serde_json::from_value(request.clone())?,
+        Request::CloudGet { fresh: true, .. }
+    ));
+    for selected in [true, false] {
+        request["fresh"] = json!(selected);
+        assert!(
+            matches!(serde_json::from_value(request.clone())?, Request::CloudGet {fresh, ..} if fresh == selected)
+        );
+    }
+    for bad in [Value::Null, json!(0), json!("false")] {
+        request["fresh"] = bad;
+        assert!(serde_json::from_value::<Request>(request.clone()).is_err());
+    }
+    Ok(())
+}
+
+#[test]
+fn reading_or_sending_requires_the_selected_destination() -> Result<()> {
+    for mut json in [
+        json!({"op":"cloudlist","before":null}),
+        json!({"op":"cloudget","id":9,"version":"uid"}),
+        json!({"op":"cloudstage","id":9,"version":"uid"}),
+        json!({"op":"cloudput","id":9,"version":"uid","path":"staging"}),
+        json!({"op":"cloudrelease","path":"staging"}),
+        json!({"op":"locate","id":9}),
+        json!({"op":"open","id":9}),
+        json!({"op":"save","id":9,"folder":"dir"}),
+        json!({"op":"list","query":"план","before":null}),
+        json!({"op":"upload","path":"doc"}),
+        json!({"op":"sync","folder":"dir"}),
+        json!({"op":"backupplan","folder":"dir"}),
+        json!({"op":"backup","folder":"dir","key":"key","token":"preview"}),
+        json!({"op":"restorebackup","id":9,"key":"key","dest":"dir"}),
+    ] {
+        json["chat"] = json!(-8);
+        let request: Request = serde_json::from_value(json.clone())?;
+        request.check_destination(-8)?;
+        assert!(request.check_destination(-7).is_err());
+        assert!(request.check_destination(0).is_err());
+        json["chat"] = json!(9);
+        let private: Request = serde_json::from_value(json)?;
+        assert!(private.check_destination(9).is_err());
+    }
+    assert!(Request::Select { chat: 123 }.check_destination(0).is_err());
+    Ok(())
+}
+
 fn doc(id: i64, name: &str) -> DriveFile {
     DriveFile {
         id,
+        chat_id: 0,
+        mine: true,
+        caption: String::new(),
         name: name.into(),
         size: 3,
         date: 123,
@@ -150,6 +204,8 @@ fn reject_keys_and_empty_files_before_transfer() -> Result<()> {
     let root = tempfile::tempdir()?;
     for (name, data) in [
         ("key.tfskey", "abc"),
+        ("key.TFSWRAPPED", "abc"),
+        ("doc.tfslink", "abc"),
         ("renamed.jpg", "TFSKEY01abc"),
         ("empty", ""),
     ] {
@@ -161,5 +217,53 @@ fn reject_keys_and_empty_files_before_transfer() -> Result<()> {
     fs::write(&path, b"ok")?;
     let (selected, _reader) = files::source(&path)?;
     assert_eq!(selected, path.canonicalize()?);
+    Ok(())
+}
+
+#[test]
+fn backup_request_key_modes_are_exclusive_and_count_unicode_scalars() -> Result<()> {
+    fn select(value: Value) -> Result<backup::key::Key> {
+        let Request::Backup {
+            key_mode,
+            key,
+            passphrase,
+            ..
+        } = serde_json::from_value(value)?
+        else {
+            unreachable!()
+        };
+        key_mode.select(key, passphrase)
+    }
+    let mut req =
+        json!({"op":"backup","chat":0,"folder":"dir","key":"backup.tfskey","token":"preview"});
+    assert!(matches!(select(req.clone())?, backup::key::Key::Local(_)));
+    req["passphrase"] = json!("🌐".repeat(12));
+    assert!(select(req.clone()).is_err());
+    req["key_mode"] = json!("saved");
+    assert!(select(req.clone()).is_err());
+    req["key"] = json!("");
+    assert!(matches!(
+        select(req.clone())?,
+        backup::key::Key::Cloud { saved: true, .. }
+    ));
+    req["key_mode"] = json!("chat");
+    req["passphrase"] = json!("🌐".repeat(256));
+    assert!(matches!(
+        select(req.clone())?,
+        backup::key::Key::Cloud { saved: false, .. }
+    ));
+    for n in [0, 11, 257] {
+        req["passphrase"] = json!("🌐".repeat(n));
+        assert!(select(req.clone()).is_err());
+    }
+    let mut file = doc(1, "Backup-a.tfsbackup");
+    file.caption = "#TFSBackup1 saved".into();
+    assert_eq!(display(&file)["key_mode"], "saved");
+    file.caption = "#TFSBackup1 chat 934281".into();
+    assert_eq!(display(&file)["key_mode"], "chat");
+    assert!(!display(&file).to_string().contains("934281"));
+    file.mine = false;
+    assert_eq!(display(&file)["key_mode"], "local");
+    assert_eq!(display(&file)["mine"], false);
     Ok(())
 }
