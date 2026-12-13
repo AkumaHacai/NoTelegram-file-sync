@@ -1,0 +1,4 @@
+[workspace]
+members = ["experiments/transfer-lab", "crates/tfs-archive", "crates/tfs-agent", "crates/tfs", "crates/tfs-telegram"]
+default-members = ["crates/tfs"]
+resolver = "3"

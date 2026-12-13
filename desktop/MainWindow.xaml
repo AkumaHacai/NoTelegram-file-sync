@@ -1,0 +1,181 @@
+<Window x:Class="TfsDesktop.MainWindow"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:local="using:TfsDesktop"
+    Title="Telegram File Sync">
+    <Grid x:Name="PageRoot" Background="{ThemeResource PageBrush}" RowDefinitions="48,Auto,*">
+        <Grid x:Name="DragArea" Padding="20,0,144,0" ColumnDefinitions="Auto,*" ColumnSpacing="10">
+            <Border CornerRadius="7" Width="26" Height="26" Background="#2265DC">
+                <Path Fill="White" Data="M 0 2 L 14 2 L 10 6 L 10 3.8 L 2 3.8 L 2 6 L 0 6 Z M 14 12 L 0 12 L 4 8 L 4 10.2 L 12 10.2 L 12 8 L 14 8 Z"
+                      VerticalAlignment="Center" HorizontalAlignment="Center"/>
+            </Border>
+            <TextBlock Grid.Column="1" Text="Telegram File Sync" VerticalAlignment="Center" FontWeight="SemiBold"
+                       Foreground="{ThemeResource HeadingBrush}" TextTrimming="CharacterEllipsis" />
+        </Grid>
+        <Grid Grid.Row="1" MaxWidth="900" Padding="28,0" RowDefinitions="Auto,Auto">
+            <StackPanel x:Name="Progress" Visibility="Collapsed" Spacing="8" Padding="0,6,0,8">
+                <TextBlock x:Name="TaskLabel" AutomationProperties.LiveSetting="Polite" TextWrapping="Wrap" />
+                <ProgressBar x:Name="Activity" IsIndeterminate="False" />
+            </StackPanel>
+            <InfoBar Grid.Row="1" x:Name="Status" IsOpen="False" IsClosable="True" />
+        </Grid>
+        <ScrollViewer Grid.Row="2" x:Name="Viewport" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" HorizontalScrollMode="Disabled" HorizontalContentAlignment="Stretch">
+            <Grid x:Name="ContentShell" MaxWidth="900" Padding="28,20,28,30" HorizontalAlignment="Center">
+                <StackPanel x:Name="Welcome" Spacing="26">
+                    <Grid ColumnDefinitions="*,Auto" Margin="4,4">
+                        <StackPanel Spacing="16" VerticalAlignment="Center">
+                            <TextBlock Text="Файлы из&#x0a;«Избранного»" Style="{StaticResource Heading}" FontSize="43"/>
+                            <TextBlock Text="Загружайте документы в Telegram, находите их по имени и открывайте на компьютере." Style="{StaticResource Detail}" MaxWidth="408" HorizontalAlignment="Left" FontSize="17"/>
+                        </StackPanel>
+                        <Viewbox x:Name="Artwork" Grid.Column="1" Width="318" Height="212" AutomationProperties.AccessibilityView="Raw">
+                            <Canvas Width="330" Height="220">
+                                <Ellipse Canvas.Left="45" Canvas.Top="5" Width="252" Height="204" Fill="#152974E5"/>
+                                <Ellipse Canvas.Left="81" Canvas.Top="189" Width="201" Height="19" Fill="#202C5598"/>
+                                <Path Fill="#427FEB" Data="M72,65 Q72,54 83,54 L140,54 L158,69 L255,69 Q267,69 267,81 L259,178 Q258,193 242,193 L94,193 Q80,193 80,178 Z"/>
+                                <Path Fill="#B8D7FF" Data="M99,62 Q99,54 107,54 L209,54 Q217,54 217,62 L217,151 L99,151 Z" RenderTransformOrigin=".5,.5">
+                                    <Path.RenderTransform><RotateTransform Angle="-11" CenterX="154" CenterY="100"/></Path.RenderTransform>
+                                </Path>
+                                <Path Fill="#FFFFFF" Data="M125,40 Q125,31 134,31 L208,31 L237,60 L237,150 L125,150 Z"/>
+                                <Path Fill="#D5E6FF" Data="M208,31 L208,52 Q208,60 216,60 L237,60 Z"/>
+                                <Rectangle Canvas.Left="141" Canvas.Top="52" Width="48" Height="6" RadiusX="3" RadiusY="3" Fill="#7BA6E9"/>
+                                <Rectangle Canvas.Left="141" Canvas.Top="68" Width="70" Height="6" RadiusX="3" RadiusY="3" Fill="#C1D8FA"/>
+                                <Path Data="M61,104 Q59,91 73,91 L146,91 L160,102 L262,102 Q275,102 272,115 L259,181 Q257,194 245,194 L89,194 Q77,194 75,181 Z">
+                                    <Path.Fill><LinearGradientBrush StartPoint="0,0" EndPoint=".75,1">
+                                        <GradientStop Color="#66B9FF" Offset="0"/>
+                                        <GradientStop Color="#246BE7" Offset="1"/>
+                                    </LinearGradientBrush></Path.Fill>
+                                </Path>
+                                <Path Stroke="#E6F3FF" StrokeThickness="5" StrokeLineJoin="Round" StrokeStartLineCap="Round" StrokeEndLineCap="Round"
+                                      Data="M131,145 A23,23 0 0 1 173,133 L173,120 M173,133 L161,133 M175,149 A23,23 0 0 1 133,161 L133,174 M133,161 L145,161"/>
+                                <Path Fill="#0C3F9A" Stroke="#D5EBFF" StrokeThickness="4" StrokeLineJoin="Round"
+                                      Data="M251,115 A43,43 0 1 1 250.9,115 Z"/>
+                                <Path Stroke="White" StrokeThickness="5" StrokeLineJoin="Round" StrokeStartLineCap="Round" StrokeEndLineCap="Round" Data="M251,137 L251,166 M239,154 L251,166 L263,154 M233,175 L269,175"/>
+                                <Path Stroke="#67ABF8" StrokeThickness="3" StrokeStartLineCap="Round" StrokeEndLineCap="Round" Data="M49,54 L49,74 M39,64 L59,64 M281,33 L281,47 M274,40 L288,40"/>
+                                <Ellipse Canvas.Left="34" Canvas.Top="149" Width="9" Height="9" Fill="#4D92EF"/>
+                                <Ellipse Canvas.Left="305" Canvas.Top="94" Width="6" Height="6" Fill="#89BFFA"/>
+                            </Canvas>
+                        </Viewbox>
+                    </Grid>
+                    <Border Style="{StaticResource Panel}">
+                        <StackPanel Spacing="17">
+                            <Grid ColumnDefinitions="Auto,*" ColumnSpacing="16">
+                                <Border Background="{ThemeResource IconBrush}" CornerRadius="11" Width="44" Height="44" VerticalAlignment="Top">
+                                    <FontIcon Glyph="&#xE77B;" FontSize="21" Foreground="{ThemeResource BrandBrush}"/>
+                                </Border>
+                                <StackPanel Grid.Column="1" Spacing="6">
+                                    <TextBlock Text="Доступ к аккаунту" Style="{StaticResource Section}"/>
+                                    <TextBlock Text="TFS работает с «Избранным». Сессия Telegram даёт доступ к чатам и позволяет отправлять сообщения от вашего имени. Документы хранятся в обычном облачном чате без сквозного шифрования." Style="{StaticResource Detail}"/>
+                                </StackPanel>
+                            </Grid>
+                            <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12">
+                                <Button x:Name="SignIn" Style="{StaticResource Primary}" Click="BeginLogin" Content="Войти в Telegram"/>
+                                <Button Grid.Column="1" x:Name="Configure" Style="{StaticResource Secondary}" Click="SettingsClick" Content="Настройки"/>
+                            </Grid>
+                            <TextBlock x:Name="EnvironmentLabel" Style="{StaticResource Detail}" FontSize="13"/>
+                        </StackPanel>
+                    </Border>
+                    <TextBlock Text="Независимый клиент с открытым исходным кодом" Style="{StaticResource Detail}" FontSize="13" HorizontalAlignment="Center" TextAlignment="Center"/>
+                </StackPanel>
+
+                <StackPanel x:Name="Settings" Visibility="Collapsed" Spacing="17">
+                    <Button Style="{StaticResource SubtleButtonStyle}" Content="←  Назад" Click="BackHome"/>
+                    <TextBlock Text="Подключение Telegram" Style="{StaticResource Heading}"/>
+                    <Border Style="{StaticResource Panel}">
+                        <StackPanel Spacing="12">
+                            <TextBlock x:Name="SettingsHelp" TextWrapping="Wrap" Style="{StaticResource Detail}"/>
+                            <StackPanel x:Name="InputFields" Spacing="12">
+                                <TextBox x:Name="AppId" Header="API ID" PlaceholderText="Числовой идентификатор приложения" MaxLength="10"/>
+                                <PasswordBox x:Name="AppHash" Header="API Hash" PlaceholderText="32 символа" MaxLength="32" PasswordRevealMode="Hidden"/>
+                                <CheckBox x:Name="Remember" Content="Запомнить API ID и API Hash для этого пользователя Windows"/>
+                            </StackPanel>
+                            <Button x:Name="Forget" Content="Забыть сохранённые параметры" Click="ForgetClick" Visibility="Collapsed"/>
+                            <CheckBox x:Name="TestNetwork" Content="Использовать тестовую сеть Telegram" Click="NetworkChanged"/>
+                        </StackPanel>
+                    </Border>
+                    <Button Style="{StaticResource Primary}" Content="Продолжить вход" Click="BeginLogin"/>
+                </StackPanel>
+
+                <StackPanel x:Name="Authentication" Visibility="Collapsed" MaxWidth="568" Spacing="16">
+                    <TextBlock Text="Вход в Telegram" Style="{StaticResource Heading}" HorizontalAlignment="Center"/>
+                    <Border Style="{StaticResource Panel}">
+                        <StackPanel Spacing="16">
+                            <TextBlock x:Name="LoginNetwork" Style="{StaticResource Detail}" HorizontalAlignment="Center"/>
+                            <ProgressRing x:Name="LoginRing" IsActive="False"/>
+                            <StackPanel x:Name="QrStep" Visibility="Collapsed" Spacing="13">
+                                <Border HorizontalAlignment="Center" Background="White" CornerRadius="14" Padding="12">
+                                    <Image x:Name="QrImage" Width="225" Height="225" Stretch="Uniform" AutomationProperties.Name="QR-код для входа в Telegram"/>
+                                </Border>
+                                <TextBlock Text="На телефоне откройте Telegram → Настройки → Устройства → Подключить устройство. Наведите камеру на QR-код. Никому его не показывайте." Style="{StaticResource Detail}" TextAlignment="Center"/>
+                            </StackPanel>
+                            <StackPanel x:Name="PasswordStep" Visibility="Collapsed" Spacing="14">
+                                <PasswordBox x:Name="TwoFactor" Header="Пароль двухэтапной проверки Telegram" PasswordRevealMode="Hidden" KeyDown="PasswordKey"/>
+                                <Button Content="Подтвердить" Style="{StaticResource Primary}" Click="SubmitPassword"/>
+                            </StackPanel>
+                            <Button Style="{StaticResource Secondary}" Content="Отменить вход" Click="CancelLogin" HorizontalAlignment="Center"/>
+                        </StackPanel>
+                    </Border>
+                </StackPanel>
+            </Grid>
+        </ScrollViewer>
+
+        <Grid x:Name="Manager" Grid.Row="2" Visibility="Collapsed" Padding="28,12,28,20" RowDefinitions="Auto,Auto,*,Auto" RowSpacing="15" AllowDrop="True" DragOver="OnDragOver" Drop="OnDrop">
+            <Grid ColumnDefinitions="*,Auto" ColumnSpacing="10">
+                <StackPanel Spacing="3">
+                    <TextBlock Text="Избранное" Style="{StaticResource Heading}"/>
+                    <TextBlock x:Name="AccountLabel" Style="{StaticResource Detail}" FontSize="13"/>
+                </StackPanel>
+                <Button Grid.Column="1" Content="Выйти" Style="{StaticResource Secondary}" Click="Logout"/>
+            </Grid>
+            <Grid Grid.Row="1" ColumnDefinitions="*,Auto,Auto" ColumnSpacing="10">
+                <TextBox x:Name="Search" PlaceholderText="Поиск по загруженным страницам" AutomationProperties.Name="Поиск файлов" TextChanged="SearchChanged" VerticalAlignment="Stretch"/>
+                <Button Grid.Column="1" x:Name="RefreshButton" Style="{StaticResource Secondary}" Click="Refresh" AutomationProperties.Name="Обновить список" ToolTipService.ToolTip="Обновить список">
+                    <FontIcon Glyph="&#xE72C;" FontSize="17"/>
+                </Button>
+                <Button Grid.Column="2" Click="Upload" Style="{StaticResource Primary}">
+                    <StackPanel Orientation="Horizontal" Spacing="9">
+                        <FontIcon Glyph="&#xE898;" FontSize="17"/>
+                        <TextBlock Text="Загрузить"/>
+                    </StackPanel>
+                </Button>
+            </Grid>
+            <Border Grid.Row="2" x:Name="FileCard" Style="{StaticResource Panel}" Padding="8,12,8,7">
+                <Grid RowDefinitions="Auto,*,Auto" RowSpacing="8">
+                    <Grid Margin="20,0" ColumnDefinitions="*,170,96" ColumnSpacing="12">
+                        <TextBlock Text="Имя файла" Foreground="{ThemeResource SubtleBrush}"/>
+                        <TextBlock Grid.Column="1" Text="Дата загрузки" Foreground="{ThemeResource SubtleBrush}"/>
+                        <TextBlock Grid.Column="2" Text="Размер" HorizontalAlignment="Right" Foreground="{ThemeResource SubtleBrush}"/>
+                    </Grid>
+                    <TextBlock Grid.Row="1" x:Name="Empty" VerticalAlignment="Center" HorizontalAlignment="Center" Margin="12" TextAlignment="Center" Style="{StaticResource Detail}"/>
+                    <ListView Grid.Row="1" x:Name="Files" SelectionMode="Single" SelectionChanged="SelectionChanged" DoubleTapped="DoubleClickFile" KeyDown="FileKey" AutomationProperties.Name="Документы Избранного" ScrollViewer.HorizontalScrollMode="Disabled" ScrollViewer.HorizontalScrollBarVisibility="Disabled">
+                        <ListView.ItemContainerStyle>
+                            <Style TargetType="ListViewItem" BasedOn="{StaticResource DefaultListViewItemStyle}">
+                                <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+                            </Style>
+                        </ListView.ItemContainerStyle>
+                        <ListView.ItemTemplate>
+                            <DataTemplate x:DataType="local:DriveFile">
+                                <Grid ColumnDefinitions="*,170,96" Padding="4,11" ColumnSpacing="12">
+                                    <Grid ColumnDefinitions="Auto,*" ColumnSpacing="12">
+                                        <FontIcon Glyph="&#xE8A5;" Foreground="{ThemeResource BrandBrush}" FontSize="18"/>
+                                        <TextBlock Grid.Column="1" Text="{x:Bind DisplayName}" ToolTipService.ToolTip="{x:Bind DisplayName}" TextTrimming="CharacterEllipsis" FontWeight="SemiBold"/>
+                                    </Grid>
+                                    <TextBlock Grid.Column="1" Text="{x:Bind DateLabel}" Foreground="{ThemeResource SubtleBrush}"/>
+                                    <TextBlock Grid.Column="2" Text="{x:Bind SizeLabel}" HorizontalAlignment="Right"/>
+                                </Grid>
+                            </DataTemplate>
+                        </ListView.ItemTemplate>
+                    </ListView>
+                    <Grid Grid.Row="2" ColumnDefinitions="*,Auto" Margin="12,0">
+                        <TextBlock x:Name="FileCount" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" Foreground="{ThemeResource SubtleBrush}"/>
+                        <Button Grid.Column="1" x:Name="More" Content="Показать ещё" Click="ShowMore" Style="{StaticResource SubtleButtonStyle}"/>
+                    </Grid>
+                </Grid>
+            </Border>
+            <Grid Grid.Row="3" ColumnDefinitions="*,Auto,Auto" ColumnSpacing="10">
+                <TextBlock Text="Открывается временная копия. Чтобы сохранить правки, сначала скачайте файл в папку." Style="{StaticResource Detail}" FontSize="13" VerticalAlignment="Center"/>
+                <Button Grid.Column="1" x:Name="SaveButton" Click="Save" Content="Сохранить в папку…" Style="{StaticResource Secondary}" IsEnabled="False"/>
+                <Button Grid.Column="2" x:Name="OpenButton" Click="OpenSelected" Content="Открыть" Style="{StaticResource Primary}" IsEnabled="False"/>
+            </Grid>
+        </Grid>
+    </Grid>
+</Window>

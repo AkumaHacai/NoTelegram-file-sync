@@ -1,0 +1,218 @@
+use crate::{paths, telegram};
+use anyhow::{Context, Result, ensure};
+use std::collections::VecDeque;
+use std::fs::{self, File, OpenOptions};
+use std::io::Read;
+use std::path::{Path, PathBuf};
+use tfs_telegram::DriveFile;
+
+pub(super) fn validate_name(name: &str) -> Result<()> {
+    ensure!(!name.contains('/') && !name.chars().any(|c|matches!(c,'\u{061c}'|'\u{200b}'..='\u{200f}'|'\u{202a}'..='\u{202e}'|'\u{2066}'..='\u{2069}'|'\u{feff}')),
+        "Недопустимое имя файла");
+    tfs_agent::validate_path(name).context("Недопустимое имя файла Windows")
+}
+
+fn selection(path: &Path) -> Result<PathBuf> {
+    ensure!(path.is_absolute(), "Выберите локальный путь");
+    let path = paths::resolve(path)?;
+    telegram::exclude_sessions(&path)?;
+    let desktop = telegram::profile_path(true)?.with_file_name("TFS-Desktop");
+    if desktop.try_exists()? {
+        ensure!(
+            !paths::overlaps(&path, &paths::resolve(&desktop)?),
+            "Служебная папка TFS"
+        );
+    }
+    Ok(path)
+}
+
+fn guard(path: &Path) -> Result<File> {
+    let mut options = OpenOptions::new();
+    options.read(true);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        // Hold the original against replacement or modification until send returns.
+        options.share_mode(1); // FILE_SHARE_READ
+    }
+    let file = options
+        .open(path)
+        .context("Не удалось открыть файл для чтения")?;
+    ensure!(file.metadata()?.is_file(), "Выберите обычный файл");
+    Ok(file)
+}
+
+pub(super) fn source(path: &Path) -> Result<(PathBuf, File)> {
+    let path = selection(path)?;
+    let name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .context("Выберите файл")?;
+    validate_name(name)?;
+    let mut reader = guard(&path)?;
+    let size = reader.metadata()?.len();
+    ensure!(size > 0, "Нельзя отправить пустой файл");
+    let mut magic = [0; 8];
+    if size >= 8 {
+        reader.read_exact(&mut magic)?;
+    }
+    ensure!(
+        !name.to_ascii_lowercase().ends_with(".tfskey") && &magic != b"TFSKEY01",
+        "Ключ восстановления TFS нельзя отправлять в Telegram"
+    );
+    Ok((path, reader))
+}
+
+// Tag both preview and exported documents before exposing them by their real name.
+fn downloaded(path: &Path, size: u64) -> Result<()> {
+    let meta = fs::symlink_metadata(path)?;
+    ensure!(
+        meta.is_file() && meta.len() == size,
+        "Загрузка не завершена"
+    );
+    #[cfg(windows)]
+    {
+        let mut zone = path.as_os_str().to_owned();
+        zone.push(":Zone.Identifier");
+        fs::write(zone, b"[ZoneTransfer]\r\nZoneId=3\r\n")
+            .context("Не удалось отметить источник файла. Используйте папку на NTFS")?;
+    }
+    Ok(())
+}
+
+pub(super) fn save(
+    folder: &Path,
+    profile: &Path,
+    file: &DriveFile,
+    download: impl FnOnce(&Path) -> Result<()>,
+) -> Result<PathBuf> {
+    validate_name(&file.name)?;
+    let folder = selection(folder)?;
+    ensure!(folder.is_dir(), "Выберите папку");
+    let dest = folder.join(&file.name);
+    ensure!(
+        !dest.try_exists()?,
+        "Такой файл уже есть. Выберите другую папку"
+    );
+    tfs_agent::check_space(profile, file.size)?;
+    tfs_agent::check_space(&folder, file.size)?;
+    let staging = tempfile::Builder::new()
+        .prefix(".tfs-")
+        .tempdir_in(&folder)?;
+    let part = staging.path().join("download.part");
+    download(&part)?;
+    downloaded(&part, file.size)?;
+    tempfile::TempPath::try_from_path(part)?
+        .persist_noclobber(&dest)
+        .context("Не удалось сохранить файл без перезаписи")?;
+    Ok(dest)
+}
+
+fn previewable(name: &str) -> bool {
+    name.rsplit_once('.').is_some_and(|(stem, ext)| {
+        !stem.is_empty()
+            && matches!(
+                ext.to_ascii_lowercase().as_str(),
+                "txt"
+                    | "pdf"
+                    | "docx"
+                    | "pptx"
+                    | "xlsx"
+                    | "jpg"
+                    | "jpeg"
+                    | "png"
+                    | "webp"
+                    | "bmp"
+                    | "gif"
+                    | "mp3"
+                    | "wav"
+                    | "flac"
+                    | "ogg"
+                    | "m4a"
+                    | "mp4"
+                    | "mkv"
+                    | "mov"
+                    | "webm"
+            )
+    })
+}
+
+struct Preview {
+    file: DriveFile,
+    path: PathBuf,
+    reader: Option<File>,
+    #[cfg(windows)]
+    original: fs::Permissions,
+}
+
+impl Drop for Preview {
+    fn drop(&mut self) {
+        drop(self.reader.take());
+        #[cfg(windows)]
+        if let Ok(meta) = fs::symlink_metadata(&self.path)
+            && meta.is_file()
+        {
+            let _ = fs::set_permissions(&self.path, self.original.clone());
+        }
+        let _ = fs::remove_file(&self.path);
+        if let Some(parent) = self.path.parent() {
+            let _ = fs::remove_dir(parent);
+        }
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Previews(VecDeque<Preview>);
+
+impl Previews {
+    pub(super) fn open(
+        &mut self,
+        profile: &Path,
+        file: &DriveFile,
+        download: impl FnOnce(&Path) -> Result<()>,
+    ) -> Result<PathBuf> {
+        validate_name(&file.name)?;
+        ensure!(
+            previewable(&file.name),
+            "Для этого формата используйте «Сохранить». Открывайте только доверенные файлы"
+        );
+        if let Some(pos) = self.0.iter().position(|p| &p.file == file) {
+            let preview = self.0.remove(pos).unwrap();
+            let path = preview.path.clone();
+            self.0.push_back(preview);
+            return Ok(path);
+        }
+        // Keep at most eight small previews or a single large file.
+        while !self.0.is_empty()
+            && (self.0.len() >= 8
+                || self.0.iter().map(|p| p.file.size).sum::<u64>() + file.size > 512 * 1024 * 1024)
+        {
+            self.0.pop_front();
+        }
+        tfs_agent::check_space(profile, file.size * 2)?;
+        let folder = tempfile::Builder::new()
+            .prefix("view-")
+            .tempdir_in(profile)?;
+        let path = folder.path().join(&file.name);
+        download(&path)?;
+        downloaded(&path, file.size)?;
+        #[cfg(windows)]
+        let original = {
+            let original = fs::metadata(&path)?.permissions();
+            let mut permissions = original.clone();
+            permissions.set_readonly(true);
+            fs::set_permissions(&path, permissions)?;
+            original
+        };
+        let reader = guard(&path)?;
+        let _ = folder.keep();
+        self.0.push_back(Preview {
+            file: file.clone(),
+            path: path.clone(),
+            reader: Some(reader),
+            #[cfg(windows)]
+            original,
+        });
+        Ok(path)
+    }
+}

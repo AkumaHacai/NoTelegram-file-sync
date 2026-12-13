@@ -1,0 +1,9 @@
+[package]
+name = "transfer-lab"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+lz4_flex = { version = "0.14", default-features = false, features = ["std", "safe-encode", "safe-decode", "checked-decode"] }
+zstd = { version = "0.14", default-features = false }
