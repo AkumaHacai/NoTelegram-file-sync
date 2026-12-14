@@ -8,6 +8,7 @@ struct Fake {
     fail: bool,
     sends: usize,
     last_fresh: Option<bool>,
+    last_upload: Option<PathBuf>,
 }
 
 fn original() -> DriveFile {
@@ -31,6 +32,7 @@ fn fake() -> Fake {
         fail: false,
         sends: 0,
         last_fresh: None,
+        last_upload: None,
     }
 }
 
@@ -42,14 +44,17 @@ impl Drive for Fake {
         -7
     }
     fn page(&mut self, before: Option<i64>, query: &str) -> Result<DrivePage> {
-        let files = self
+        let mut files = self
             .files
             .iter()
             .take(self.indexed)
+            .rev()
             .filter(|(f, _)| before.is_none_or(|id| f.id <= id) && f.caption.contains(query))
-            .map(|(f, _)| f.clone())
-            .collect();
-        Ok(DrivePage { files, next: None })
+            .map(|(f, _)| f.clone());
+        Ok(DrivePage {
+            files: files.by_ref().take(2).collect(),
+            next: files.next().map(|f| f.id),
+        })
     }
     fn recent(&mut self) -> Result<Vec<DriveFile>> {
         Ok(if self.recent {
@@ -67,12 +72,19 @@ impl Drive for Fake {
     }
     fn fetch(&mut self, file: &DriveFile, path: &Path, fresh: bool) -> Result<blake3::Hash> {
         self.last_fresh = Some(fresh);
+        if fresh && file.id == self.files.len() as i64 {
+            ensure!(
+                !self.last_upload.as_ref().is_some_and(|p| p.exists()),
+                "TDLib still sees the upload source"
+            );
+        }
         let (_, data) = self.files.iter().find(|(f, _)| f == file).context(STALE)?;
         File::create_new(path)?.write_all(data)?;
         Ok(blake3::hash(data))
     }
     fn send(&mut self, path: &Path, caption: &str) -> Result<DriveFile> {
         self.sends += 1;
+        self.last_upload = Some(path.to_owned());
         ensure!(!self.fail, "simulated timeout");
         let data = fs::read(path)?;
         let next = DriveFile {
@@ -86,6 +98,126 @@ impl Drive for Fake {
         self.files.push((next.clone(), data));
         Ok(next)
     }
+}
+
+#[test]
+fn history_is_scoped_paginated_and_restores_by_appending() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut drive = fake();
+    let hash = blake3::hash(b"one");
+    let tree = "Test/nested/Тест.txt";
+    drive.files[0].0.caption = format!("#TFS1 {hash}\n{tree}");
+    for (id, tag) in [(2, "Test/other/Тест.txt"), (3, tree), (4, tree), (5, tree)] {
+        let file = DriveFile {
+            id,
+            mine: id != 3,
+            chat_id: if id == 4 { -8 } else { -7 },
+            unique_id: format!("uid{id}"),
+            caption: format!("#TFS1 {}\n{tag}", blake3::hash(b"two")),
+            ..original()
+        };
+        drive.files.push((file, b"two".to_vec()));
+    }
+    drive.recent = false;
+    drive.indexed = 5;
+    let list = history(&mut drive, 5, "uid5")?;
+    assert_eq!(list["files"].as_array().unwrap().len(), 2);
+    assert_eq!(list["files"][0]["id"], 5);
+    assert_eq!(list["files"][1]["id"], 1);
+    let head = (5, "uid5");
+    let old = (1, "remote-one");
+    for wrong in [(2, "uid2"), (3, "uid3"), (4, "uid4"), (1, "changed"), head] {
+        assert!(restore_version(&mut drive, dir.path(), head, wrong, None, false).is_err());
+    }
+    drive.files[0].1 = b"bad".to_vec();
+    assert!(restore_version(&mut drive, dir.path(), head, old, None, false).is_err());
+    drive.files[0].1 = b"one".to_vec();
+    assert_eq!(drive.sends, 0);
+    let before = drive.files.clone();
+    let sent = restore_version(&mut drive, dir.path(), head, old, None, false)?;
+    assert_eq!(sent.id, 6);
+    assert_eq!(drive.files[..5], before);
+    assert_eq!(drive.files[5].1, b"one");
+    assert_eq!(drive.last_fresh, Some(true));
+    drive.recent = true;
+    assert_eq!(history(&mut drive, 1, "remote-one")?["files"][0]["id"], 6);
+    assert!(restore_version(&mut drive, dir.path(), head, old, None, false).is_err());
+    assert!(
+        restore_version(
+            &mut drive,
+            dir.path(),
+            (6, &sent.unique_id),
+            old,
+            None,
+            false
+        )
+        .is_err()
+    );
+    assert_eq!(drive.sends, 1);
+    assert_eq!(fs::read_dir(dir.path())?.count(), 1);
+    Ok(())
+}
+
+#[test]
+fn restricted_history_needs_consent_before_any_download_or_send() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut drive = fake();
+    let file = &mut drive.files[0].0;
+    file.name = "setup.AppX".into();
+    file.caption = format!("#TFS1 {}\nTest/setup.AppX", blake3::hash(b"one"));
+    let next = DriveFile {
+        id: 2,
+        unique_id: "second".into(),
+        caption: format!("#TFS1 {}\nTest/setup.AppX", blake3::hash(b"two")),
+        ..file.clone()
+    };
+    drive.files.push((next, b"two".to_vec()));
+    let head = (2, "second");
+    let old = (1, "remote-one");
+    assert!(restore_version(&mut drive, dir.path(), head, old, None, false).is_err());
+    assert_eq!(drive.last_fresh, None);
+    assert_eq!(drive.sends, 0);
+    assert_eq!(
+        restore_version(&mut drive, dir.path(), head, old, None, true)?.id,
+        3
+    );
+    Ok(())
+}
+
+#[test]
+fn standalone_history_does_not_merge_equal_names_or_accept_a_broken_parent() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut drive = fake();
+    drive.files.push((
+        DriveFile {
+            id: 2,
+            unique_id: "different".into(),
+            ..original()
+        },
+        b"abc".to_vec(),
+    ));
+    let mut ws = Workspace::default();
+    let path = stage(&mut ws, &mut drive, dir.path())?;
+    let (_, sent) = ws.put(&mut drive, dir.path(), 1, "remote-one", &path)?;
+    ws.release(&path)?;
+    let head = (sent.id, sent.unique_id.as_str());
+    let old = (1, "remote-one");
+    assert_eq!(
+        history(&mut drive, head.0, head.1)?["files"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+    assert!(restore_version(&mut drive, dir.path(), head, (2, "different"), None, false).is_err());
+    drive.files[0].0.unique_id = "changed".into();
+    assert!(restore_version(&mut drive, dir.path(), head, (1, "changed"), None, false).is_err());
+    drive.files[0].0.unique_id = old.1.into();
+    let sent = restore_version(&mut drive, dir.path(), head, old, None, false)?;
+    assert_eq!(sent.id, 4);
+    assert_eq!(revision(&sent, -7).unwrap().parent, 3);
+    assert_eq!(drive.files[3].1, b"one");
+    Ok(())
 }
 
 fn stage(ws: &mut Workspace, drive: &mut Fake, root: &Path) -> Result<PathBuf> {
@@ -298,9 +430,12 @@ fn shared_tree_is_read_only_scoped_and_path_checked() {
     doc.mine = false;
     let hash = blake3::hash(b"one");
     doc.caption = format!("#TFS1 {hash}\nTest/sub/{}", doc.name);
-    let item = recovery_item(&doc, 55).unwrap();
+    let item = recovery_item(&doc, 55, false).unwrap();
     assert_eq!(item["tree"], "Test/sub/Тест.txt");
-    assert_ne!(item["token"], recovery_item(&doc, 56).unwrap()["token"]);
+    assert_ne!(
+        item["token"],
+        recovery_item(&doc, 56, false).unwrap()["token"]
+    );
     assert!(sync::tree_path(&doc).is_none());
     assert!(revision(&doc, -7).is_none());
     for name in [
@@ -318,7 +453,11 @@ fn shared_tree_is_read_only_scoped_and_path_checked() {
             caption: format!("#TFS1 {hash}\nTest/{name}"),
             ..doc.clone()
         };
-        assert!(recovery_item(&unsafe_file, 55).is_none());
+        assert!(recovery_item(&unsafe_file, 55, false).is_none());
+        assert_eq!(
+            recovery_item(&unsafe_file, 55, true).is_some(),
+            sync::allowed(name)
+        );
     }
     for path in [
         "Test/../Тест.txt",
@@ -326,9 +465,11 @@ fn shared_tree_is_read_only_scoped_and_path_checked() {
         "Test/other.txt",
         "Test/CON/Тест.txt",
         "Test/desktop.ini/Тест.txt",
-        "Test/bad.Appx/Тест.txt",
     ] {
         doc.caption = format!("#TFS1 {hash}\n{path}");
-        assert!(recovery_item(&doc, 55).is_none());
+        assert!(recovery_item(&doc, 55, true).is_none());
     }
+    doc.caption = format!("#TFS1 {hash}\nTest/bad.Appx/Тест.txt");
+    assert!(recovery_item(&doc, 55, false).is_none());
+    assert!(recovery_item(&doc, 55, true).is_some());
 }

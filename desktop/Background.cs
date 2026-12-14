@@ -149,7 +149,8 @@ public sealed partial class MainWindow
         // A refresh may have replaced the adapter's allowed-document list while
         // the item waited in the queue. Check the original selection again.
         var live=await Client.CheckFileAsync(target.Id,file.Id);
-        if(live.Name!=file.Name || live.Size!=file.Size || live.Date!=file.Date || live.Mine!=file.Mine)
+        if(live.Name!=file.Name || live.Size!=file.Size || live.Date!=file.Date || live.Mine!=file.Mine ||
+            file.Version!=null && live.CatalogDocument!=file.CatalogDocument)
             throw new InvalidOperationException("Файл изменился или недоступен. Обновите список");
     }
 }

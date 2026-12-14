@@ -92,7 +92,7 @@ pub(super) fn probe(
         let expected = archive.export_record(volume.blocks[idx])?;
         let sample = session.probe(message, &volume.name, offset, &expected)?;
         println!(
-            "{label} · смещение {offset} · запрос {} Б · {} мс · входящий трафик сессии {} Б · кэш {} → {} Б",
+            "{label}, смещение {offset}, запрос {} Б за {} мс, входящий трафик сессии {} Б, кэш {} → {} Б",
             expected.len(),
             sample.elapsed.as_millis(),
             sample.session_bytes,
@@ -193,7 +193,7 @@ impl<M: Mailbox> Transfer<'_, M> {
         let groups = volumes(self.tag, &manifest)?;
         let bytes = groups.iter().map(|v| v.bytes).sum::<u64>() + root.len() as u64;
         println!(
-            "Избранное · аккаунт {} · снимок {id} · {} документов · {bytes} байт до сверки",
+            "Избранное (аккаунт {}), снимок {id}, {} документов, {bytes} байт до сверки",
             self.account,
             groups.len() + 1
         );

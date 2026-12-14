@@ -104,6 +104,14 @@ internal static class CloudNative
     [DllImport(Lib)] static extern int CfGetPlaceholderInfo(SafeFileHandle h,int kind,[Out] byte[] data,int length,out int returned);
     [DllImport(Lib)] static extern int CfUpdatePlaceholder(SafeFileHandle h,IntPtr metadata,byte[] identity,int length,
         IntPtr ranges,int count,int flags,IntPtr usn,IntPtr overlapped);
+    [StructLayout(LayoutKind.Explicit,Size=48)]
+    struct Metadata
+    {
+        [FieldOffset(16)] public long Write;
+        [FieldOffset(40)] public long Size;
+    }
+    [DllImport(Lib)] static extern int CfUpdatePlaceholder(SafeFileHandle h,in Metadata metadata,byte[] identity,int length,
+        IntPtr ranges,int count,int flags,IntPtr usn,IntPtr overlapped);
     [DllImport(Lib)] static extern int CfConvertToPlaceholder(SafeFileHandle h,byte[] identity,int length,int flags,IntPtr usn,IntPtr overlapped);
     [DllImport(Lib)] static extern int CfDehydratePlaceholder(SafeFileHandle h,long offset,long length,int flags,IntPtr overlapped);
     [DllImport("kernel32.dll",CharSet=CharSet.Unicode,SetLastError=true)]
@@ -112,6 +120,17 @@ internal static class CloudNative
     static extern bool GetFileInformationByHandle(SafeFileHandle h,[Out] byte[] info);
     [DllImport("kernel32.dll",SetLastError=true)]
     static extern bool GetFileInformationByHandleEx(SafeFileHandle h,int kind,[Out] byte[] info,int size);
+    [DllImport("kernel32.dll",CharSet=CharSet.Unicode,ExactSpelling=true,SetLastError=true)]
+    static extern uint GetFinalPathNameByHandleW(SafeFileHandle h,[Out] char[] path,int size,uint flags);
+
+    internal static string FinalPath(SafeFileHandle h)
+    {
+        var buffer=new char[32768];
+        uint length=GetFinalPathNameByHandleW(h,buffer,buffer.Length,0);
+        if(length==0 || length>=buffer.Length) throw new IOException();
+        var path=new string(buffer,0,(int)length);
+        return path.StartsWith(@"\\?\",StringComparison.Ordinal) ? path[4..] : path;
+    }
 
     internal static void Check(int hr)
     {
@@ -241,6 +260,18 @@ internal static class CloudNative
         var id=Encoding.ASCII.GetBytes(key);
         Check(Inspect(h).Identity==null ? CfConvertToPlaceholder(h,id,id.Length,synced?1:0,0,0)
             : CfUpdatePlaceholder(h,0,id,id.Length,0,0,synced?2:64,0,0));
+    }
+    internal static void Advance(string path,string previous,string key,CloudDoc doc,bool offlineOnly)
+    {
+        using var h=CreateFileW(path,0x180,0,0,3,0x00200000,0);
+        if(h.IsInvalid) throw new IOException("File in use",Marshal.GetHRForLastWin32Error());
+        var state=Inspect(h);
+        if(state.Identity!=previous || !state.InSync || state.Pinned || offlineOnly && !state.Offline)
+            throw new IOException();
+        var metadata=new Metadata{Write=DateTimeOffset.FromUnixTimeSeconds(doc.Date).ToFileTime(),Size=doc.Size};
+        var id=Encoding.ASCII.GetBytes(key);
+        // Verify in sync, mark in sync and invalidate the old data in a single Windows operation.
+        Check(CfUpdatePlaceholder(h,in metadata,id,id.Length,0,0,1|2|4,0,0));
     }
     internal static void Evict(SafeFileHandle h,string key)
     {

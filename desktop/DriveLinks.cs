@@ -40,9 +40,11 @@ internal sealed record DriveLink(string Profile, long Chat, long Message)
         Path.GetExtension(name).ToLowerInvariant() is not (".wsf" or ".wsh" or ".jse" or ".vbe" or ".msc"
             or ".msix" or ".appinstaller" or ".psm1" or ".sct" or ".gadget" or ".application" or ".chm");
 
-    internal static bool SafeDocument(string name) => ValidCatalogName(name) &&
-        Path.GetExtension(name).ToLowerInvariant() is not (".appx" or ".appxbundle" or ".msixbundle" or ".msp" or ".mst" or ".wsc" or ".xll"
-            or ".settingcontent-ms" or ".searchconnector-ms" or ".diagcab");
+    internal static bool RequiresConfirmation(string name) =>
+        Path.GetExtension(name).ToLowerInvariant() is ".appx" or ".appxbundle" or ".msixbundle" or ".msp" or ".mst" or ".wsc" or ".xll"
+            or ".settingcontent-ms" or ".searchconnector-ms" or ".diagcab";
+
+    internal static bool SafeDocument(string name) => ValidCatalogName(name) && !RequiresConfirmation(name);
 
     private static DriveLink? Legacy(string root,string path)
     {
@@ -72,7 +74,7 @@ internal sealed record DriveLink(string Profile, long Chat, long Message)
         else if(Path.Exists(folder) && !LegacyFolder(folder))
         {
             string suffix=Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(scope)))[..8];
-            folder=Path.Combine(root,$"{label} · {suffix}");
+            folder=Path.Combine(root,$"{label} ({suffix})");
             if(Path.Exists(folder) && !LegacyFolder(folder)) throw new IOException();
         }
         Directory.CreateDirectory(folder);
@@ -100,9 +102,10 @@ internal sealed record DriveLink(string Profile, long Chat, long Message)
     }
 
     // Keep old shortcuts for rollback. Never rename, replace or delete user files.
-    internal static bool HideLegacy(string root,CloudFolder catalog,string profile,long chat)
+    internal static bool HideLegacy(string root,CloudFolder catalog,string profile,long chat,IReadOnlyList<DriveFile> page)
     {
         var folder=catalog.Root;
+        var current=page.DistinctBy(f=>f.Id).ToDictionary(f=>f.Id,f=>f.CatalogDocument);
         bool changed=false;
         foreach(var path in Directory.EnumerateFiles(folder,"*.tfslink").Concat(Directory.EnumerateFiles(root,"*.tfslink")))
         {
@@ -111,7 +114,7 @@ internal sealed record DriveLink(string Profile, long Chat, long Message)
             var link=Legacy(root,path);
             if(link==null || (Path.GetDirectoryName(path)==root ? link!=new DriveLink("",0,0) :
                 link.Profile!=profile || link.Chat!=chat || link.Message<0)) continue;
-            if(link.Message>0 && !catalog.Projected(link.Message)) continue;
+            if(link.Message>0 && (current.GetValueOrDefault(link.Message) is not {} doc || !catalog.Projected(doc))) continue;
             if(CloudNative.Inspect(path).Identity!=null) continue;
             File.SetAttributes(path,flags|FileAttributes.Hidden);
             changed=true;

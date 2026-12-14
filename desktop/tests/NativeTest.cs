@@ -62,8 +62,27 @@ internal static class NativeTest
                 File.Move(replacement,file,true);
                 using(var local=CloudNative.Exclusive(file)) CloudNative.Mark(local.SafeFileHandle,key);
                 if(CloudNative.Inspect(file).Identity!=key) throw new Exception("replace");
-                Console.WriteLine("Passed: NTFS Cloud Files and real reads, edit, eviction, remount, replacement.");
             }
+            int errors=0,cancels=0;
+            async Task Cancelled(string id,long size,Func<string,Task> consume,CancellationToken cancel)
+            {
+                var job=new TransferQueue().Observe(0,"test","cancel");
+                TransferJob.Current.Value=job;
+                job.Cancel();
+                Interlocked.Increment(ref cancels);
+                try { await consume(original); }
+                finally { job.Finish(TransferState.Cancelled); }
+            }
+            var reading=new CloudConnection(root,"test",Cancelled,_=>Interlocked.Increment(ref errors));
+            try
+            {
+                CloudNative.Create(root,"cancel.txt",key,data.Length,DateTimeOffset.Now.ToUnixTimeSeconds());
+                try { await File.ReadAllBytesAsync(Path.Combine(root,"cancel.txt")).WaitAsync(TimeSpan.FromSeconds(15)); throw new Exception("cancel ignored"); }
+                catch(IOException) {}
+            }
+            finally { reading.Dispose(); await reading.Drained; }
+            if(cancels==0 || errors!=0) throw new Exception("cancel reported as a network error");
+            Console.WriteLine("Passed: NTFS Cloud Files and real reads, edit, eviction, remount, replacement and cancellation.");
         }
         finally
         {

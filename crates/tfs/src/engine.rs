@@ -180,7 +180,7 @@ pub fn list(archive: &Archive, files: bool, json: bool) -> Result<()> {
             continue;
         }
         println!(
-            "Снимок {id} · записей {} · {} байт",
+            "Снимок {id}, записей {}, {} байт",
             manifest.entries.len(),
             total(manifest.entries.iter())?
         );

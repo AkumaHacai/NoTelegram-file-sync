@@ -130,7 +130,7 @@ public sealed partial class MainWindow
                 return;
             }
             if (!restore) panel.Children.Add(Note(ModeDescription(mode)));
-            _password.Header = T(restore ? "Пароль резервной копии" : "Пароль копии · от 12 символов");
+            _password.Header = T(restore ? "Пароль резервной копии" : "Пароль копии (не менее 12 символов)");
             _repeat.Header = T("Повторите пароль");
             _repeat.Visibility = VisibleIf(!restore);
             var warning = Note(T("Пароли не совпадают."));

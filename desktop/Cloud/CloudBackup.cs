@@ -9,6 +9,8 @@ internal sealed partial class CloudFolder
     // file contents or traverse a junction while deciding whether to pack.
     internal static void RequireLocalSource(string source)
     {
+        if(CloudNative.IsCloudPath(source)) throw new InvalidOperationException(LocalOnly);
+        FolderSafety.Require(source);
         var pending=new Stack<string>();
         pending.Push(source);
         while(pending.TryPop(out var dir))

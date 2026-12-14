@@ -9,7 +9,7 @@ namespace TfsDesktop;
 // the versioned write-back path, including atomic editor replacements.
 internal sealed partial class CloudFolder : IDisposable
 {
-    internal sealed record Entry(string Name,CloudDoc Doc,CloudDoc? Pending=null,string? Snapshot=null);
+    internal sealed record Entry(string Name,CloudDoc Doc,CloudDoc? Pending=null,string? Snapshot=null,CloudDoc? Advancing=null);
     private readonly Dictionary<string,Entry> files=new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<string,CloudDoc> identities=new();
     private readonly Dictionary<long,Entry> catalogEntries=[];
@@ -48,7 +48,7 @@ internal sealed partial class CloudFolder : IDisposable
             throw new IOException("NTFS");
         Directory.CreateDirectory(preferences);
         manifest=Path.Combine(preferences,$"cloud-{scope}.json");
-        bool recover=false;
+        bool recover=false, migrate=false;
         if(File.Exists(manifest) || File.Exists(Mirror) || resume)
         {
             Entry[] entries;
@@ -59,8 +59,24 @@ internal sealed partial class CloudFolder : IDisposable
                 entries=ReadManifest(Mirror);
                 recover=true;
             }
-            foreach(var entry in entries)
+            // v0.2.0 appended a new mapping when a message lost its version caption.
+            foreach(var stored in entries)
             {
+                var entry=stored;
+                if(stored.Advancing is {} next)
+                {
+                    using var parents=new Parents(Root,stored.Name);
+                    var state=CloudNative.Inspect(Path.Combine(Root,stored.Name));
+                    if(state.Identity==Key(next)) entry=new(stored.Name,next);
+                    else if(state.Identity==Key(stored.Doc)) entry=stored with {Advancing=null};
+                    else throw new InvalidDataException();
+                    migrate=true;
+                }
+                if(catalog && catalogEntries.TryGetValue(entry.Doc.Id,out var prior))
+                {
+                    files.Remove(prior.Name);
+                    migrate=true;
+                }
                 files.Add(entry.Name,entry);
                 Remember(entry);
             }
@@ -71,13 +87,13 @@ internal sealed partial class CloudFolder : IDisposable
         try
         {
             if(recover) ReplaceFile(manifest,JsonSerializer.SerializeToUtf8Bytes(files.Values));
-            else if(!File.Exists(manifest)) Persist();
+            if(migrate || !File.Exists(manifest)) Persist();
             else if(!File.Exists(Mirror)) ReplaceFile(Mirror,File.ReadAllBytes(manifest));
             // A crash can leave a committed catalog before Windows created its files.
-            if(catalog && resume)
+            if(catalog)
                 foreach(var entry in files.Values)
                 {
-                    if(!DriveLink.SafeDocument(entry.Name) || Path.Exists(Path.Combine(Root,entry.Name))) continue;
+                    if(Path.Exists(Path.Combine(Root,entry.Name))) continue;
                     try { EnsurePlaceholder(entry); }
                     catch(Exception ex) when(ex is IOException or UnauthorizedAccessException) { status(ex); }
                 }
@@ -89,8 +105,17 @@ internal sealed partial class CloudFolder : IDisposable
         FormattableString.Invariant($"tfs1/{scope}/{doc.Root}/{doc.Id}/{doc.Version}"))));
     private void Remember(Entry entry)
     {
-        if(catalog) catalogEntries.Add(entry.Doc.Id,entry);
-        identities[Key(entry.Doc)]=entry.Doc;
+        var key=Key(entry.Doc);
+        if(catalog)
+        {
+            if(catalogEntries.TryGetValue(entry.Doc.Id,out var prior))
+            {
+                var previous=Key(prior.Doc);
+                if(previous!=key) identities.TryRemove(previous,out _);
+            }
+            catalogEntries[entry.Doc.Id]=entry;
+        }
+        identities[key]=entry.Doc;
         if(entry.Pending!=null) identities[Key(entry.Pending)]=entry.Pending;
     }
 
@@ -102,11 +127,11 @@ internal sealed partial class CloudFolder : IDisposable
         if(input.Length>MaxIndex) throw new InvalidDataException();
         var entries=JsonSerializer.Deserialize<Entry[]>(input) ?? throw new InvalidDataException();
         HashSet<string> seen=new(StringComparer.OrdinalIgnoreCase);
-        HashSet<long> ids=[];
         foreach(var entry in entries)
         {
             if(entry?.Doc?.Valid!=true || string.IsNullOrEmpty(entry.Name) || !ValidEntry(entry) || !seen.Add(entry.Name) ||
-                catalog && !ids.Add(entry.Doc.Id) ||
+                entry.Advancing is {} next && (entry.Pending!=null || !next.Valid || next.Id<=entry.Doc.Id ||
+                    next.Name!=entry.Doc.Name || next.Series!=entry.Doc.Series && next.Root!=entry.Doc.Root) ||
                 entry.Pending is {} pending && (!pending.Valid || pending.Root!=entry.Doc.Root ||
                     pending.Parent!=entry.Doc.Id || pending.Name!=entry.Doc.Name || entry.Snapshot?.Length!=64))
                 throw new InvalidDataException();
@@ -114,7 +139,7 @@ internal sealed partial class CloudFolder : IDisposable
         return entries;
     }
 
-    private static void ReplaceFile(string path,byte[] bytes)
+    internal static void ReplaceFile(string path,byte[] bytes)
     {
         string tmp=path+"."+Guid.NewGuid().ToString("N")+".tmp";
         try
@@ -256,7 +281,7 @@ internal sealed partial class CloudFolder : IDisposable
             {
                 var doc=item.Doc;
                 var entry=new Entry(item.Relative,doc);
-                if(!paths.Contains(item.Relative,StringComparer.Ordinal) || !doc.Valid || doc.Parent!=0 ||
+                if(!paths.Contains(item.Relative,StringComparer.Ordinal) || !doc.Valid ||
                     !ValidEntry(entry) || files.ContainsKey(entry.Name)) throw new InvalidDataException();
                 try
                 {
@@ -306,29 +331,48 @@ internal sealed partial class CloudFolder : IDisposable
             var projection=pageFiles?.Select(f=>f.CatalogDocument).OfType<CloudDoc>()
                 .Where(d=>d.Valid && DriveLink.SafeDocument(d.Name)).DistinctBy(d=>d.Id).ToList();
             if(!more){ cursor=null; pagination.Clear(); }
-            var known=catalog ? null : files.Values.GroupBy(x=>x.Doc.Root).ToDictionary(g=>g.Key,g=>g.Max(x=>x.Pending?.Id ?? x.Doc.Id));
+            var known=files.Values.GroupBy(x=>x.Doc.Series).ToDictionary(g=>g.Key,g=>g.MaxBy(x=>x.Pending?.Id ?? x.Doc.Id)!);
+            // Older manifests stored the root message but not the tagged path.
+            var roots=files.Values.Where(e=>e.Doc.Tree==null).GroupBy(e=>(e.Doc.Root,e.Doc.Name))
+                .ToDictionary(g=>g.Key,g=>g.MaxBy(e=>e.Pending?.Id ?? e.Doc.Id)!);
             var additions=new Dictionary<string,Entry>(StringComparer.OrdinalIgnoreCase);
+            List<Entry> replaced=[];
+            bool Taken(string name)=>files.ContainsKey(name) || additions.ContainsKey(name) || Path.Exists(Path.Combine(Root,name));
             for(int page=0;page<4;page++)
             {
                 stop.Token.ThrowIfCancellationRequested();
                 var result=projection!=null ? new CloudPage(projection,null) : await store.List(cursor);
                 foreach(var doc in result.Files.OrderByDescending(f=>f.Id))
                 {
-                    if(catalog ? catalogEntries.ContainsKey(doc.Id) :
-                        !doc.Valid || known!.GetValueOrDefault(doc.Root)>=doc.Id) continue;
+                    if(!doc.Valid) continue;
+                    var prior=catalogEntries.GetValueOrDefault(doc.Id);
+                    var latest=known.GetValueOrDefault(doc.Series) ?? roots.GetValueOrDefault((doc.Root,doc.Name));
+                    var high=latest?.Pending?.Id ?? latest?.Doc.Id ?? 0;
+                    if(high>doc.Id || high==doc.Id && (!catalog || prior==null || prior.Doc.Matches(doc))) continue;
+                    if(prior==null && latest!=null && latest.Pending==null && files.ContainsKey(latest.Name) &&
+                        TryAdvanceOffline(latest,doc))
+                    {
+                        known[doc.Series]=files[latest.Name];
+                        continue;
+                    }
                     string name=doc.Name;
                     // Retain both versions if a different device has advanced the
                     // remote head. Do not rewrite bytes of a local open file.
-                    if(files.ContainsKey(name) || additions.ContainsKey(name) || Path.Exists(Path.Combine(Root,name)))
+                    if(prior?.Doc.Name==name && !Path.Exists(Path.Combine(Root,prior.Name)))
+                        name=prior.Name;
+                    else if(Taken(name))
                     {
                         string ext=Path.GetExtension(name);
                         var stem=Path.GetFileNameWithoutExtension(name);
-                        name=$"{stem[..Math.Min(stem.Length,180)]} ({doc.Id}){ext}";
-                        if(!CloudDoc.ValidName(name) || files.ContainsKey(name) || additions.ContainsKey(name) || Path.Exists(Path.Combine(Root,name))) continue;
+                        stem=stem[..Math.Min(stem.Length,180)];
+                        name=$"{stem} ({doc.Id}){ext}";
+                        if(catalog && Taken(name)) name=$"{stem} ({doc.Id}-{Key(doc)[..8]}){ext}";
+                        if(!CloudDoc.ValidName(name) || Taken(name)) continue;
                     }
                     var entry=new Entry(name,doc);
                     additions.Add(name,entry);
-                    if(known!=null) known[doc.Root]=doc.Id;
+                    if(prior!=null) replaced.Add(prior);
+                    known[doc.Series]=entry;
                 }
                 cursor=result.Next;
                 if(cursor is null) break;
@@ -338,18 +382,20 @@ internal sealed partial class CloudFolder : IDisposable
             if(additions.Count>0)
             {
                 stop.Token.ThrowIfCancellationRequested();
+                foreach(var prior in replaced) files.Remove(prior.Name);
                 foreach(var entry in additions.Values) files.Add(entry.Name,entry);
                 try { Persist(); }
                 catch
                 {
                     foreach(var name in additions.Keys) files.Remove(name);
+                    foreach(var prior in replaced) files.Add(prior.Name,prior);
                     throw;
                 }
                 foreach(var entry in additions.Values) Remember(entry);
             }
             // A search should not probe every previously indexed path on disk.
             IEnumerable<Entry> requested=projection==null ? files.Values :
-                projection.Where(d=>catalogEntries.ContainsKey(d.Id)).Select(d=>catalogEntries[d.Id]);
+                projection.Where(d=>catalogEntries.GetValueOrDefault(d.Id)?.Doc.Matches(d)==true).Select(d=>catalogEntries[d.Id]);
             foreach(var file in requested)
             {
                 stop.Token.ThrowIfCancellationRequested();
@@ -362,19 +408,19 @@ internal sealed partial class CloudFolder : IDisposable
     private void EnsurePlaceholder(Entry file)
     {
         string path=Path.Combine(Root,file.Name);
-        if(file.Pending!=null) return;
+        if(file.Pending!=null || catalog && !DriveLink.SafeDocument(file.Name)) return;
         bool exists=Path.Exists(path);
         if(!exists) CloudNative.Create(Root,file.Name,Key(file.Doc),file.Doc.Size,file.Doc.Date);
         if(catalog && (!exists || File.GetAttributes(path).HasFlag(FileAttributes.Offline)))
             CloudNative.RestoreCatalogDate(path,Key(file.Doc),file.Doc.Date);
     }
 
-    internal bool Projected(long id)
+    internal bool Projected(CloudDoc doc)
     {
         if(!catalog || !operations.Wait(0)) return false;
         try
         {
-            if(!catalogEntries.TryGetValue(id,out var entry)) return false;
+            if(!catalogEntries.TryGetValue(doc.Id,out var entry) || !entry.Doc.Matches(doc) || !DriveLink.SafeDocument(entry.Name)) return false;
             var state=CloudNative.Inspect(Path.Combine(Root,entry.Name));
             return state.InSync && state.Size==entry.Doc.Size && state.Identity==Key(entry.Doc);
         }
@@ -444,7 +490,7 @@ internal sealed partial class CloudFolder : IDisposable
                 if(now-Interlocked.Read(ref lastWrite)<1200) continue;
                 if(Interlocked.Exchange(ref changed,0)==0 && now<nextScan) continue;
                 nextScan=now+(watcher==null ? 5000 : 60000);
-                try { await Scan(); }
+                try { await Scan(automatic:true); }
                 catch(Exception e) when(!stop.IsCancellationRequested)
                 {
                     status(e);
@@ -478,12 +524,33 @@ internal sealed partial class CloudFolder : IDisposable
         finally { operations.Release(); }
     }
 
-    internal async Task<int> Scan(bool free=false,Entry[]? confirmed=null)
+    private bool paused;
+    private bool BulkEdits()
+    {
+        int edits=0;
+        foreach(var entry in files.Values)
+        {
+            if(entry.Pending!=null) continue;
+            using var parents=new Parents(Root,entry.Name);
+            var path=Path.Combine(Root,entry.Name);
+            if(File.Exists(path) && !CloudNative.Inspect(path).InSync && ++edits>=20) return true;
+        }
+        return false;
+    }
+
+    internal async Task<int> Scan(bool free=false,Entry[]? confirmed=null,bool automatic=false)
     {
         if(catalog) throw new InvalidOperationException();
         await operations.WaitAsync(stop.Token);
         try
         {
+            if(automatic && paused) return 0;
+            if(automatic && files.Count>=20 && BulkEdits())
+            {
+                paused=true;
+                throw new InvalidOperationException("Одновременно изменились 20 или больше файлов. Проверьте папку и запустите синхронизацию вручную.");
+            }
+            if(!free && !automatic) paused=false;
             int completed=0;
             Exception? failure=null;
             foreach(var entry in confirmed ?? files.Values.ToArray())
@@ -502,6 +569,13 @@ internal sealed partial class CloudFolder : IDisposable
                     if(entry.Pending!=null || !state.InSync)
                     {
                         if(free) continue;
+                        // Coalesce saves of this file without delaying unrelated imports.
+                        if(automatic && entry.Pending==null &&
+                            (DateTime.UtcNow-File.GetLastWriteTimeUtc(path)).TotalSeconds is >=0 and <30)
+                        {
+                            Interlocked.Exchange(ref changed,1);
+                            continue;
+                        }
                         if(state.Offline || state.Size<1 || state.Size>limit)
                             throw new InvalidOperationException("Правки остались на диске. Проверьте размер и доступность файла.");
                         Transferring?.Invoke(entry.Name,entry.Pending==null);
@@ -550,6 +624,8 @@ internal sealed partial class CloudFolder : IDisposable
         string? hash=entry.Snapshot;
         if(sent==null)
         {
+            if(hash==null && CloudNative.Inspect(path).Size==entry.Doc.Size)
+                hash=await HashRemote(store,entry.Doc,stop.Token);
             // A recheck under a share-nothing handle prevents uploads of a
             // partially written file and refuses symlinks, junctions and links.
             using(var check=CloudNative.Exclusive(path))
@@ -558,9 +634,9 @@ internal sealed partial class CloudFolder : IDisposable
                 if(state.InSync || state.Identity!=null && state.Identity!=Key(entry.Doc)) return;
                 // An interrupted initial conversion or an editor replacing a
                 // file with identical bytes does not create a new revision.
-                if(state.Identity==null && entry.Snapshot!=null && state.Size==entry.Doc.Size && Hash(check)==entry.Snapshot)
+                if(hash!=null && state.Size==entry.Doc.Size && Hash(check)==hash)
                 {
-                    Persist();
+                    Save(entry with{Snapshot=hash});
                     CloudNative.Mark(check.SafeFileHandle,Key(entry.Doc));
                     return;
                 }

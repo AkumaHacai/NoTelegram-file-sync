@@ -2,6 +2,52 @@ use super::*;
 use std::fs;
 
 #[test]
+fn create_chat_requires_explicit_kind_and_no_recipient_or_files() -> Result<()> {
+    let mut request = json!({"op":"createchat","title":"Photos"});
+    assert!(serde_json::from_value::<Request>(request.clone()).is_err());
+    request["channel"] = json!(false);
+    let parsed: Request = serde_json::from_value(request.clone())?;
+    assert!(matches!(parsed, Request::CreateChat { channel: false, .. }));
+    assert!(parsed.worker_chat().is_none());
+    for key in ["folder", "chat", "users"] {
+        let mut bad = request.clone();
+        bad[key] = json!(1);
+        assert!(serde_json::from_value::<Request>(bad).is_err());
+    }
+    Ok(())
+}
+
+#[test]
+fn recovery_requires_explicit_consent_for_restricted_files() -> Result<()> {
+    let restore =
+        json!({"op":"restoreversion","chat":-7,"id":2,"version":"v2","source":1,"previous":"v1"});
+    assert!(matches!(
+        serde_json::from_value(restore)?,
+        Request::RestoreVersion {
+            allow_restricted: false,
+            ..
+        }
+    ));
+    let mut request = json!({"op":"treeget","chat":-7,"author":1,"id":2,"token":"v"});
+    assert!(matches!(
+        serde_json::from_value(request.clone())?,
+        Request::TreeGet {
+            allow_restricted: false,
+            ..
+        }
+    ));
+    request["allow_restricted"] = json!(true);
+    assert!(matches!(
+        serde_json::from_value(request)?,
+        Request::TreeGet {
+            allow_restricted: true,
+            ..
+        }
+    ));
+    Ok(())
+}
+
+#[test]
 fn cloudget_only_relaxes_freshness_on_explicit_false() -> Result<()> {
     let mut request = json!({"op":"cloudget","chat":0,"id":9,"version":"uid"});
     assert!(matches!(
@@ -25,6 +71,9 @@ fn cloudget_only_relaxes_freshness_on_explicit_false() -> Result<()> {
 fn reading_or_sending_requires_the_selected_destination() -> Result<()> {
     for mut json in [
         json!({"op":"cloudlist","before":null}),
+        json!({"op":"folderstatus","folder":"example"}),
+        json!({"op":"history","id":9,"version":"uid"}),
+        json!({"op":"restoreversion","id":9,"version":"uid","source":4,"previous":"old"}),
         json!({"op":"cloudget","id":9,"version":"uid"}),
         json!({"op":"cloudstage","id":9,"version":"uid"}),
         json!({"op":"cloudput","id":9,"version":"uid","path":"staging"}),

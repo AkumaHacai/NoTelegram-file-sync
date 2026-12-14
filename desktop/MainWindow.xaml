@@ -159,8 +159,8 @@
                 <Grid ColumnDefinitions="*,Auto" Margin="12,8,4,0">
                     <TextBlock x:Name="FilesHeading" Text="Чаты" FontSize="17" FontWeight="SemiBold" VerticalAlignment="Center"/>
                     <Button Grid.Column="1" x:Name="TargetPicker" Width="36" Height="36" Padding="0" CornerRadius="7"
-                            Style="{StaticResource Secondary}" AutomationProperties.Name="Добавить группу"
-                            ToolTipService.ToolTip="Добавить группу" Loaded="TargetPickerLoaded">
+                            Style="{StaticResource Secondary}" AutomationProperties.Name="Добавить чат"
+                            ToolTipService.ToolTip="Добавить чат" Loaded="TargetPickerLoaded">
                         <FontIcon Glyph="&#xE710;" FontSize="16"/>
                         <Button.Flyout>
                             <Flyout x:Name="TargetPopup" Placement="Bottom" ShouldConstrainToRootBounds="True"
@@ -174,7 +174,7 @@
                                         <Setter Property="Padding" Value="8"/>
                                     </Style>
                                 </Flyout.FlyoutPresenterStyle>
-                                <Grid x:Name="ChooserPanel" RowDefinitions="Auto,Auto" RowSpacing="8" Width="324"
+                                <Grid x:Name="ChooserPanel" RowDefinitions="Auto,Auto,Auto" RowSpacing="8" Width="324"
                                       PreviewKeyDown="TargetKey" TabFocusNavigation="Cycle">
                                     <TextBox x:Name="TargetSearch" Margin="4,4,4,0" CornerRadius="8" Height="40" Padding="10,9,10,7"
                                              MaxLength="128" TextChanged="FilterTargets" IsSpellCheckEnabled="False"
@@ -207,13 +207,20 @@
                                             </DataTemplate>
                                         </ListView.ItemTemplate>
                                     </ListView>
+                                    <Button x:Name="CreateChatButton" Grid.Row="2" Margin="4,0,4,4" HorizontalAlignment="Stretch"
+                                            Click="CreateChatClicked" Style="{StaticResource Secondary}">
+                                        <StackPanel Orientation="Horizontal" Spacing="8">
+                                            <FontIcon Glyph="&#xE710;" FontSize="14"/>
+                                            <TextBlock x:Name="CreateChatLabel"/>
+                                        </StackPanel>
+                                    </Button>
                                 </Grid>
                             </Flyout>
                         </Button.Flyout>
                     </Button>
                 </Grid>
                 <ListView Grid.Row="1" x:Name="SidebarChats" SelectionMode="None" IsItemClickEnabled="True"
-                          AutomationProperties.Name="Избранное и группы" ItemClick="SidebarClicked"
+                          AutomationProperties.Name="Избранное, группы и каналы" ItemClick="SidebarClicked"
                           ScrollViewer.HorizontalScrollMode="Disabled" ScrollViewer.HorizontalScrollBarVisibility="Disabled">
                     <ListView.ItemContainerTransitions>
                         <TransitionCollection/>
@@ -419,7 +426,8 @@
                                 <TextBlock Text="Создать копию"/>
                             </StackPanel>
                         </Button>
-                        <TextBox Grid.Column="1" x:Name="Search" PlaceholderText="Поиск файлов · Enter" AutomationProperties.Name="Поиск файлов"
+                        <TextBox Grid.Column="1" x:Name="Search" PlaceholderText="Поиск файлов" AutomationProperties.Name="Поиск файлов"
+                                 ToolTipService.ToolTip="Нажмите Enter для поиска во всём чате."
                                  TextChanged="SearchChanged" KeyDown="SearchKey" MaxLength="256" Padding="10,8,10,6"
                                  Height="38" CornerRadius="8"/>
                         <Button Grid.Column="2" x:Name="RefreshButton" Style="{StaticResource ManagerCommand}" Click="Refresh"

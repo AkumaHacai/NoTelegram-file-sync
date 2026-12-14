@@ -108,6 +108,7 @@ impl Key {
         match self {
             Key::Local(path) => {
                 let key = files::selection(&path).context(KEY)?;
+                paths::check_folder(key.parent().context(KEY)?)?;
                 ensure!(
                     !paths::overlaps(folder, &key) && !key.try_exists()?,
                     "{KEY}"

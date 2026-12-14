@@ -19,7 +19,7 @@ const MAX_ENTRIES: usize = 100_000;
 const MAX_CAPTION: usize = 1024;
 const PREFIX: &str = "#TFS1 ";
 
-trait Drive {
+pub(super) trait Drive {
     fn group_page(&mut self, before: Option<i64>) -> Result<DrivePage>;
     fn missing(&mut self, ids: &[i64]) -> Result<BTreeSet<i64>>;
     fn page(&mut self, before: Option<i64>) -> Result<DrivePage>;
@@ -102,8 +102,8 @@ pub(super) fn import(
         let file = session.drive_info(id)?;
         if let Some(remote) = parse_in(label, chat, file)
             && remote.relative == relative
-            && let Some(doc) = super::cloud::original(&remote.file, chat)
         {
+            let doc = super::cloud::catalog_entry(&remote.file, chat);
             files.push(json!({"relative":relative,"doc":doc}));
             seen.insert(id, remote.file);
         }
@@ -537,7 +537,13 @@ fn parse(root: &str, file: DriveFile) -> Option<Remote> {
 }
 
 fn parse_in(root: &str, chat: i64, file: DriveFile) -> Option<Remote> {
-    let (hash, path) = file.caption.strip_prefix(PREFIX)?.split_once('\n')?;
+    let (header, path) = file.caption.split_once('\n')?;
+    let hash = if let Some(hash) = header.strip_prefix(PREFIX) {
+        hash
+    } else {
+        super::cloud::version_digest(&file, chat)?;
+        header.rsplit_once(' ')?.1
+    };
     let (folder, relative) = path.split_once('/')?;
     if file.chat_id != chat
         || !file.mine
@@ -559,6 +565,223 @@ fn parse_in(root: &str, chat: i64, file: DriveFile) -> Option<Remote> {
         hash: hash.into(),
         file,
     })
+}
+
+fn index_path(profile: &Path, account: i64, chat: i64, root: &Path) -> Result<PathBuf> {
+    let identity = key(&format!(
+        "{account}/{chat}/{}",
+        root.to_str().context("Неверный путь папки")?
+    ));
+    Ok(profile.join(format!("sync-v1-{identity}.json")))
+}
+
+// Telegram stores the leaf folder name. Bind that name to one canonical
+// local root per account/chat, including after stopping sync or restarting.
+const TAKEN: &str = "В этом чате уже есть другая папка с таким именем. Создайте отдельный чат или переименуйте папку.";
+
+fn binding(
+    profile: &Path,
+    account: i64,
+    chat: i64,
+    root: &Path,
+    claim: bool,
+) -> Result<Option<bool>> {
+    let label = root
+        .file_name()
+        .and_then(|n| n.to_str())
+        .context("Выберите папку")?;
+    let scope = key(&format!("{account}/{chat}/{label}"));
+    let path = profile.join(format!("folder-{scope}.root"));
+    let identity = key(root.to_str().context("Выберите папку")?);
+    if path.try_exists()? {
+        let meta = fs::symlink_metadata(&path)?;
+        ensure!(
+            meta.is_file()
+                && !unsafe_meta(&meta)
+                && meta.len() == 64
+                && paths::resolve(&path)? == path,
+            "{TAKEN}"
+        );
+        return Ok(Some(fs::read_to_string(path)? == identity));
+    }
+    if claim {
+        let mut temp = tempfile::NamedTempFile::new_in(profile)?;
+        temp.write_all(identity.as_bytes())?;
+        temp.as_file().sync_all()?;
+        temp.persist_noclobber(path).context(TAKEN)?;
+    }
+    Ok(None)
+}
+
+pub(super) fn folder_status(
+    drive: &mut impl Drive,
+    profile: &Path,
+    account: i64,
+    chat: i64,
+    folder: &Path,
+) -> Result<Value> {
+    let root = checked_root(folder, profile, account)?;
+    let _pin = pin(&root)?;
+    let profile = paths::resolve(profile)?;
+    if let Some(same) = binding(&profile, account, chat, &root, false)? {
+        return Ok(json!({"ok":true,"state":if same {"known"} else {"conflict"}}));
+    }
+    let label = root
+        .file_name()
+        .and_then(|n| n.to_str())
+        .context("Выберите папку")?;
+    let folded = label.to_uppercase();
+    let mut before = None;
+    let mut shared = false;
+    for _ in 0..10_000 {
+        tfs_telegram::transfer::check()?;
+        let page = drive.group_page(before)?;
+        for file in page.files {
+            if file.chat_id != chat {
+                continue;
+            }
+            let Some((name, _)) = tree_path(&file).and_then(|p| p.split_once('/')) else {
+                continue;
+            };
+            if name.to_uppercase() == folded {
+                return Ok(
+                    json!({"ok":true,"state":if name==label {"existing"} else {"conflict"}}),
+                );
+            }
+            shared = true;
+        }
+        let Some(next) = page.next else {
+            return Ok(json!({"ok":true,"state":if shared {"shared"} else {"new"}}));
+        };
+        ensure!(
+            next > 0 && before.is_none_or(|old| next < old),
+            "Повтор страницы Telegram"
+        );
+        before = Some(next);
+    }
+    anyhow::bail!("Не удалось проверить всю историю чата.")
+}
+
+#[cfg(windows)]
+fn replace_with_backup(dest: &Path, replacement: &Path, backup: &Path) -> std::io::Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Storage::FileSystem::ReplaceFileW;
+    let wide = |p: &Path| p.as_os_str().encode_wide().chain([0]).collect::<Vec<_>>();
+    // SAFETY: all three NUL-terminated buffers live through the synchronous call.
+    if unsafe {
+        ReplaceFileW(
+            wide(dest).as_ptr(),
+            wide(replacement).as_ptr(),
+            wide(backup).as_ptr(),
+            0,
+            std::ptr::null(),
+            std::ptr::null(),
+        )
+    } == 0
+    {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+#[cfg(not(windows))]
+fn replace_with_backup(dest: &Path, replacement: &Path, backup: &Path) -> std::io::Result<()> {
+    fs::hard_link(dest, backup)?;
+    fs::rename(replacement, dest)
+}
+
+// Only a previously synchronized, unchanged file can be replaced. A caption
+// alone never authorizes writing into the selected folder.
+pub(super) fn restore_version(
+    folder: Option<&Path>,
+    profile: &Path,
+    account: i64,
+    current: &DriveFile,
+    stage: &Path,
+    hash: blake3::Hash,
+    publish: impl FnOnce() -> Result<DriveFile>,
+) -> Result<DriveFile> {
+    const LOCAL: &str = "Сначала синхронизируйте файл. Правки на компьютере сохранены.";
+    let Some(folder) = folder else {
+        return publish();
+    };
+    let root = checked_root(folder, profile, account)?;
+    let _root = pin(&root)?;
+    ensure!(
+        binding(
+            &paths::resolve(profile)?,
+            account,
+            current.chat_id,
+            &root,
+            false
+        )? != Some(false),
+        "{TAKEN}"
+    );
+    let label = root.file_name().and_then(|s| s.to_str()).context(LOCAL)?;
+    let item = parse_in(label, current.chat_id, current.clone()).context(LOCAL)?;
+    let path = index_path(profile, account, current.chat_id, &root)?;
+    let mut index = Index::load(&path)?;
+    Journal::recover(&path, &mut index)?;
+    let id = key(&item.relative);
+    let record = index.records.get_mut(&id).context(LOCAL)?;
+    ensure!(
+        !record.conflict() && record.id == current.id && record.remote == item.hash,
+        "{LOCAL}"
+    );
+    let (parent, _pins) = destination(&root, &item.relative, false)?;
+    let dest = parent.join(&current.name);
+    let unchanged = |path: &Path| -> Result<File> {
+        ensure!(
+            !unsafe_meta(&fs::symlink_metadata(path)?) && paths::resolve(path)? == path,
+            "{LOCAL}"
+        );
+        let reader = files::checked_source(path)?;
+        ensure!(
+            super::cloud::single_link(&reader)? && digest(reader.try_clone()?)? == item.hash,
+            "{LOCAL}"
+        );
+        Ok(reader)
+    };
+    drop(unchanged(&dest)?);
+    let size = fs::metadata(stage)?.len();
+    tfs_agent::check_space(&parent, size)?;
+    let staging = tempfile::Builder::new()
+        .prefix(".tfs-")
+        .tempdir_in(&parent)?;
+    let pin_staging = pin(staging.path())?;
+    let replacement = staging.path().join("download.part");
+    let mut output = File::create_new(&replacement)?;
+    tfs_telegram::transfer::copy(File::open(stage)?, &mut output)?;
+    output.sync_all()?;
+    drop(output);
+    files::downloaded(&replacement, size)?;
+    ensure!(
+        digest(File::open(&replacement)?)? == hash.to_string(),
+        "{LOCAL}"
+    );
+    let guard = files::checked_source(&replacement)?;
+    let sent = publish()?;
+    let changed = "Версия сохранена в Telegram. Файл на компьютере изменился. Проверьте папку.";
+    drop(unchanged(&dest).context(changed)?);
+    // Retain a racing editor save even if it replaced the path just after
+    // the final check. Only discard the backup after verifying its bytes.
+    drop(guard);
+    let saved = staging.keep();
+    let original = saved.join("original.bak");
+    replace_with_backup(&dest, &replacement, &original).context(changed)?;
+    let prior =
+        unchanged(&original).with_context(|| format!("{changed} {}", original.display()))?;
+    record.id = sent.id;
+    record.remote = hash.to_string();
+    record.local.clone_from(&record.remote);
+    record.size = size;
+    record.modified = None;
+    index.store(&path)?;
+    drop(prior);
+    fs::remove_file(original)?;
+    drop(pin_staging);
+    fs::remove_dir(saved)?;
+    Ok(sent)
 }
 
 fn changes(
@@ -701,6 +924,7 @@ fn import_root(folder: &Path, profile: &Path, account: i64) -> Result<PathBuf> {
 }
 
 fn check_root(root: PathBuf, profile: &Path, account: i64) -> Result<PathBuf> {
+    paths::check_folder(&root)?;
     let profile = paths::resolve(profile)?;
     root.file_name()
         .and_then(|s| s.to_str())
@@ -710,47 +934,6 @@ fn check_root(root: PathBuf, profile: &Path, account: i64) -> Result<PathBuf> {
         account > 0 && !paths::overlaps(&root, &profile),
         "Проверьте аккаунт и папку"
     );
-    #[cfg(windows)]
-    {
-        // Test folders and explicitly chosen temporary folders may be under
-        // LocalAppData\Temp. Other application profiles must remain private.
-        let temporary = std::env::temp_dir().canonicalize().ok();
-        for var in ["LOCALAPPDATA", "APPDATA", "PROGRAMDATA", "SystemRoot"] {
-            if let Some(path) =
-                std::env::var_os(var).and_then(|p| PathBuf::from(p).canonicalize().ok())
-            {
-                let under_temp = var == "LOCALAPPDATA"
-                    && temporary
-                        .as_ref()
-                        .is_some_and(|p| root.starts_with(p) && root != *p);
-                ensure!(
-                    under_temp || !paths::overlaps(&root, &path),
-                    "Нельзя синхронизировать системные каталоги и профили приложений"
-                );
-            }
-        }
-    }
-    for ancestor in root.ancestors().skip(1).filter_map(Path::file_name) {
-        let name = ancestor.to_string_lossy().to_ascii_lowercase();
-        ensure!(
-            !matches!(
-                name.as_str(),
-                ".ssh"
-                    | ".gnupg"
-                    | ".aws"
-                    | ".azure"
-                    | ".git"
-                    | ".env"
-                    | ".config"
-                    | ".codex"
-                    | "tdata"
-                    | "tdlib-prod"
-                    | "tdlib-test"
-                    | "tfs-agent"
-            ),
-            "Нельзя синхронизировать служебную папку"
-        );
-    }
     Ok(root)
 }
 
@@ -799,11 +982,7 @@ pub(super) fn compare<'a>(
         .file_name()
         .and_then(|n| n.to_str())
         .context("Выберите папку")?;
-    let identity = key(&format!(
-        "{account}/{chat}/{}",
-        root.to_str().context("Выберите папку")?
-    ));
-    let index = Index::load(&profile.join(format!("sync-v1-{identity}.json")))?;
+    let index = Index::load(&index_path(profile, account, chat, &root)?)?;
     let mut stats = Stats::default();
     let local = scan(&root, &mut stats, |_| {})?;
     let mut remote = BTreeMap::new();
@@ -926,13 +1105,13 @@ fn audit_group(
     let mut pages = 0;
     loop {
         pages += 1;
-        ensure!(pages <= 10_000, "Не удалось проверить всю историю группы");
+        ensure!(pages <= 10_000, "Не удалось проверить всю историю чата.");
         let page = drive.group_page(before)?;
         for file in page.files {
             if file.chat_id != chat || !file.mine || file.id <= 0 {
                 continue;
             }
-            if file.caption.starts_with(PREFIX) {
+            if file.caption.starts_with(PREFIX) || file.caption.starts_with("#TFSVersion1_") {
                 if let Some(item) = parse_in(label, chat, file) {
                     let k = key(&item.relative);
                     if local.contains_key(&k)
@@ -1010,11 +1189,7 @@ fn run_progress(
         .and_then(|s| s.to_str())
         .context("Неверное имя папки")?;
     let _root = pin_directory(&root, imports.is_some())?;
-    let identity = key(&format!(
-        "{account}/{chat}/{}",
-        root.to_str().context("Неверный путь папки")?
-    ));
-    let path = profile.join(format!("sync-v1-{identity}.json"));
+    let path = index_path(&profile, account, chat, &root)?;
     let mut index = Index::load(&path)?;
     let mut journal = Journal::recover(&path, &mut index)?;
     let mut stats = Stats::default();
@@ -1046,6 +1221,21 @@ fn run_progress(
     } else {
         scan(&root, &mut stats, |_| {})?
     };
+    if !repair && imports.is_none() {
+        let changed = local
+            .iter()
+            .filter(|(id, item)| {
+                index.records.get(*id).is_some_and(|r| {
+                    !r.conflict() && (r.modified != item.modified || r.size != item.size)
+                })
+            })
+            .take(20)
+            .count();
+        ensure!(
+            changed < 20,
+            "Одновременно изменились 20 или больше файлов. Проверьте папку и запустите синхронизацию вручную."
+        );
+    }
     let (cursor, mut remote) = if imports.is_some() {
         let tagged = if local.is_empty() {
             BTreeMap::new()
@@ -1063,6 +1253,10 @@ fn run_progress(
     } else {
         (0, BTreeMap::new())
     };
+    ensure!(
+        binding(&profile, account, chat, &root, true)? != Some(false),
+        "{TAKEN}"
+    );
     let mut dirty = false;
     let mut retry_page = false;
     for (id, item) in local {

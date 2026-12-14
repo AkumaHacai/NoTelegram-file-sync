@@ -130,9 +130,15 @@ pub(super) fn catalog_entry(file: &DriveFile, chat: i64) -> Value {
     }
 }
 
-pub(super) fn original(file: &DriveFile, chat: i64) -> Option<Value> {
-    let rev = revision(file, chat)?;
-    (rev.parent == 0).then(|| metadata(file, &rev))
+pub(super) fn version_digest(file: &DriveFile, chat: i64) -> Option<blake3::Hash> {
+    revision(file, chat)?.digest
+}
+
+fn declared(file: &DriveFile, rev: &Revision) -> Option<blake3::Hash> {
+    rev.digest.or_else(|| {
+        sync::tree_path(file)?;
+        blake3::Hash::from_hex(file.caption.strip_prefix("#TFS1 ")?.split_once('\n')?.0).ok()
+    })
 }
 
 pub(super) fn list(drive: &mut impl Drive, before: Option<i64>) -> Result<Value> {
@@ -168,6 +174,173 @@ fn checked(drive: &mut impl Drive, id: i64, version: &str) -> Result<(DriveFile,
     ensure!(file.id == id && file.unique_id == version, "{STALE}");
     let rev = revision(&file, drive.chat()).context(STALE)?;
     Ok((file, rev))
+}
+
+// Ordinary sync has always addressed a document by its full tagged path.
+// Standalone uploads with the same basename are independent roots.
+fn versions(
+    drive: &mut impl Drive,
+    file: &DriveFile,
+    rev: &Revision,
+) -> Result<BTreeMap<i64, DriveFile>> {
+    let chat = drive.chat();
+    let root = if rev.root == file.id {
+        file.clone()
+    } else {
+        drive.info(rev.root)?
+    };
+    ensure!(
+        root.id == rev.root
+            && root.name == file.name
+            && revision(&root, chat).is_some_and(|r| r.parent == 0),
+        "{STALE}"
+    );
+    let tree = sync::tree_path(&root);
+    ensure!(
+        sync::tree_path(file).is_none_or(|p| Some(p) == tree),
+        "{STALE}"
+    );
+    let mut files = BTreeMap::from([(root.id, root.clone()), (file.id, file.clone())]);
+    let query = if tree.is_some() {
+        String::new()
+    } else {
+        format!("{PREFIX}{}", rev.root)
+    };
+    let mut before = None;
+    for _ in 0..10_000 {
+        tfs_telegram::transfer::check()?;
+        let mut page = drive.page(before, &query)?;
+        if before.is_none() {
+            page.files.extend(drive.recent()?);
+        }
+        for item in page.files {
+            if item.name != file.name {
+                continue;
+            }
+            let Some(other) = revision(&item, chat) else {
+                continue;
+            };
+            if other.root != rev.root && (tree.is_none() || sync::tree_path(&item) != tree) {
+                continue;
+            }
+            if sync::tree_path(&item).is_some_and(|p| Some(p) != tree) {
+                continue;
+            }
+            ensure!(
+                files.get(&item.id).is_none_or(|old| old == &item),
+                "{STALE}"
+            );
+            files.insert(item.id, item);
+            ensure!(files.len() <= 100_000, "Слишком много версий файла");
+        }
+        let Some(next) = page.next else {
+            return Ok(files);
+        };
+        ensure!(
+            next > 0 && before.is_none_or(|n| next < n),
+            "Повтор страницы Telegram"
+        );
+        before = Some(next);
+    }
+    anyhow::bail!("Не удалось проверить всю историю файла")
+}
+
+pub(super) fn history(drive: &mut impl Drive, id: i64, version: &str) -> Result<Value> {
+    let (file, rev) = checked(drive, id, version)?;
+    let files: Vec<_> = versions(drive, &file, &rev)?
+        .into_values()
+        .rev()
+        .map(|item| catalog_entry(&item, drive.chat()))
+        .collect();
+    Ok(json!({"ok":true,"files":files}))
+}
+
+pub(super) fn restore_version(
+    drive: &mut impl Drive,
+    profile: &Path,
+    head: (i64, &str),
+    source: (i64, &str),
+    folder: Option<&Path>,
+    allow_restricted: bool,
+) -> Result<DriveFile> {
+    let (current, rev) = checked(drive, head.0, head.1)?;
+    let (old, prior) = checked(drive, source.0, source.1)?;
+    ensure!(
+        allow_restricted || !restricted(&old) && !restricted(&current),
+        "{STALE}"
+    );
+    ensure!(
+        old.id < current.id
+            && old.name == current.name
+            && (prior.root == rev.root
+                || sync::tree_path(&old).is_some_and(|p| Some(p) == sync::tree_path(&current))),
+        "{STALE}"
+    );
+    let mut workspace = Workspace::default();
+    tfs_agent::check_space(profile, old.size.saturating_mul(3))?;
+    let (stage, lease) = workspace.allocate(profile, current.clone(), true)?;
+    let hash = drive.fetch(&old, &stage, true).context(FRESH)?;
+    ensure!(
+        declared(&old, &prior).is_none_or(|h| h == hash) && drive.info(old.id)? == old,
+        "{FRESH}"
+    );
+    ensure!(
+        declared(&current, &rev) != Some(hash),
+        "Эта версия уже совпадает с текущей."
+    );
+    files::downloaded(&stage, old.size)?;
+    let guard = files::checked_source(&stage)?;
+    workspace.leases.insert(stage.clone(), lease);
+    let account = drive.account();
+    let publish = || -> Result<DriveFile> {
+        let history = versions(drive, &current, &rev)?;
+        ensure!(
+            history
+                .last_key_value()
+                .is_some_and(|(&id, _)| id == current.id)
+                && history.get(&old.id) == Some(&old),
+            "{CONFLICT}"
+        );
+        for item in [&old, &current] {
+            let mut cursor = item;
+            while let Some(previous) = revision(cursor, drive.chat()).filter(|r| r.parent != 0) {
+                cursor = history.get(&previous.parent).context(CONFLICT)?;
+                ensure!(
+                    revision(cursor, drive.chat()).is_some_and(|r| r.root == previous.root)
+                        && previous.previous == Some(blake3::hash(cursor.unique_id.as_bytes())),
+                    "{CONFLICT}"
+                );
+            }
+        }
+        tfs_telegram::transfer::check()?;
+        let (_, sent) = workspace.put(drive, profile, head.0, head.1, &stage)?;
+        // TDLib may still point to the upload source. Release it before
+        // requesting an independent read-back from Telegram.
+        drop(guard);
+        workspace.release(&stage)?;
+        let (verify, _lease) = workspace.allocate(profile, sent.clone(), false)?;
+        ensure!(
+            drive.fetch(&sent, &verify, true).context(CHANGED)? == hash
+                && drive.info(sent.id)? == sent,
+            "{CHANGED}"
+        );
+        Ok(sent)
+    };
+    sync::restore_version(folder, profile, account, &current, &stage, hash, publish)
+}
+
+pub(super) fn download(session: &mut Session, file: &DriveFile, path: &Path) -> Result<()> {
+    if let Some(expected) =
+        revision(file, session.drive_target_id()).and_then(|r| declared(file, &r))
+    {
+        ensure!(
+            session.drive_download_for_read(file, path)? == expected,
+            "{FRESH}"
+        );
+        Ok(())
+    } else {
+        session.drive_download(file, path)
+    }
 }
 
 // Each confirmed upload records a high-water mark scoped to account/chat/root.
@@ -295,19 +468,8 @@ impl Workspace {
         tfs_agent::check_space(profile, file.size.saturating_mul(2))?;
         let (path, lease) = self.allocate(profile, file, false)?;
         let digest = drive.fetch(&lease.file, &path, fresh).context(FRESH)?;
-        let declared =
-            if lease.file.caption.starts_with("#TFS1 ") && sync::tree_path(&lease.file).is_some() {
-                lease
-                    .file
-                    .caption
-                    .split_whitespace()
-                    .nth(1)
-                    .and_then(|s| blake3::Hash::from_hex(s).ok())
-            } else {
-                rev.digest
-            };
         ensure!(
-            declared.is_none_or(|expected| expected == digest),
+            declared(&lease.file, &rev).is_none_or(|expected| expected == digest),
             "{FRESH}"
         );
         files::downloaded(&path, lease.file.size)?;
@@ -321,13 +483,13 @@ impl Workspace {
         &mut self,
         session: &mut Session,
         profile: &Path,
-        chat: i64,
-        author: i64,
+        (chat, author): (i64, i64),
         id: i64,
         token: &str,
+        allow_restricted: bool,
     ) -> Result<Value> {
         let file = session.restore_info(chat, author, id)?;
-        let item = recovery_item(&file, author).context(STALE)?;
+        let item = recovery_item(&file, author, allow_restricted).context(STALE)?;
         ensure!(item["token"] == token, "{STALE}");
         tfs_agent::check_space(profile, file.size.saturating_mul(2))?;
         let (path, lease) = self.allocate(profile, file, false)?;
@@ -443,31 +605,39 @@ pub(super) fn single_link(file: &File) -> Result<bool> {
     Ok(file.metadata()?.nlink() == 1)
 }
 
+fn restricted(file: &DriveFile) -> bool {
+    sync::recovery_path(file)
+        .unwrap_or(&file.name)
+        .split('/')
+        .any(|part| {
+            part.rsplit_once('.').is_some_and(|(_, ext)| {
+                matches!(
+                    ext.to_ascii_lowercase().as_str(),
+                    "appx"
+                        | "appxbundle"
+                        | "msixbundle"
+                        | "msp"
+                        | "mst"
+                        | "wsc"
+                        | "xll"
+                        | "settingcontent-ms"
+                        | "searchconnector-ms"
+                        | "diagcab"
+                )
+            })
+        })
+}
+
 // Separate from the normal catalog: a shared original never grants ownership.
 // Commit to the exact author, chat, revision and complete caption at discovery.
-pub(super) fn recovery_item(file: &DriveFile, author: i64) -> Option<Value> {
-    // Shared history can come from another sender. Keep existing private
-    // cloud leases readable even if a type is excluded from a shared tree.
+pub(super) fn recovery_item(
+    file: &DriveFile,
+    author: i64,
+    include_restricted: bool,
+) -> Option<Value> {
     let rev = parse_revision(file, file.chat_id)?;
     let path = sync::recovery_path(file);
-    let blocked = |part: &str| {
-        part.rsplit_once('.').is_some_and(|(_, ext)| {
-            matches!(
-                ext.to_ascii_lowercase().as_str(),
-                "appx"
-                    | "appxbundle"
-                    | "msixbundle"
-                    | "msp"
-                    | "mst"
-                    | "wsc"
-                    | "xll"
-                    | "settingcontent-ms"
-                    | "searchconnector-ms"
-                    | "diagcab"
-            )
-        })
-    };
-    if path.unwrap_or(&file.name).split('/').any(blocked) {
+    if !include_restricted && restricted(file) {
         return None;
     }
     let digest = if let Some(digest) = rev.digest {

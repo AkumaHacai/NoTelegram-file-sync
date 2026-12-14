@@ -48,7 +48,9 @@ public sealed partial class MainWindow : Window
         Files.Loaded+=(_,_)=>QueueNextPage();
         Files.ContainerContentChanging+=(_,args)=>
         {
-            if(!args.InRecycleQueue && args.ItemIndex+3>=Files.Items.Count) QueueNextPage();
+            if(args.InRecycleQueue) return;
+            args.ItemContainer.FlowDirection=Files.FlowDirection;
+            if(args.ItemIndex+3>=Files.Items.Count) QueueNextPage();
         };
         _dismissStatus = DispatcherQueue.CreateTimer();
         _dismissStatus.Interval = TimeSpan.FromSeconds(7);
@@ -86,13 +88,14 @@ public sealed partial class MainWindow : Window
         if (changed && page != Manager) Viewport.ChangeView(0, 0, null, true);
     }
 
-    private void Notify(string message, InfoBarSeverity severity = InfoBarSeverity.Success)
+    private void Notify(string message, InfoBarSeverity severity = InfoBarSeverity.Success, string? title = null)
     {
         _dismissStatus.Stop();
         bool manager = Manager.Visibility == Visibility.Visible;
         Status.VerticalAlignment = manager ? VerticalAlignment.Bottom : VerticalAlignment.Top;
         Status.Margin = manager ? new Thickness(0, 0, 0, 96) : new Thickness(0, 6, 0, 0);
         Status.Severity = severity;
+        Status.Title = title == null ? "" : DriveClient.Display(title,120);
         Status.Message = DriveClient.Display(T(message));
         Status.IsOpen = true;
         if (severity is InfoBarSeverity.Success or InfoBarSeverity.Informational) _dismissStatus.Start();
@@ -164,7 +167,7 @@ public sealed partial class MainWindow : Window
     {
         bool env = Credentials.EnvironmentPair() is not null;
         bool saved = SettingsStore.HasSaved;
-        EnvironmentLabel.Text = (Test ? Network + "  ·  " : "") + T(env ? "Параметры из окружения" :
+        EnvironmentLabel.Text = (Test ? Network + "\n" : "") + T(env ? "Параметры из окружения" :
             saved ? "Параметры сохранены в Windows" : "Нужны API ID и API Hash");
         SettingsHelp.Text = T(env ? "Параметры API заданы в окружении." :
             saved ? "Параметры защищены Windows. Для замены удалите сохранённые." :
@@ -216,8 +219,8 @@ public sealed partial class MainWindow : Window
                 if(!dispatcher.TryEnqueue(()=>
                 {
                     var target=_targets.FirstOrDefault(t=>t.Id==chat);
-                    ready.SetResult(_transfers.Observe(chat,target==null?T("Папки из Telegram")+" · "+chat:TargetLabel(target),
-                        T(sending?"Отправляется":"Скачать")+" · "+DriveClient.Display(name)));
+                    ready.SetResult(_transfers.Observe(chat,target==null?$"{T("Папки из Telegram")} (ID {chat})":TargetLabel(target),
+                        WithName(sending?"Отправляется":"Скачать",DriveClient.Display(name))));
                 })) ready.SetCanceled();
                 return ready.Task;
             };
@@ -525,9 +528,14 @@ public sealed partial class MainWindow : Window
         if(file==null || _busy) return Task.CompletedTask;
         if(file.LocalOnly) return RevealLocal(file);
         if(IsBackup(file)) return Run("Восстановление из копии",()=>RestoreBackup(file));
-        var target=_destination;
+        OpenDocument(_destination,file);
+        return Task.CompletedTask;
+    }
+
+    private void OpenDocument(Target target,DriveFile file)
+    {
         var test=Test;
-        Schedule(target,T("Открыть")+" · "+file.DisplayName,async job=>
+        Schedule(target,WithName("Открыть",file.DisplayName),async job=>
         {
             await VerifySelection(target,file);
             string path=DriveClient.CheckedPreviewPath(await Client.OpenAsync(file.Id,target.Id),test);
@@ -537,7 +545,6 @@ public sealed partial class MainWindow : Window
                 throw new InvalidOperationException("Windows не удалось открыть файл. Сохраните его в папку.");
             Notify("Временная копия открыта. Правки не синхронизируются.");
         });
-        return Task.CompletedTask;
     }
 
     private async void DoubleClickFile(object sender, DoubleTappedRoutedEventArgs e)
@@ -552,18 +559,23 @@ public sealed partial class MainWindow : Window
 
     private async void OpenSelected(object sender, RoutedEventArgs e) => await Preview(Selected);
 
-    private async void Save(object sender, RoutedEventArgs e) => await Run("Выберите папку для сохранения…", async () =>
+    private async void Save(object sender, RoutedEventArgs e)
     {
         if (Selected is not { } file || file.LocalOnly) return;
         var target=_destination;
+        await Run("Выберите папку для сохранения…",()=>SaveDocument(target,file));
+    }
+
+    private async Task SaveDocument(Target target,DriveFile file)
+    {
         if(await PickFolderAsync() is not {} path) return;
-        Schedule(target,T("Скачать")+" · "+file.DisplayName,async job=>
+        Schedule(target,WithName("Скачать",file.DisplayName),async job=>
         {
             await VerifySelection(target,file);
             var saved=await Client.SaveAsync(file.Id,path,target.Id);
             Notify(T("Сохранено в {0}",saved));
         });
-    });
+    }
 
     private void OnDragOver(object sender, DragEventArgs e)
     {
@@ -623,7 +635,7 @@ public sealed partial class MainWindow : Window
             var info=new FileInfo(path);
             var length=info.Length;
             var modified=info.LastWriteTimeUtc;
-            Schedule(target,T("Загрузить")+" · "+DriveClient.Display(info.Name),async job=>
+            Schedule(target,WithName("Загрузить",DriveClient.Display(info.Name)),async job=>
             {
                 info.Refresh();
                 if(!info.Exists || info.Length!=length || info.LastWriteTimeUtc!=modified)
@@ -702,7 +714,7 @@ public sealed partial class MainWindow : Window
 #endif
         _targets.AddRange([
             new(-10,"Проектная группа","group"),
-            new(-20,"Design Studio","group"),
+            new(-20,"Design Studio","private_channel"),
             new(-30,"Совместные документы и материалы проекта","group"),
             new(-40,"Фотографии","group"),
             new(-50,"جلسات تیم","group"),
@@ -761,11 +773,12 @@ public sealed partial class MainWindow : Window
         PrepareTargets(TargetPicker,EventArgs.Empty);
         TargetSearch.Text="  STUDIO ";
         ShowMatchingTargets();
-        if (TargetRows.Items.Count!=1 || TargetRows.Items[0] is not TargetOption { Target.Id:-20 })
-            throw new InvalidOperationException("Group search did not match the expected ID");
+        if (TargetRows.Items.Count!=1 || TargetRows.Items[0] is not TargetOption { Target.Id:-20, Target.Kind:"private_channel" })
+            throw new InvalidOperationException("Channel search did not match the expected ID");
         TargetSearch.Text="unmatched";
         ShowMatchingTargets();
-        if (NoTargets.Visibility!=Visibility.Visible || TargetRows.Items.Count!=0)
+        if (NoTargets.Visibility!=Visibility.Visible || TargetRows.Items.Count!=0 ||
+            CreateChatButton.Visibility!=Visibility.Visible || CreateChatLabel.Text!=T("Создать приватный чат"))
             throw new InvalidOperationException("Missing empty state");
         ClearTargets(TargetPicker,EventArgs.Empty);
         App.Record("Group picker search ready");

@@ -47,8 +47,8 @@ public sealed partial class MainWindow
     }
 
     private static string CloudSummary(CloudFolder folder)=>folder.SelectedFolder
-        ? DriveClient.Display(Path.GetFileName(folder.Root),26)+" · "+folder.Count
-        : T("В облаке · {0}",folder.Count);
+        ? $"{DriveClient.Display(Path.GetFileName(folder.Root),26)} ({folder.Count})"
+        : T("В облаке ({0})",folder.Count);
     private void UpdateSpaceLabel()
     {
         if(SpaceLabel==null) return;
@@ -147,7 +147,7 @@ public sealed partial class MainWindow
         var panel=new StackPanel{Spacing=12};
         panel.Children.Add(PathText(folder?.Root ?? _pendingSpaces[chat].Root));
         if(plan!=null)
-            panel.Children.Add(Note(T("Только в облаке · {0} файлов ({1})",plan.Remote.Length,DriveFile.Bytes(plan.Bytes)),true));
+            panel.Children.Add(Note(T("Только в облаке ({0} файлов, {1})",plan.Remote.Length,DriveFile.Bytes(plan.Bytes)),true));
         panel.Children.Add(Note(T("Без скачивания облачные файлы откроются только после повторного подключения. Файлы в Telegram сохранятся.")));
         var canReturn=plan?.Remote.Length>0;
         var dialog=FolderDialog("Отключить папку",panel,canReturn?"Скачать и отключить":"Отключить папку");
@@ -168,7 +168,7 @@ public sealed partial class MainWindow
                     await Task.Run(()=>folder.ReturnAndPause(download?plan:null,(i,name)=>
                     {
                         current=DriveClient.Display(Path.GetFileName(name),48);
-                        job.Report(T("Скачано · {0} из {1}",i-1,plan!.Remote.Length)+"   "+current);
+                        job.Report(T("Скачано {0} из {1}",i-1,plan!.Remote.Length)+"   "+current);
                     },()=>
                     {
                         job.Token.ThrowIfCancellationRequested();
@@ -178,7 +178,7 @@ public sealed partial class MainWindow
                 }
                 catch(Exception ex) when(current.Length>0 && ex is not OperationCanceledException)
                 {
-                    Notify(T("Облако подключено")+" · "+current+" · "+T(ErrorMessage(ex)),InfoBarSeverity.Error);
+                    Notify(current+"  "+T(ErrorMessage(ex)),InfoBarSeverity.Error,T("Облако подключено"));
                     throw;
                 }
                 if(_space==folder) ResetCloudView();
@@ -209,6 +209,7 @@ public sealed partial class MainWindow
             panel.Children.Add(Note(T("После проверки копии в Telegram Windows освободит место. Файлы останутся видны здесь и скачаются при открытии.")));
         }
         panel.Children.Add(Note(T("Новые файлы и правки отправляются автоматически, пока TFS открыт.")));
+        panel.Children.Add(Note(T(HistoryHint)));
         panel.Children.Add(Note(T("При следующем запуске TFS подключит эту папку. Чтобы остановить отправку, выберите «Отключить папку».")));
         var dialog=FolderDialog("Экономия места",panel,reconnect ? "Подключить папку" : "Отправить и освободить");
         var result=await dialog.ShowAsync();
@@ -257,10 +258,17 @@ public sealed partial class MainWindow
     private async Task ConnectSpace(string? selected,CloudBindings.Binding? saved=null)
     {
         if(!DestinationActive) throw new InvalidOperationException(AccessChanged);
+        if(selected!=null && saved==null && _folder==null && !CloudNative.IsCloudPath(selected))
+        {
+            FolderSafety.Require(selected);
+            CheckFolder(selected,convert:true);
+            if(!await ChooseStorage(selected)) return;
+        }
         Progress.Visibility=Visibility.Collapsed;
         string scope=Profile+"-"+_destination.Id.ToString(System.Globalization.CultureInfo.InvariantCulture).TrimStart('-');
         string path=selected ?? Path.Combine(SpaceRoot,scope);
         bool resume=saved!=null;
+        if(selected!=null) FolderSafety.Require(path);
         CheckFolder(path,convert:true);
         if(saved!=null && (saved.Chat!=_destination.Id || saved.Profile!=Profile || saved.Root!=path)) throw new InvalidDataException();
         bool reconnect=false;
@@ -286,6 +294,7 @@ public sealed partial class MainWindow
             panel.Children.Add(Note(T("Освобождает место только в облачной папке TFS. Исходная папка на ПК не изменится.")));
             panel.Children.Add(Note(T("В Проводнике появятся ваши документы из этого чата. При открытии TFS скачает файл целиком.")));
             panel.Children.Add(Note(T("Правки автоматически отправляются в этот чат новой версией. Участники видят содержимое."),true));
+            panel.Children.Add(Note(T(HistoryHint)));
             panel.Children.Add(Note(T("TFS подключит эту папку при запуске. Для новых файлов используйте «Загрузить».")));
             panel.Children.Add(PathText(path));
             var dialog=FolderDialog("Экономия места",panel,"Подключить папку");
@@ -363,7 +372,7 @@ public sealed partial class MainWindow
             var leaf=Path.GetFileName(name);
             if(leaf.Length>34) leaf=leaf[..17]+"…"+leaf[^15..];
             SyncStatus.Text=name.Length>0
-                ? T(sending?"Отправляется":"Проверка")+" · "+DriveClient.Display(leaf)
+                ? WithName(sending?"Отправляется":"Проверка",DriveClient.Display(leaf))
                 : CloudSummary(current!);
             ToolTipService.SetToolTip(SyncStatus,name.Length>0?DriveClient.Display(name,1024):null);
         });
@@ -372,7 +381,7 @@ public sealed partial class MainWindow
         await PrimeStates(current);
         if(!resume)
         {
-            Notify(selected!=null ? T("Автозагрузка включена · {0}",Path.GetFileName(path)) : CloudSummary(current));
+            Notify(selected!=null ? T("Автозагрузка включена для папки «{0}»",Path.GetFileName(path)) : CloudSummary(current));
             await OpenSpace(current);
         }
     }

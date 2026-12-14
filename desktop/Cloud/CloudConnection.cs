@@ -27,6 +27,7 @@ internal sealed class CloudConnection : IDisposable
         directory=LockRoot(path);
         try
         {
+            if(selected) FolderSafety.Require(path);
             Register(path,scope,selected,reconnect);
             CallbackEntry[] callbacks=[
                 new(){Type=0,Function=Marshal.GetFunctionPointerForDelegate(fetch)},
@@ -103,7 +104,7 @@ internal sealed class CloudConnection : IDisposable
         catch(Exception e)
         {
             Fail(info,range);
-            if(!token.IsCancellationRequested) error(e);
+            if(!token.IsCancellationRequested && e is not OperationCanceledException) error(e);
         }
         finally
         {

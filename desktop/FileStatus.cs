@@ -28,7 +28,7 @@ public sealed partial class MainWindow
     private List<DriveFile> Rows()
     {
         var visible=new List<DriveFile>();
-        var remote=_files.ToDictionary(f=>f.Id);
+        var remote=DriveFile.Latest(_files).ToDictionary(f=>f.Id);
         var used=new HashSet<long>();
         long localId=0;
         if(_comparison!=null && _comparisonBase!=null)
@@ -63,7 +63,7 @@ public sealed partial class MainWindow
                     StatusLabel=state=="changed" ? T("Версия на ПК") : text,StatusHint=hint});
             }
         }
-        foreach(var file in _files)
+        foreach(var file in remote.Values)
         {
             if(used.Contains(file.Id)) continue;
             var state=_cloudState.GetValueOrDefault(file.Id,"В Telegram");
@@ -159,6 +159,7 @@ public sealed partial class MainWindow
         if(!file.LocalOnly)
         {
             AddMenu(menu,file.IsBackup?"Восстановить…":"Открыть",()=>Preview(file));
+            if(file.HasHistory) AddMenu(menu,"История версий",()=>VersionHistory(file));
             if(_space is {} cloud && _cloudState.GetValueOrDefault(file.Id)=="В Telegram")
                 AddMenu(menu,"Вернуть на этот ПК",()=>ReturnFile(cloud,file));
             if(!file.IsBackup) AddMenu(menu,"Скачать",()=>
@@ -185,20 +186,19 @@ public sealed partial class MainWindow
     {
         if(_space!=folder) return Task.CompletedTask;
         var target=_destination;
-        Schedule(target,T("Вернуть на этот ПК")+" · "+file.DisplayName,async job=>
+        Schedule(target,WithName("Вернуть на этот ПК",file.DisplayName),async job=>
         {
             if(_spaces.GetValueOrDefault(target.Id)!=folder) throw new OperationCanceledException();
             await Task.Run(()=>folder.DownloadOne(file.Id,done=>
             {
-                var percent=100d*done/file.Size;
-                job.Report(T("Запись на диск · {0}%",(int)percent),percent);
+                job.Report(T("Запись на диск"),100d*done/file.Size);
             }));
             if(_space==folder)
             {
                 _cloudState[file.Id]="На устройстве";
                 Filter();
             }
-            Notify(T("На устройстве")+" · "+file.DisplayName);
+            Notify("На устройстве",title:file.DisplayName);
         });
         return Task.CompletedTask;
     }

@@ -1,8 +1,10 @@
 using System.Text.Json;
 namespace TfsDesktop;
 
-internal sealed record CloudDoc(long Id,string Name,long Size,long Date,string Version,long Root,long Parent,string Digest,bool Mine)
+internal sealed record CloudDoc(long Id,string Name,long Size,long Date,string Version,long Root,long Parent,string Digest,bool Mine,string? Tree=null)
 {
+    internal string Series => Tree==null ? $"#{Root}/{Name}" : "/"+Tree;
+    internal bool Matches(CloudDoc other) => this==other || Tree==null && this==other with {Tree=null};
     internal bool Valid => Mine && Id>0 && Root>0 && Size>0 && Date>0 && Date<253402300800
         && (Root==Id && Parent==0 || Root<=Parent && Parent<Id && Digest is {Length:64})
         && Version is {Length:>0 and <=512} && ValidName(Name);
@@ -73,7 +75,7 @@ internal sealed partial class DriveClient
             {
                 CheckLease(path,doc);
                 cancel.ThrowIfCancellationRequested();
-                if(Document(result)!=doc || File.GetAttributes(path).HasFlag(FileAttributes.ReparsePoint) ||
+                if(!doc.Matches(Document(result)) || File.GetAttributes(path).HasFlag(FileAttributes.ReparsePoint) ||
                     new FileInfo(path).Length!=doc.Size) throw new InvalidDataException();
                 TransferJob.Current.Value?.Token.ThrowIfCancellationRequested();
                 await consume(path);

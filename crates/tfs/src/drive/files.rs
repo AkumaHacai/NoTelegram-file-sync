@@ -110,6 +110,7 @@ pub(super) fn save(
 ) -> Result<PathBuf> {
     validate_name(&file.name)?;
     let folder = selection(folder)?;
+    paths::check_folder(&folder)?;
     ensure!(folder.is_dir(), "Выберите папку");
     let dest = folder.join(&file.name);
     ensure!(

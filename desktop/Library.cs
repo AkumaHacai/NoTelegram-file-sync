@@ -109,7 +109,7 @@ public sealed partial class MainWindow
             {
                 var previous=folder.Count;
                 await folder.Refresh(pageFiles:files);
-                bool migrated=DriveLink.HideLegacy(ExplorerIntegration.Root,folder,profile,chat);
+                bool migrated=DriveLink.HideLegacy(ExplorerIntegration.Root,folder,profile,chat,files);
                 if(connecting || migrated || previous!=folder.Count) ExplorerIntegration.RefreshFolder(folder.Root);
                 if(migrated) ExplorerIntegration.RefreshFolder(ExplorerIntegration.Root);
             });

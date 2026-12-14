@@ -31,7 +31,21 @@ public sealed record DriveFile(long Id, string Name, long Size, long Date, bool 
     [JsonInclude] internal long Root {get;init;}
     [JsonInclude] internal long Parent {get;init;}
     [JsonInclude] internal string Digest {get;init;}="";
-    internal CloudDoc? CatalogDocument => Version==null ? null : new(Id,Name,Size,Date,Version,Root,Parent,Digest,Mine);
+    internal CloudDoc? CatalogDocument => Version==null ? null : new(Id,Name,Size,Date,Version,Root,Parent,Digest,Mine,Tree);
+    internal bool HasHistory => CatalogDocument?.Valid==true && DriveLink.ValidCatalogName(Name);
+    internal bool Restricted => (Tree ?? Name).Split('/').Any(DriveLink.RequiresConfirmation);
+    internal static IEnumerable<DriveFile> Latest(IEnumerable<DriveFile> files)
+    {
+        var current=new Dictionary<string,long>(StringComparer.Ordinal);
+        var hidden=new HashSet<long>();
+        foreach(var file in files.Where(f=>f.HasHistory))
+        {
+            string series=file.CatalogDocument!.Series;
+            if(current.TryGetValue(series,out long id)) hidden.Add(Math.Min(id,file.Id));
+            current[series]=Math.Max(id,file.Id);
+        }
+        return files.Where(file=>!hidden.Contains(file.Id));
+    }
     [JsonIgnore] public bool Nested => Tree is {} path && path.EndsWith("/"+Name,StringComparison.Ordinal) && path.IndexOf('/')>0 && path.IndexOf('/')!=path.LastIndexOf('/');
     [JsonIgnore] public string FolderLabel => Nested ? DisplayPath[..DisplayPath.LastIndexOf('\\')] : "";
     [JsonIgnore] public string DisplayPath => Tree is {} path && path.EndsWith("/"+Name,StringComparison.Ordinal)
@@ -57,7 +71,7 @@ public sealed record DriveFile(long Id, string Name, long Size, long Date, bool 
                 "ru" => "Резервная копия", "fa" => "نسخهٔ پشتیبان", "zh" => "备份", _ => "Backup"
             };
             string id = Path.GetFileNameWithoutExtension(Name)[7..];
-            return $"{label} · {DriveClient.Display(id,8)}";
+            return $"{label} ({DriveClient.Display(id,8)})";
         }
     }
     public override string ToString() => $"{DisplayName}, {DateLabel}, {SizeLabel}";
@@ -91,7 +105,11 @@ internal sealed record Target(long Id, string Title, string Kind)
 {
     // The Rust adapter additionally verifies membership and administration rights.
     internal bool Allowed => (Id == 0 && Kind == "saved") ||
-        (Id < 0 && Kind == "group" && !string.IsNullOrWhiteSpace(Title));
+        (Id < 0 && Kind is "group" or "private_channel" && !string.IsNullOrWhiteSpace(Title));
+
+    internal static bool ValidTitle(string title) => title.Length is >0 and <=128 &&
+        title==title.Trim() && title==DriveClient.Display(title,128) &&
+        !title.Any(c=>c is '\u061c' or (>= '\u200b' and <= '\u200d') or '\ufeff');
 }
 internal sealed record Comparison(List<LocalEntry> Entries,long Skipped);
 internal sealed record LocalEntry(string Relative,long Size,long Date,long Message,string State);
@@ -342,6 +360,39 @@ internal sealed partial class DriveClient : IDisposable
         return file.Mine ? file : throw new InvalidDataException();
     }
 
+    internal async Task<DriveFile[]> HistoryAsync(long chat,DriveFile file)
+    {
+        if(chat>0 || !file.HasHistory) throw new InvalidDataException();
+        var reply=await RequestAsync(new {op="history",chat,id=file.Id,version=file.Version});
+        var versions=reply.GetProperty("files").Deserialize<DriveFile[]>(Json) ?? throw new InvalidDataException();
+        long last=long.MaxValue;
+        var tree=file.Tree ?? versions.FirstOrDefault(v=>v.Root==file.Root && v.Tree!=null)?.Tree;
+        foreach(var item in versions)
+        {
+            if(!item.HasHistory || item.Id>=last || item.Name!=file.Name ||
+                item.Tree!=null && item.Tree!=tree || item.Root!=file.Root && (tree==null || item.Tree!=tree))
+                throw new InvalidDataException();
+            last=item.Id;
+        }
+        if(!versions.Any(v=>v.CatalogDocument==file.CatalogDocument))
+            throw new InvalidOperationException("Файл изменился или недоступен. Обновите список");
+        return versions;
+    }
+
+    internal async Task<DriveFile> RestoreVersionAsync(long chat,DriveFile head,DriveFile source,string? folder,bool allowRestricted=false)
+    {
+        if(chat>0 || !head.HasHistory || !source.HasHistory || !allowRestricted && (source.Restricted || head.Restricted) ||
+            source.Id>=head.Id || source.Name!=head.Name ||
+            source.Root!=head.Root && (head.Tree==null || source.Tree!=head.Tree)) throw new InvalidDataException();
+        var reply=await RequestAsync(new {op="restoreversion",chat,id=head.Id,version=head.Version,
+            source=source.Id,previous=source.Version,folder,allow_restricted=allowRestricted});
+        var sent=reply.GetProperty("file").Deserialize<DriveFile>(Json);
+        if(sent?.HasHistory!=true || sent.Root!=head.Root || sent.Parent!=head.Id || sent.Name!=head.Name ||
+            sent.Tree!=head.Tree || sent.Size!=source.Size || source.Digest!="" && sent.Digest!=source.Digest)
+            throw new InvalidDataException();
+        return sent;
+    }
+
     internal async Task<DriveFile> CheckFileAsync(long chat,long id)
     {
         if (chat > 0 || id <= 0) throw new InvalidDataException();
@@ -356,6 +407,24 @@ internal sealed partial class DriveClient : IDisposable
             ?? throw new InvalidDataException();
         if (!target.Allowed || target.Id != chat) throw new InvalidDataException();
         return target;
+    }
+
+    internal async Task<Target> CreateChatAsync(string title,bool channel)
+    {
+        title=title.Trim();
+        if(!Target.ValidTitle(title)) throw new InvalidOperationException("Проверьте название чата. Допустимо от 1 до 128 символов.");
+        var target=(await RequestAsync(new {op="createchat",title,channel})).Deserialize<Target>(Json);
+        if(target?.Allowed!=true || target.Id>=0 || target.Kind!=(channel?"private_channel":"group") || target.Title!=title)
+            throw new InvalidDataException();
+        if(_readGroups!=null) _readGroups=[target,.._readGroups.Where(t=>t.Id!=target.Id)];
+        return target;
+    }
+
+    internal async Task<string> FolderStatusAsync(string folder,long chat)
+    {
+        var result=await RequestAsync(new {op="folderstatus",folder,chat});
+        var state=result.GetProperty("state").GetString();
+        return state is "new" or "known" or "existing" or "shared" or "conflict" ? state : throw new InvalidDataException();
     }
 
     internal async Task<Comparison> CompareAsync(string folder,long chat) =>

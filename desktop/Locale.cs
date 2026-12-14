@@ -20,6 +20,8 @@ internal static class Locale
             while (input.ReadLine() is { } line)
             {
                 if (string.IsNullOrWhiteSpace(line)) continue;
+                if (App.Smoke && line.IndexOfAny(['\u00B7','\u2022','\u2027','\u2219','\u22C5','\u25CF']) >= 0)
+                    throw new InvalidDataException($"Use separate fields instead of dot separators in {name}: {line}");
                 var parts = line.Replace("\\n", "\n").Split('|');
                 if (parts.Length != Codes.Length || parts.Any(string.IsNullOrWhiteSpace)) throw new InvalidDataException(line);
                 text.Add(parts[0],parts);
@@ -59,6 +61,7 @@ internal static class Locale
 public sealed partial class MainWindow
 {
     private static string T(string key, params object[] values) => Locale.T(key,values);
+    private static string WithName(string label, string name) => T("{0} «{1}»",T(label),name);
     private readonly List<Action> _labels = [];
     // Capture static XAML labels once, before the first translation. Do not visit
     // file names, user input, chat names or generated item containers.

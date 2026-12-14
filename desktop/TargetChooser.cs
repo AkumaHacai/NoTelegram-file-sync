@@ -12,8 +12,8 @@ public sealed class TargetOption
 {
     internal Target Target { get; }
     public string Name { get; }
-    public string FullName => Target.Id == 0 ? Name : $"{Name}  ·  ID {Target.Id}";
-    public string Glyph => char.ConvertFromUtf32((int)(Target.Id == 0 ? Symbol.Bookmarks : Symbol.People));
+    public string FullName => Target.Id == 0 ? Name : $"{Name} (ID {Target.Id})";
+    public string Glyph => Target.Kind=="private_channel" ? "\uE789" : char.ConvertFromUtf32((int)(Target.Id == 0 ? Symbol.Bookmarks : Symbol.People));
     public string ModeGlyph {get; init;}="";
     public string ModeLabel {get; init;}="";
     public string SelectionLabel { get; }
@@ -54,17 +54,19 @@ public sealed partial class MainWindow
         var root = TargetPicker.XamlRoot.Size;
         ChooserPanel.Width = Math.Clamp(root.Width - 48, 180, 324);
         TargetRows.MaxHeight = 48 * Math.Clamp(Math.Floor(root.Height * .44 / 48), 2, 5);
-        TargetSearch.PlaceholderText = T("Поиск групп");
-        AutomationProperties.SetName(TargetSearch, T("Поиск групп"));
-        AutomationProperties.SetName(TargetRows, T("Поиск групп"));
-        NoTargets.Text = T("Группы не найдены");
+        TargetSearch.PlaceholderText = T("Поиск групп и каналов");
+        AutomationProperties.SetName(TargetSearch, TargetSearch.PlaceholderText);
+        AutomationProperties.SetName(TargetRows, TargetSearch.PlaceholderText);
+        NoTargets.Text = T("Чаты не найдены");
+        CreateChatLabel.Text=T("Создать приватный чат");
+        AutomationProperties.SetName(CreateChatButton,CreateChatLabel.Text);
         TargetSearch.Text = "";
         UpdateTargetRows();
     }
 
     private void UpdateTargetRows()
     {
-        // Saved Messages is always pinned in the sidebar. The + flyout is for groups.
+        // Saved Messages is always pinned in the sidebar.
         _targetOptions = _targets.Where(t => t.Id < 0 && t.Allowed).DistinctBy(t => t.Id)
             .Select(t => new TargetOption(t, t.Id == _destination.Id)).ToArray();
         ShowMatchingTargets();

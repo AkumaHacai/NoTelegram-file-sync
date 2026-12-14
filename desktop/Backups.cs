@@ -23,7 +23,7 @@ public sealed partial class MainWindow
         SaveButton.IsEnabled = !_busy && !backup && file != null;
         OpenButton.IsEnabled = !_busy && file != null;
         OpenButton.Content = T(file?.LocalOnly==true ? "Показать в папке" : backup ? "Восстановить…" : "Открыть");
-        ActionHint.Text = file?.LocalOnly==true ? DriveClient.Display(file.LocalPath) : backup ? T("Ключ · {0}", ModeText(file!.KeyMode)) : T("Временная копия. Правки не синхронизируются.");
+        ActionHint.Text = file?.LocalOnly==true ? DriveClient.Display(file.LocalPath) : backup ? T("Ключ ({0})", ModeText(file!.KeyMode)) : T("Временная копия. Правки не синхронизируются.");
     }
 
     private ContentDialog FolderDialog(string title, StackPanel body, string primary)
@@ -139,7 +139,7 @@ public sealed partial class MainWindow
     }
 
     private static string Counts(long files, long bytes, long parts) =>
-        T("Файлов {0} · {1} · Частей {2}", files, DriveFile.Bytes(bytes), parts);
+        T("Файлов {0} ({1}), частей {2}", files, DriveFile.Bytes(bytes), parts);
 
     private static void ShowBackupProgress(TransferJob job,BackupProgress progress, long total = 0)
     {
@@ -155,14 +155,16 @@ public sealed partial class MainWindow
             total>0 && progress.Stage=="pack" ? 100d*progress.Bytes/total : null);
     }
 
-    private Task CreateBackup(string source)
+    private async Task CreateBackup(string source)
     {
-        if(App.Preview) return PrepareBackup(source,_destination,Destination(),null);
+        if(App.Preview) { await PrepareBackup(source,_destination,Destination(),null); return; }
+        FolderSafety.Require(source);
+        if(CloudRoots().Any(root=>Overlap(root,source))) throw new InvalidOperationException(CloudFolder.LocalOnly);
+        if(!await ChooseStorage(source,backup:true)) return;
         var target=_destination;
         var description=Destination();
-        Schedule(target,T("Проверяем папку…")+" · "+DriveClient.Display(Path.GetFileName(source)),
+        Schedule(target,WithName("Проверка папки",DriveClient.Display(Path.GetFileName(source))),
             job=>PrepareBackup(source,target,description,job));
-        return Task.CompletedTask;
     }
 
     private async Task PrepareBackup(string source,Target target,string description,TransferJob? preparation)
@@ -183,7 +185,7 @@ public sealed partial class MainWindow
         var panel = new StackPanel { Spacing = 10 };
         panel.Children.Add(Note(description,true));
         panel.Children.Add(PathText(source));
-        panel.Children.Add(Note(T("Файлов {0} · {1} · Пропущено {2}",
+        panel.Children.Add(Note(T("Файлов {0} ({1}), пропущено {2}",
             plan.Files, DriveFile.Bytes(plan.Bytes), plan.Skipped), true));
 
         if(plan.Skipped>0)
@@ -206,7 +208,7 @@ public sealed partial class MainWindow
         var mode=input.Mode;
         var key=input.Path;
         var password=input.TakePassword();
-        Schedule(target,T("Резервная копия")+" · "+DriveClient.Display(Path.GetFileName(source)),async job=>
+        Schedule(target,WithName("Резервная копия",DriveClient.Display(Path.GetFileName(source))),async job=>
         {
             _creatingBackup=chat;
             RebuildSidebar();
@@ -216,11 +218,11 @@ public sealed partial class MainWindow
                 await Task.Run(()=>CloudFolder.RequireLocalSource(source));
                 var result=await Client.BackupAsync(source,key,chat,plan.Token,p=>ShowBackupProgress(job,p,plan.Bytes),mode,password);
                 if(result.File is {} catalog) Published(target,catalog);
-                Notify(TargetLabel(target)+" · "+T(result.Skipped>0?"Копия с пропусками":"Копия отправлена")+" · "+
-                    T("Файлов {0} · Пропущено {1}",result.Files,result.Skipped)+" · "+
-                    T("Исходные данные · {0}   Архив с каталогом · {1}",DriveFile.Bytes(result.Bytes),DriveFile.Bytes(result.Stored))+
-                    " · "+T("Ключ · {0}",mode=="local"?key:ModeText(mode)),
-                    result.Skipped>0?InfoBarSeverity.Warning:InfoBarSeverity.Success);
+                Notify(T("Всего файлов {0}, пропущено {1}.",result.Files,result.Skipped)+" "+
+                    T("Исходный размер {0}, размер архива с каталогом {1}.",DriveFile.Bytes(result.Bytes),DriveFile.Bytes(result.Stored))+
+                    " "+T("Ключ ({0})",mode=="local"?key:ModeText(mode)),
+                    result.Skipped>0?InfoBarSeverity.Warning:InfoBarSeverity.Success,
+                    T(result.Skipped>0?"Копия с пропусками":"Копия отправлена")+$" ({TargetLabel(target)})");
             }
             finally
             {
@@ -238,7 +240,8 @@ public sealed partial class MainWindow
         long chat = _destination.Id;
         string? dest = null;
         var panel = new StackPanel { Spacing = 12 };
-        panel.Children.Add(Note(TargetLabel(_destination)+"  ·  "+file.DisplayName,true));
+        panel.Children.Add(Note(file.DisplayName,true));
+        panel.Children.Add(Note(TargetLabel(_destination)));
         panel.Children.Add(Note(T("1. Укажите ключ или пароль копии.")));
         var dialog = FolderDialog("Восстановление из копии", panel, "Восстановить");
         KeyInput? input = null;
@@ -248,7 +251,7 @@ public sealed partial class MainWindow
         // location selectable so the user can recover even without the hint.
         var location = new ComboBox
         {
-            ItemsSource = Modes.Select(mode => T("Ключ · {0}", ModeText(mode))).ToList(),
+            ItemsSource = Modes.Select(mode => T("Ключ ({0})", ModeText(mode))).ToList(),
             SelectedIndex = Math.Max(0,Array.IndexOf(Modes,file.KeyMode)),
             HorizontalAlignment = HorizontalAlignment.Stretch
         };
@@ -278,7 +281,7 @@ public sealed partial class MainWindow
         var mode=input.Mode;
         var key=input.Path;
         var password=input.TakePassword();
-        Schedule(target,T("Восстановление из копии")+" · "+file.DisplayName,async job=>
+        Schedule(target,WithName("Восстановление из копии",file.DisplayName),async job=>
         {
             try
             {
@@ -286,9 +289,9 @@ public sealed partial class MainWindow
                 if(CloudRoots().Concat(_folders.Values).Any(root=>Inside(root,dest)))
                     throw new InvalidOperationException("Выберите место вне синхронизируемой папки.");
                 var result=await Client.RestoreBackupAsync(file.Id,key,dest,chat,p=>ShowBackupProgress(job,p),mode,password);
-                Notify(T("Восстановлено файлов {0} · {1}",result.Files,DriveFile.Bytes(result.Bytes))+
-                    (result.Skipped>0?"  ·  "+T("Пропущено при создании копии {0}",result.Skipped):"")+"  "+dest,
-                    result.Skipped>0?InfoBarSeverity.Warning:InfoBarSeverity.Success);
+                Notify((result.Skipped>0?T("Пропущено при создании копии {0}",result.Skipped)+". ":"")+T("Сохранено в {0}",dest),
+                    result.Skipped>0?InfoBarSeverity.Warning:InfoBarSeverity.Success,
+                    T("Восстановлено файлов {0} ({1})",result.Files,DriveFile.Bytes(result.Bytes)));
             }
             finally { password=""; }
         });

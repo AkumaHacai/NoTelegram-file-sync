@@ -135,6 +135,9 @@ public sealed partial class MainWindow
                     first.Title == "example.txt" && first.Chat == "Test" && first.Detail == "label" &&
                     first.Value == 50 && !first.Indeterminate && first.ShowCancel == Visibility.Visible &&
                     waiting.StateLabel == T("В очереди") && QueueScroll.Visibility == Visibility.Visible;
+                job.Report(T("Запись на диск"),100);
+                if(first.Value!=99 || first.Detail.Contains('%') || first.PercentLabel!="99%")
+                    throw new InvalidDataException("Ambiguous transfer progress");
                 waiting.Cancel();
                 cancelled = QueueCount.Text == "1" && _queueRows[1].StateLabel == T("Отменено") &&
                     _queueRows[1].ShowCancel == Visibility.Collapsed;
@@ -204,6 +207,43 @@ public sealed partial class MainWindow
             throw new InvalidOperationException("Restore label clipped");
         if (!Inside(@"C:\Data", @"c:\DATA\Key.tfskey") || Inside(@"C:\Data", @"C:\Data2\Key.tfskey"))
             throw new InvalidDataException("Backup folder boundary");
+        var warning=RestrictedFilesDialog(-5,8,["Test/setup.AppX"]);
+        if(warning.DefaultButton!=ContentDialogButton.Close || warning.CloseButtonText!=T("Пропустить") ||
+           warning.PrimaryButtonText!=T("Восстановить") || !Locale.Known(FolderSafety.Blocked))
+            throw new InvalidDataException("Unsafe restore default or missing folder warning");
+        var history=CreateVersionDialog([new(5,"report.txt",120,100000),new(2,"report.txt",80,91000)],[2],()=>{});
+        var versions=history.Versions;
+        if(history.IsPrimaryButtonEnabled || history.SecondaryButtonText!=T("Скачать копию") ||
+            versions.Items.Count!=2 || versions.Items[1] is not VersionItem { Number:"1", Bookmarked:true } ||
+            versions.Items[0] is not VersionItem { Number:"2" } latest || latest.Status!=T("Текущая"))
+            throw new InvalidDataException("Version list");
+        versions.SelectedIndex=1;
+        if(!history.IsPrimaryButtonEnabled || history.DefaultButton!=ContentDialogButton.None)
+            throw new InvalidDataException("Version selection");
+        var picker=new ComboBox();
+        var title=new TextBox();
+        var storage=StorageDialog(@"C:\Work\Фото","conflict",picker,title,new CheckBox());
+        if(picker.Items.Count!=2 || title.Text!="Фото (NoTFS)" || !storage.IsPrimaryButtonEnabled ||
+           storage.DefaultButton!=ContentDialogButton.None) throw new InvalidDataException("Folder conflict");
+        picker.SelectedIndex=1;
+        title.Text=" ";
+        if(storage.IsPrimaryButtonEnabled) throw new InvalidDataException("Empty channel name");
+        picker=new ComboBox();
+        var link=new CheckBox();
+        storage=StorageDialog(@"C:\Work\Фото","existing",picker,new TextBox(),link);
+        if(picker.SelectedIndex!=0) throw new InvalidDataException("Default storage");
+        picker.SelectedIndex=2;
+        if(storage.IsPrimaryButtonEnabled || link.Visibility!=Visibility.Visible)
+            throw new InvalidDataException("Missing folder history confirmation");
+        link.IsChecked=true;
+        if(!storage.IsPrimaryButtonEnabled) throw new InvalidDataException("Folder history confirmation");
+        picker=new ComboBox();
+        storage=StorageDialog(@"C:\Work\Фото","busy",picker,new TextBox(),new CheckBox());
+        if(picker.Items.Count!=2 || picker.SelectedIndex!=0 || storage.PrimaryButtonText!=T("Создать чат"))
+            throw new InvalidDataException("Active chat reused");
+        picker=new ComboBox();
+        storage=StorageDialog(null,"new",picker,new TextBox(),new CheckBox());
+        if(picker.Items.Count!=2 || storage.IsPrimaryButtonEnabled) throw new InvalidDataException("Create from picker");
         _backupsOnly=false;
         Filter();
         Files.SelectedIndex = 0;

@@ -96,7 +96,7 @@ public sealed partial class MainWindow
             _queueCount = active;
             _queueLanguage = Locale.Current;
             QueueCount.Text = active.ToString();
-            var label = T("Активных передач · {0}", active);
+            var label = T("Активные передачи ({0})", active);
             AutomationProperties.SetItemStatus(QueueButton, label);
             ToolTipService.SetToolTip(QueueButton, label);
         }

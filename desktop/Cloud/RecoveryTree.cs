@@ -3,7 +3,10 @@ using System.Text.Json;
 
 namespace TfsDesktop;
 
-internal sealed record TreeItem(long Author,long Id,string Name,long Size,long Date,string? Tree,long Root,long Parent,string Digest,string Token);
+internal sealed record TreeItem(long Author,long Id,string Name,long Size,long Date,string? Tree,long Root,long Parent,string Digest,string Token)
+{
+    internal bool Restricted => (Tree ?? Name).Split('/').Any(DriveLink.RequiresConfirmation);
+}
 internal sealed record TreePage(TreeItem[] Files,long? Next);
 internal sealed record TreePlan(long Chat,long Author,TreeItem[] Files)
 {
@@ -35,7 +38,7 @@ internal sealed record TreePlan(long Chat,long Author,TreeItem[] Files)
                 else if(item.Root!=item.Id) throw new InvalidDataException();
                 if(path==null) continue;
                 var parts=path.Split('/');
-                if(parts.Length is <2 or >65 || parts[^1]!=item.Name || !parts.All(DriveLink.SafeDocument))
+                if(parts.Length is <2 or >65 || parts[^1]!=item.Name || !parts.All(DriveLink.ValidCatalogName))
                     throw new InvalidDataException();
                 var record=item with{Tree=path};
                 if(known.TryGetValue(item.Id,out var prior) && prior!=record) throw new InvalidDataException();
@@ -91,9 +94,10 @@ internal sealed class RecoveryTree : IDisposable
         return plan;
     }
 
-    internal RecoveryTree(string home,string prefs,string profile,TreePlan plan,Reader read,Action<Exception> error,bool resume=false)
+    internal RecoveryTree(string home,string prefs,string profile,TreePlan plan,Reader read,Action<Exception> error,bool resume=false,bool allowRestricted=false)
     {
-        Plan=plan;
+        // Keep the full snapshot identity on disk. Only approved files can be fetched or repaired.
+        Plan=allowRestricted ? plan : plan with {Files=plan.Files.Where(f=>!f.Restricted).ToArray()};
         string scope=plan.Scope(profile);
         string index=Path.Combine(prefs,scope+".json");
         var folder=Path.Combine(home,"Recovery");
@@ -104,7 +108,7 @@ internal sealed class RecoveryTree : IDisposable
         using var recovery=Pin(folder);
         if(Directory.Exists(Root) && new DirectoryInfo(Root).LinkTarget!=null) throw new IOException();
         Directory.CreateDirectory(Root);
-        var map=plan.Files.ToDictionary(f=>f.Token.ToUpperInvariant());
+        var map=Plan.Files.ToDictionary(f=>f.Token.ToUpperInvariant());
         connection=new CloudConnection(Root,scope,(key,size,consume,cancel)=>
         {
             if(!map.TryGetValue(key,out var item) || size!=item.Size) throw new InvalidDataException();
@@ -218,7 +222,7 @@ internal sealed partial class DriveClient
         List<TreeItem> items=[];
         for(int page=0;page<10000;page++)
         {
-            var result=(await RequestAsync(new {op="treepage",chat,before}).ConfigureAwait(false)).Deserialize<TreePage>(Json)
+            var result=(await RequestAsync(new {op="treepage",chat,before,include_restricted=true}).ConfigureAwait(false)).Deserialize<TreePage>(Json)
                 ?? throw new InvalidDataException();
             items.AddRange(result.Files);
             if(items.Count>100000) throw new InvalidDataException();
@@ -230,10 +234,12 @@ internal sealed partial class DriveClient
         throw new InvalidDataException();
     }
 
-    internal Task ReadTreeFile(long chat,TreeItem item,Func<string,Task> consume,CancellationToken token,bool test) =>
+    internal Task ReadTreeFile(long chat,TreeItem item,Func<string,Task> consume,CancellationToken token,bool test,bool allowRestricted) =>
         Provider(chat,item.Name,false,async ()=>
     {
-        var reply=await RequestAsync(new {op="treeget",chat,author=item.Author,id=item.Id,token=item.Token},token);
+        bool restricted=item.Restricted;
+        if(restricted && !allowRestricted) throw new InvalidDataException();
+        var reply=await RequestAsync(new {op="treeget",chat,author=item.Author,id=item.Id,token=item.Token,allow_restricted=restricted},token);
         var path=CheckedTemporaryPath(reply.GetProperty("path").GetString()!,test,"cloud-");
         try
         {

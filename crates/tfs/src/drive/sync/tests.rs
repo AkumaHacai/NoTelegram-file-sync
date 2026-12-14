@@ -70,12 +70,13 @@ impl Drive for Fake {
         checkpoint: &mut dyn FnMut() -> Result<()>,
     ) -> Result<DriveFile> {
         checkpoint()?;
-        let relative = caption.split_once("\nРабота/").unwrap().1;
+        let (label, relative) = caption.split_once('\n').unwrap().1.split_once('/').unwrap();
         self.add(relative, &fs::read(path)?);
-        let sent = self.messages.last().unwrap().0.clone();
+        let sent = &mut self.messages.last_mut().unwrap().0;
+        sent.caption = super::caption(label, relative, &sent.unique_id);
         assert_eq!(sent.caption, caption);
         ensure!(!self.lost, "lost acknowledgement");
-        Ok(sent)
+        Ok(sent.clone())
     }
 
     fn download(&mut self, file: &DriveFile, dest: &Path) -> Result<()> {
@@ -93,6 +94,182 @@ fn folder() -> Result<(TempDir, PathBuf, PathBuf)> {
     fs::create_dir(&profile)?;
     fs::create_dir(&root)?;
     Ok((temp, profile, root))
+}
+
+#[test]
+fn folder_history_is_scoped_by_account_chat_and_root() -> Result<()> {
+    let (temp, profile, root) = folder()?;
+    let mut drive = Fake {
+        chat: -7,
+        ..Default::default()
+    };
+    let other = temp.path().join("Личное");
+    let duplicate = temp.path().join("Другое").join("Работа");
+    fs::create_dir(&other)?;
+    fs::create_dir_all(&duplicate)?;
+    fs::write(root.join("plan.txt"), b"first")?;
+    fs::write(duplicate.join("plan.txt"), b"second")?;
+    assert_eq!(
+        folder_status(&mut drive, &profile, 41, -7, &root)?["state"],
+        "new"
+    );
+    run(&mut drive, &profile, 41, -7, &root, 100)?;
+    assert_eq!(
+        folder_status(&mut drive, &profile, 41, -7, &root)?["state"],
+        "known"
+    );
+    assert_eq!(
+        folder_status(&mut drive, &profile, 41, -7, &duplicate)?["state"],
+        "conflict"
+    );
+    assert!(run(&mut drive, &profile, 41, -7, &duplicate, 100).is_err());
+    assert_eq!(drive.messages.len(), 1);
+    assert_eq!(fs::read(duplicate.join("plan.txt"))?, b"second");
+    assert_eq!(
+        folder_status(&mut drive, &profile, 41, -7, &other)?["state"],
+        "shared"
+    );
+    fs::write(other.join("plan.txt"), b"third")?;
+    fs::write(other.join("notes.txt"), b"extra")?;
+    run(&mut drive, &profile, 41, -7, &other, 100)?;
+    assert_eq!(tree_path(&drive.messages[0].0), Some("Работа/plan.txt"));
+    assert!(
+        drive
+            .messages
+            .iter()
+            .any(|(f, _)| tree_path(f) == Some("Личное/plan.txt"))
+    );
+    let new_profile = temp.path().join("new");
+    fs::create_dir(&new_profile)?;
+    assert_eq!(
+        folder_status(&mut drive, &new_profile, 41, -7, &duplicate)?["state"],
+        "existing"
+    );
+    let lower = temp.path().join("Копия").join("работа");
+    fs::create_dir_all(&lower)?;
+    assert_eq!(
+        folder_status(&mut drive, &new_profile, 41, -7, &lower)?["state"],
+        "conflict"
+    );
+    drive.messages.iter_mut().for_each(|(f, _)| f.mine = false);
+    assert_eq!(
+        folder_status(&mut drive, &profile, 42, -7, &duplicate)?["state"],
+        "new"
+    );
+    drive.chat = -8;
+    assert_eq!(
+        folder_status(&mut drive, &profile, 41, -8, &duplicate)?["state"],
+        "new"
+    );
+    assert_eq!(
+        run(&mut drive, &profile, 41, -8, &duplicate, 100)?["uploaded"],
+        1
+    );
+    Ok(())
+}
+
+#[test]
+fn saved_does_not_download_another_local_folders_files() -> Result<()> {
+    let (temp, profile, root) = folder()?;
+    let mut drive = Fake::default();
+    fs::write(root.join("private.txt"), b"private")?;
+    run(&mut drive, &profile, 41, 0, &root, 100)?;
+    let other = temp.path().join("Other").join("Работа");
+    fs::create_dir_all(&other)?;
+    assert!(run(&mut drive, &profile, 41, 0, &other, 100).is_err());
+    assert!(fs::read_dir(other)?.next().is_none());
+    assert_eq!(drive.messages.len(), 1);
+    Ok(())
+}
+
+#[test]
+fn restore_requires_unchanged_local_bytes_and_advances_sync_index() -> Result<()> {
+    let (_temp, profile, root) = folder()?;
+    let mut drive = Fake::default();
+    let local = root.join("example.txt");
+    fs::write(&local, b"current")?;
+    run(&mut drive, &profile, 41, 0, &root, 100)?;
+    let current = drive.messages[0].0.clone();
+    let hash = blake3::hash(b"old");
+    let previous = blake3::hash(current.unique_id.as_bytes());
+    let sent = DriveFile {
+        id: 2,
+        size: 3,
+        unique_id: "restored".into(),
+        caption: format!("#TFSVersion1_1 1 {previous} {hash}\nРабота/example.txt"),
+        ..current.clone()
+    };
+    let stage = profile.join("old.txt");
+    fs::write(&stage, b"old")?;
+    fs::write(&local, b"unsaved")?;
+    assert!(
+        restore_version(
+            Some(&root),
+            &profile,
+            41,
+            &current,
+            &stage,
+            hash,
+            || panic!("published")
+        )
+        .is_err()
+    );
+    assert_eq!(fs::read(&local)?, b"unsaved");
+    fs::write(&local, b"current")?;
+    assert!(
+        restore_version(Some(&root), &profile, 41, &current, &stage, hash, || {
+            fs::write(&local, b"racing editor")?;
+            Ok(sent.clone())
+        })
+        .is_err()
+    );
+    assert_eq!(fs::read(&local)?, b"racing editor");
+    fs::write(&local, b"current")?;
+    restore_version(Some(&root), &profile, 41, &current, &stage, hash, || {
+        Ok(sent.clone())
+    })?;
+    assert_eq!(fs::read(&local)?, b"old");
+    drive.messages.push((sent, b"old".to_vec()));
+    let result = run(&mut drive, &profile, 41, 0, &root, 100)?;
+    assert_eq!(result["uploaded"], 0);
+    assert_eq!(result["conflicts"], 0);
+    let (_second, profile, root) = folder()?;
+    run(&mut drive, &profile, 42, 0, &root, 100)?;
+    assert_eq!(fs::read(root.join("example.txt"))?, b"old");
+    Ok(())
+}
+
+#[test]
+fn bulk_edits_pause_before_any_automatic_upload() -> Result<()> {
+    let (_temp, profile, root) = folder()?;
+    let mut drive = Fake::default();
+    for i in 0..20 {
+        fs::write(root.join(format!("{i}.txt")), b"initial")?;
+    }
+    assert_eq!(
+        run(&mut drive, &profile, 41, 0, &root, 100)?["uploaded"],
+        20
+    );
+    for i in 0..20 {
+        fs::write(root.join(format!("{i}.txt")), b"changed content")?;
+    }
+    assert!(run(&mut drive, &profile, 41, 0, &root, 100).is_err());
+    assert_eq!(drive.messages.len(), 20);
+    let result = run_progress(
+        &mut drive,
+        &profile,
+        41,
+        0,
+        &root,
+        Policy {
+            limit: 100,
+            repair: true,
+            imports: None,
+        },
+        &mut |_| Ok(()),
+    )?;
+    assert_eq!(result["uploaded"], 20);
+    Ok(())
 }
 
 #[test]
@@ -260,8 +437,7 @@ fn interrupted_send_is_recovered_by_caption_and_corrupt_index_fails_closed() -> 
     };
     fs::write(root.join("a.txt"), b"file")?;
     assert!(run(&mut drive, &profile, 41, 0, &root, 100).is_err());
-    let log = fs::read_dir(&profile)?.next().unwrap()?.path();
-    assert_eq!(log.extension().unwrap(), "log");
+    let log = index_path(&profile, 41, 0, &paths::resolve(&root)?)?.with_extension("log");
     fs::OpenOptions::new()
         .append(true)
         .open(&log)?

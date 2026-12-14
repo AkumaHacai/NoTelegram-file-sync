@@ -85,6 +85,7 @@ impl Job<'_> {
         let dest = files::selection(dest)?;
         ensure!(!dest.try_exists()?, "Папка восстановления уже существует.");
         let parent = dest.parent().context(INVALID)?;
+        paths::check_folder(parent)?;
         let tmp = tempfile::tempdir_in(self.profile)?;
         let path = tmp.path().join("catalog");
         let mut counts = Counts::default();

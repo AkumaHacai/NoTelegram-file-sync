@@ -4,7 +4,7 @@
 
 # Telegram file sync and encrypted backups for Windows
 
-**NotTelegram File Sync (NoTFS)** connects a Windows folder to Telegram Saved Messages or a group you administer. Browse documents, keep local copies, or let File Explorer fetch a file when you open it. NoTFS is an independent desktop client built with Rust, TDLib and WinUI 3.
+**NotTelegram File Sync (NoTFS)** connects a Windows folder to Telegram Saved Messages, a group you administer or a private channel you own. Browse documents, keep local copies, or let File Explorer fetch a file when you open it. NoTFS is an independent desktop client built with Rust, TDLib and WinUI 3.
 
 **Windows 11 x64 and ARM64 · Alpha · Apache-2.0**
 
@@ -20,6 +20,7 @@
 |---|---|---|
 | Send or retrieve a document | **Upload** or **Download** | You choose the files. **Open** gives you a temporary copy. |
 | Keep a folder on disk and send changes | **Sync** | Originals stay put. New or edited files go to Telegram while the app runs. |
+| Recover an earlier file version | Right-click → **Version history** | Shadow Backup lets you download a copy or restore it as the latest version. Earlier versions stay in the chat. |
 | Reclaim space on an NTFS drive | **Save disk space** | Verified files become placeholders in the same folder. Windows downloads each whole file on first read. |
 | Recover a folder as it was today | **Backups → Back up** | NoTFS creates a compressed, encrypted snapshot on request. Originals stay put. |
 
@@ -41,13 +42,15 @@ cd NoTelegram-file-sync
 Keep the entire `desktop/out` folder together. The interface supports English, Russian, Persian and Simplified Chinese.
 
 1. Get your own [Telegram API ID and API hash](https://core.telegram.org/api/obtaining_api_id). Enter them in the app. Sign in by scanning the QR code in Telegram on your phone. Enter your Telegram two-step verification password if prompted. This creates a session with access to your account.
-2. Start in **Saved Messages**. Use **+** for an eligible group you own or administer. Right-click a group to hide it. Refresh keeps your selection of chats.
+2. Start in **Saved Messages** or use **+** to choose a chat. **Create private chat** makes a private group or channel for the folder with no invitations or auto-delete. NoTFS sends files through your account after confirmation.
 3. Try **Upload** with a text file. Search by name and press **Enter** to search the chat. Download a copy and compare it with the original. The list shows documents, including files sent as documents.
 4. For a folder, select **Sync**, check the path and destination, then confirm. Comparing a folder alone sends nothing. Optional Explorer integration is under **Settings → Add to File Explorer**. Right-click a folder and select **Show more options → Sync with NoTFS**.
 
 ### Keep local copies or free up space
 
-**Sync** checks the folder every minute while active. Groups receive uploads only. Saved Messages can also restore missing files from your own matching NoTFS folder. Existing files are not overwritten. Deletions do not propagate. Restart ordinary sync after closing the app or changing chats.
+**Sync** checks the folder every minute while active. Groups and channels receive uploads only. Saved Messages can also restore missing files from your own matching NoTFS folder. Existing files are not overwritten. Deletions do not propagate. Restart ordinary sync after closing the app.
+
+Connect one active folder per chat. For a second folder, choose **Sync → Another folder in a new chat…**. Telegram shows a single feed per chat. When reconnecting on another PC, only continue a matching folder’s history if it belongs to the same project.
 
 **Save disk space → Choose folder… → Upload and free space** takes over the selected folder and its subfolders. The app reads back uploads before releasing local contents. New files follow the same process. Saving an edit creates a new Telegram version. Use **Cloud connected → Free up space** to release verified copies again. **Delete** can lose unsent changes.
 
@@ -61,7 +64,7 @@ A single direct upload is limited to 1.99 GB, or 3.99 GB with Premium. Folder sy
 
 With Explorer integration enabled, open **NotTelegram File Sync → chat name**. Double-click your documents to download and open them in their default apps while NoTFS is running. Edits here stay local. Use a connected cloud folder to upload edits.
 
-Sign in, open **Telegram folders**, choose the current chat or **Choose another group…**, select the author and click **Restore**. Files download when opened while NoTFS is running. Select **Download everything to this PC** for offline access.
+Sign in, open **Telegram folders**, choose the current chat or **Choose another chat…**, select the author and click **Restore**. Files download when opened while NoTFS is running. Select **Download everything to this PC** for offline access.
 
 Group members can recover a separate copy from messages they can access. Local edits stay private. Restore again for newer versions. The tree comes from sync message paths, so empty directories and uploads without paths cannot be inferred.
 

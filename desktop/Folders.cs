@@ -15,7 +15,7 @@ public sealed partial class MainWindow
     private readonly List<Target> _targets = [Saved];
     private Target _destination = Saved;
     private bool DestinationActive => _targets.Any(t => t.Id == _destination.Id);
-    private const string AccessChanged = "Доступ к группе изменился. Выберите другую группу или Избранное.";
+    private const string AccessChanged = "Доступ к чату изменился. Выберите другой чат или Избранное.";
     private string? _pendingPath;
     private readonly Dictionary<long,string> _folders=[];
     private string? _folder=>_folders.GetValueOrDefault(_destination.Id);
@@ -50,9 +50,13 @@ public sealed partial class MainWindow
                 return;
             }
             var menu=new MenuFlyout();
-            menu.Items.Add(new MenuFlyoutItem{Text=T("Включена · каждые 60 с"),IsEnabled=false});
+            menu.Items.Add(new MenuFlyoutItem{Text=T("Включена, проверка раз в минуту"),IsEnabled=false});
             menu.Items.Add(new MenuFlyoutItem{Text=DriveClient.Display(_folder,56),IsEnabled=false});
             AddMenu(menu,"Проверить сейчас",()=>Run("Проверить изменения",()=>Reconcile(true)));
+            AddMenu(menu,"Другая папка в новом чате…",()=>Run("Синхронизация папки",async ()=>
+            {
+                if(await PickFolderAsync() is {} other) await ConfirmFolder(other,direct:true);
+            }));
             AddMenu(menu,"Остановить синхронизацию",()=>
             {
                 StopSync();
@@ -74,7 +78,12 @@ public sealed partial class MainWindow
         var picker=new FolderPicker();
         picker.FileTypeFilter.Add("*");
         InitializeWithWindow.Initialize(picker,WindowNative.GetWindowHandle(this));
-        try { return (await picker.PickSingleFolderAsync())?.Path; }
+        try
+        {
+            if(await picker.PickSingleFolderAsync() is not {} folder) return null;
+            FolderSafety.Require(folder.Path);
+            return folder.Path;
+        }
         catch(System.Runtime.InteropServices.COMException ex)
         {
             throw new InvalidOperationException(T("Windows не открыла папку. Выберите другую папку.")+$" (0x{ex.HResult:X8})",ex);
@@ -91,9 +100,9 @@ public sealed partial class MainWindow
     private string TargetLabel(Target target)
     {
         if (target.Id==0) return T("Избранное");
-        return $"{T("Группа")} · {DriveClient.Display(target.Title,110)}";
+        return WithName(target.Kind=="private_channel"?"Канал":"Группа", DriveClient.Display(target.Title,110));
     }
-    private string Destination() => (Test ? Network+" · " : "")+$"ID {_session?.Account}\n{TargetLabel(_destination)}" +
+    private string Destination() => (Test ? Network+"\n" : "")+$"ID {_session?.Account}\n{TargetLabel(_destination)}" +
         (_destination.Id==0 ? "" : $"  (ID {_destination.Id})");
 
     private void UpdateAccount()
@@ -110,7 +119,7 @@ public sealed partial class MainWindow
         Avatar.DisplayName=AccountLabel.Text=name;
         Handle.Text=handle.Length==0 ? T("до {0} на часть",DriveFile.Bytes(_session.Limit)) : handle;
         PremiumBadge.Visibility=VisibleIf(_session.Premium);
-        ToolTipService.SetToolTip(AccountPanel,$"{name} {handle}\n{plan} · "+T("до {0} на часть",DriveFile.Bytes(_session.Limit)));
+        ToolTipService.SetToolTip(AccountPanel,$"{name} {handle}\n{plan}\n"+T("до {0} на часть",DriveFile.Bytes(_session.Limit)));
         if(_space!=null) SyncStatus.Text=CloudSummary(_space);
         else if(_folder==null) SyncStatus.Text="";
         else if(SyncStatus.Text.Length==0) SyncStatus.Text=T("Синхронизация включена");
@@ -121,7 +130,7 @@ public sealed partial class MainWindow
         SyncLabel.Text=T(_folder==null && folder!=null ? "Начать синхронизацию" : "Синхронизация");
         SyncChevron.Visibility=VisibleIf(_folder!=null);
         LocalFolderLabel.Text=folder==null ? T("Сравнить папку") : DriveClient.Display(Path.GetFileName(folder),24);
-        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(SyncFolderButton,T(_folder!=null?"Включена · каждые 60 с":folder!=null?"Начать синхронизацию":"Синхронизация папки"));
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(SyncFolderButton,T(_folder!=null?"Включена, проверка раз в минуту":folder!=null?"Начать синхронизацию":"Синхронизация папки"));
         ToolTipService.SetToolTip(LocalFolderButton,folder ?? T("Сравнить с папкой на ПК без отправки файлов"));
     }
     private void RebuildPicker()
@@ -231,7 +240,8 @@ public sealed partial class MainWindow
     private async Task ConfirmFolder(string path,bool direct=false)
     {
         if (!DestinationActive) throw new InvalidOperationException(AccessChanged);
-        if (_session==null || !ExplorerIntegration.LocalPath(path)) throw new IOException();
+        if (_session==null) throw new IOException();
+        FolderSafety.Require(path);
 
         if (Inside(SpaceRoot,path) || Inside(path,SpaceRoot)) throw new InvalidOperationException("Выберите папку вне TFS Cloud.");
         if (!direct)
@@ -240,18 +250,20 @@ public sealed partial class MainWindow
             if (mode == ContentDialogResult.Primary) { await CreateBackup(path); return; }
             if (mode != ContentDialogResult.Secondary) return;
         }
-        if (_folder!=null) throw new InvalidOperationException("Сначала остановите синхронизацию текущей папки.");
-        CheckFolder(path);
         await Task.Run(()=>CloudFolder.RequireLocalSource(path));
+        if(!await ChooseStorage(path)) return;
+        if(_folder!=null) throw new InvalidOperationException("Сначала остановите синхронизацию текущей папки.");
+        CheckFolder(path);
         Progress.Visibility=Visibility.Collapsed;
         var panel=new StackPanel{Spacing=12};
         panel.Children.Add(new TextBlock{Text=Destination(),TextWrapping=TextWrapping.Wrap,FontWeight=Microsoft.UI.Text.FontWeights.SemiBold});
         panel.Children.Add(new TextBlock{Text=path,TextWrapping=TextWrapping.Wrap,FlowDirection=FlowDirection.LeftToRight,IsTextSelectionEnabled=true});
         panel.Children.Add(new TextBlock{Text=T("Все доступные файлы и изменения во вложенных папках будут отправляться каждую минуту, пока открыто окно. Участники увидят содержимое и пути внутри папки."),TextWrapping=TextWrapping.Wrap});
+        panel.Children.Add(Note(T(HistoryHint)));
         panel.Children.Add(new TextBlock{Text=T(_destination.Id==0 ?
             "Новые файлы из одноимённой папки TFS в Избранном будут скачаны. Существующие файлы останутся на месте." :
             "В этом чате работает только отправка. Файлы других участников не скачиваются."), TextWrapping=TextWrapping.Wrap});
-        if(_destination.Id!=0) panel.Children.Add(Note(T("При запуске TFS проверит журнал и отправит заново файлы, которых больше нет в группе.")));
+        if(_destination.Id!=0) panel.Children.Add(Note(T("При запуске TFS проверит журнал и отправит заново файлы, которых больше нет в чате.")));
         panel.Children.Add(Note(T("Файлы больше {0} TFS разделит на части и соберёт при скачивании.",DriveFile.Bytes(_session.Limit))));
         var dialog=FolderDialog("Синхронизация папки",panel,"Начать");
         if (await dialog.ShowAsync()!=ContentDialogResult.Primary) return;
@@ -295,15 +307,15 @@ public sealed partial class MainWindow
             if(_folders.Count==0) { _syncTimer?.Stop(); _syncTimer=null; }
             if(_destination.Id==id) { _rowStages.Clear(); Filter(); }
             UpdateAccount();
-            Notify(T("Синхронизация остановлена.")+" · "+TargetLabel(target),InfoBarSeverity.Warning);
+            Notify("Синхронизация остановлена.",InfoBarSeverity.Warning,TargetLabel(target));
         }
-        _syncJobs[id]=Schedule(target,T("Синхронизация папки")+" · "+DriveClient.Display(Path.GetFileName(path)),async job=>
+        _syncJobs[id]=Schedule(target,WithName("Синхронизация папки",DriveClient.Display(Path.GetFileName(path))),async job=>
         {
             if(_folders.GetValueOrDefault(id)!=path) throw new OperationCanceledException();
             var progress=new Progress<SyncUpdate>(update=>
             {
                 if(!job.Active) return;
-                job.Report(T(update.Stage=="sent"?"Отправлен":"Отправляется")+" · "+DriveClient.Display(update.Relative,55));
+                job.Report(WithName(update.Stage=="sent"?"Отправлен":"Отправляется",DriveClient.Display(update.Relative,55)));
                 if(_destination.Id==id && _folder==path) ShowFileProgress(update);
             });
             SyncResult result;
@@ -321,8 +333,8 @@ public sealed partial class MainWindow
                 else await UpdateComparison();
             }
             if(manual || result is not { Uploaded:0, Downloaded:0, Conflicts:0, Skipped:0 })
-                Notify(TargetLabel(target)+" · "+T("Отправлено {0} · Скачано {1} · Конфликты {2} · Пропущено {3}",result.Uploaded,result.Downloaded,result.Conflicts,result.Skipped),
-                    result.Conflicts+result.Skipped>0 ? InfoBarSeverity.Warning : InfoBarSeverity.Success);
+                Notify(T("Отправлено {0}, скачано {1}, конфликтов {2}, пропущено {3}.",result.Uploaded,result.Downloaded,result.Conflicts,result.Skipped),
+                    result.Conflicts+result.Skipped>0 ? InfoBarSeverity.Warning : InfoBarSeverity.Success,TargetLabel(target));
         },Pause);
     }
     private void StopSync(bool all=false)

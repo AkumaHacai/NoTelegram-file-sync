@@ -29,16 +29,28 @@ fn default_fresh() -> bool {
 enum Request {
     Login,
     Targets,
+    CreateChat {
+        title: String,
+        channel: bool,
+    },
+    FolderStatus {
+        chat: i64,
+        folder: PathBuf,
+    },
     RestoreGroups,
     TreePage {
         chat: i64,
         before: Option<i64>,
+        #[serde(default)]
+        include_restricted: bool,
     },
     TreeGet {
         chat: i64,
         author: i64,
         id: i64,
         token: String,
+        #[serde(default)]
+        allow_restricted: bool,
     },
     TreeRelease {
         path: PathBuf,
@@ -51,6 +63,21 @@ enum Request {
     CloudList {
         chat: i64,
         before: Option<i64>,
+    },
+    History {
+        chat: i64,
+        id: i64,
+        version: String,
+    },
+    RestoreVersion {
+        chat: i64,
+        id: i64,
+        version: String,
+        source: i64,
+        previous: String,
+        folder: Option<PathBuf>,
+        #[serde(default)]
+        allow_restricted: bool,
     },
     CloudGet {
         chat: i64,
@@ -226,8 +253,11 @@ impl Request {
             | Self::Backup { chat, .. }
             | Self::RestoreBackup { chat, .. }
             | Self::CompareFolder { chat, .. }
+            | Self::FolderStatus { chat, .. }
             | Self::CloudImport { chat, .. }
             | Self::CloudList { chat, .. }
+            | Self::History { chat, .. }
+            | Self::RestoreVersion { chat, .. }
             | Self::CloudGet { chat, .. }
             | Self::CloudStage { chat, .. }
             | Self::CloudPut { chat, .. }
@@ -243,6 +273,8 @@ impl Request {
             Self::List { chat, .. }
             | Self::CloudImport { chat, .. }
             | Self::CloudList { chat, .. }
+            | Self::History { chat, .. }
+            | Self::RestoreVersion { chat, .. }
             | Self::CloudGet { chat, .. }
             | Self::CloudStage { chat, .. }
             | Self::CloudPut { chat, .. }
@@ -255,6 +287,7 @@ impl Request {
             | Self::Backup { chat, .. }
             | Self::RestoreBackup { chat, .. }
             | Self::CompareFolder { chat, .. }
+            | Self::FolderStatus { chat, .. }
             | Self::Sync { chat, .. } => {
                 ensure!(*chat <= 0 && *chat == active, "Выберите чат заново");
             }
@@ -283,6 +316,28 @@ impl Library {
         request.check_destination(session.drive_target_id())?;
         match request {
             Request::CloudList { before, .. } => cloud::list(session, before),
+            Request::History { id, version, .. } => cloud::history(session, id, &version),
+            Request::RestoreVersion {
+                id,
+                version,
+                source,
+                previous,
+                folder,
+                allow_restricted,
+                ..
+            } => {
+                let file = cloud::restore_version(
+                    session,
+                    profile.path(),
+                    (id, &version),
+                    (source, &previous),
+                    folder.as_deref(),
+                    allow_restricted,
+                )?;
+                let response = json!({"ok":true,"file":cloud::catalog_entry(&file, session.drive_target_id())});
+                self.seen.insert(file.id, file);
+                Ok(response)
+            }
             Request::CloudGet {
                 id, version, fresh, ..
             } => self.cloud.get(session, profile.path(), id, &version, fresh),
@@ -326,11 +381,17 @@ impl Library {
                     json!({"ok":true,"targets":targets,"recent":recent,"checked":used.checked,"partial":used.partial}),
                 )
             }
-            Request::TreePage { chat, before } => {
+            Request::TreePage {
+                chat,
+                before,
+                include_restricted,
+            } => {
                 let (documents, next) = session.restore_page(chat, before)?;
                 let files: Vec<_> = documents
                     .iter()
-                    .filter_map(|(author, file)| cloud::recovery_item(file, *author))
+                    .filter_map(|(author, file)| {
+                        cloud::recovery_item(file, *author, include_restricted)
+                    })
                     .collect();
                 Ok(json!({"ok":true,"files":files,"next":next}))
             }
@@ -339,9 +400,15 @@ impl Library {
                 author,
                 id,
                 token,
-            } => self
-                .recovery
-                .recover(session, profile.path(), chat, author, id, &token),
+                allow_restricted,
+            } => self.recovery.recover(
+                session,
+                profile.path(),
+                (chat, author),
+                id,
+                &token,
+                allow_restricted,
+            ),
             Request::TreeRelease { path } => self.recovery.release(&path),
             Request::Targets | Request::RestoreGroups => {
                 let recovery = matches!(request, Request::RestoreGroups);
@@ -357,6 +424,10 @@ impl Library {
                     }
                 }
                 Ok(json!({"ok":true,"targets":targets,"recovery":groups}))
+            }
+            Request::CreateChat { title, channel } => {
+                let target = session.drive_create_private(&title, channel)?;
+                Ok(json!({"ok":true,"id":target.id,"title":target.title,"kind":target.kind}))
             }
             Request::Select { chat } => {
                 let target = session.drive_select(chat)?;
@@ -419,6 +490,9 @@ impl Library {
                     limit: session.drive_limit()?,
                 };
                 job.restore(session, &root, key, &dest, report)
+            }
+            Request::FolderStatus { chat, folder } => {
+                sync::folder_status(session, profile.path(), session.user_id(), chat, &folder)
             }
             Request::CompareFolder { chat, folder } => {
                 session.drive_validate_target()?;
@@ -495,7 +569,7 @@ impl Library {
                 );
                 let current = session.drive_info(id)?;
                 self.check(&current)?;
-                let download = |dest: &std::path::Path| session.drive_download(&current, dest);
+                let download = |dest: &std::path::Path| cloud::download(session, &current, dest);
                 let path = if let Request::Save { folder, .. } = request {
                     files::save(&folder, profile.path(), &current, download)?
                 } else {

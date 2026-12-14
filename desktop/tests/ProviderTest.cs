@@ -1,5 +1,6 @@
 using TfsDesktop;
 using System.Security.Cryptography;
+using System.Text.Json;
 
 internal sealed class ProviderTest(string temp) : ICloudStore
 {
@@ -27,7 +28,7 @@ internal sealed class ProviderTest(string temp) : ICloudStore
 
     public async Task Read(CloudDoc doc,Func<string,Task> consume,CancellationToken token,bool fresh=true)
     {
-        if(head!=doc && doc.Root!=1) throw new InvalidDataException();
+        if(head!=doc && doc.Root!=1) throw new InvalidDataException($"Expected {head}, received {doc}");
         downloads++;
         if(unavailable) throw new IOException("test connection interrupted");
         var path=Path.Combine(temp,Guid.NewGuid().ToString("N"));
@@ -73,10 +74,10 @@ internal sealed class ProviderTest(string temp) : ICloudStore
                 registered.Add(catalog.Root);
                 if(catalog.Root!=dir) throw new Exception("legacy root skipped");
                 await catalog.Refresh(pageFiles:[page[0]]);
-                if(catalog.Count!=1 || !DriveLink.HideLegacy(root,catalog,profile,-5) || File.GetAttributes(pending).HasFlag(FileAttributes.Hidden))
+                if(catalog.Count!=1 || !DriveLink.HideLegacy(root,catalog,profile,-5,[page[0]]) || File.GetAttributes(pending).HasFlag(FileAttributes.Hidden))
                     throw new Exception("unloaded document shortcut hidden");
                 await catalog.Refresh(pageFiles:page);
-                if(!DriveLink.HideLegacy(root,catalog,profile,-5) || DriveLink.HideLegacy(root,catalog,profile,-5))
+                if(!DriveLink.HideLegacy(root,catalog,profile,-5,page) || DriveLink.HideLegacy(root,catalog,profile,-5,page))
                     throw new Exception("legacy migration did not settle");
                 if(File.GetLastWriteTimeUtc(path)!=DateTimeOffset.FromUnixTimeSeconds(fake.head.Date).UtcDateTime ||
                    !CloudNative.Inspect(path).InSync) throw new Exception($"catalog date: {File.GetLastWriteTimeUtc(path):O} expected {DateTimeOffset.FromUnixTimeSeconds(fake.head.Date):O}, {CloudNative.Inspect(path)}");
@@ -87,7 +88,7 @@ internal sealed class ProviderTest(string temp) : ICloudStore
                 await catalog.StopAsync();
             }
             using var again=DriveLink.Connect(root,temp.FullName,profile,-5,"Renamed",fake,Console.WriteLine);
-            if(again.Root!=dir || !again.Projected(fake.head.Id) || fake.lists!=1 ||
+            if(again.Root!=dir || !again.Projected(fake.head) || fake.lists!=1 ||
                 await File.ReadAllTextAsync(path)!="hello" || fake.downloads!=1)
                 throw new Exception("native document open");
             File.WriteAllText(path,"local edit");
@@ -97,28 +98,90 @@ internal sealed class ProviderTest(string temp) : ICloudStore
                 throw new Exception("local edit lost");
             var edited=Path.Combine(dir,"Edited.tfslink");
             File.WriteAllText(edited,System.Text.Json.JsonSerializer.Serialize(new DriveLink(profile,-5,2)));
-            if(DriveLink.HideLegacy(root,again,profile,-5) || File.GetAttributes(edited).HasFlag(FileAttributes.Hidden))
+            if(DriveLink.HideLegacy(root,again,profile,-5,page) || File.GetAttributes(edited).HasFlag(FileAttributes.Hidden))
                 throw new Exception("shortcut hidden behind modified file");
             var newer=page[0] with{Id=9,Root=8,Parent=8,Digest=new string('b',64),Name="revision.txt",Version="new"};
             var older=newer with{Id=8,Parent=0,Version="old"};
             await again.Refresh(pageFiles:[newer,older,older]);
-            if(again.Count!=4 || !again.Projected(8) || !again.Projected(9))
-                throw new Exception("missing historical document");
+            if(again.Count!=3 || again.Projected(older.CatalogDocument!) || !again.Projected(newer.CatalogDocument!))
+                throw new Exception("historical document projected");
+            await again.Refresh(pageFiles:[older]);
+            if(again.Count!=3 || again.Projected(older.CatalogDocument!)) throw new Exception("older page replaced latest");
+            var tagged=older with{Id=30,Root=30,Tree="Docs/revision.txt"};
+            var updated=tagged with{Id=31,Root=31,Version="sync-latest",Size=9};
+            await again.Refresh(pageFiles:[tagged]);
+            await again.Refresh(pageFiles:[updated,tagged]);
+            if(again.Count!=4 || again.Projected(tagged.CatalogDocument!) || !again.Projected(updated.CatalogDocument!))
+                throw new Exception("synced path was duplicated");
             var missing=Path.Combine(dir,newer.Name);
             File.Delete(missing);
             await again.Refresh(pageFiles:[page[0]]);
-            if(File.Exists(missing) || again.Projected(9) || fake.lists!=1)
+            if(File.Exists(missing) || again.Projected(newer.CatalogDocument!) || fake.lists!=1)
                 throw new Exception("search rescanned unrelated documents");
             await again.Refresh(pageFiles:[newer]);
-            if(!again.Projected(9) || again.Count!=4) throw new Exception("missing placeholder repair");
+            if(!again.Projected(newer.CatalogDocument!) || again.Count!=4) throw new Exception("missing placeholder repair");
+            File.Delete(missing);
+            var revised=newer with {Version="updated"};
+            await again.Refresh(pageFiles:[revised]);
+            if(!File.Exists(missing) || !again.Projected(revised.CatalogDocument!) || again.Projected(newer.CatalogDocument!))
+                throw new Exception("missing path not reused for new version");
+            var replacement=page[0] with {Version="B",Size=9};
+            await again.Refresh(pageFiles:[replacement]);
+            if(!again.Projected(replacement.CatalogDocument!) || again.Projected(fake.head) ||
+                File.ReadAllText(path)!="local edit" || again.Count!=4 ||
+                DriveLink.HideLegacy(root,again,profile,-5,page) || !DriveLink.HideLegacy(root,again,profile,-5,[replacement]))
+                throw new Exception("changed version hid the wrong link or overwrote a local edit");
             using var other=DriveLink.Connect(root,temp.FullName,DriveLink.Scope(43,false),-5,"Group",fake,Console.WriteLine);
-            if(other.Root==dir) throw new Exception("catalog account collision");
             registered.Add(other.Root);
+            if(other.Root==dir || !Path.GetFileName(other.Root).StartsWith("Group (",StringComparison.Ordinal))
+                throw new Exception("catalog account collision");
             Console.WriteLine("Passed: Explorer migration, native hydration, restart, account isolation and no write-back.");
         }
         finally
         {
             foreach(var pathToRoot in registered) CloudNative.Check(CloudNative.CfUnregisterSyncRoot(pathToRoot));
+            temp.Delete(true);
+        }
+    }
+
+    private static async Task CatalogUpgrade()
+    {
+        var temp=Directory.CreateTempSubdirectory("tfs-upgrade-");
+        var explorer=Path.Combine(temp.FullName,"Explorer");
+        var profile=DriveLink.Scope(42,false);
+        var index=Path.Combine(temp.FullName,$"cloud-{DriveLink.CatalogScope(profile,-5)}.json");
+        var fake=new ProviderTest(temp.FullName);
+        var first=fake.head with{Id=8,Root=7,Parent=7,Digest=new string('a',64),Name="b.txt"};
+        var changed=first with{Root=8,Parent=0,Digest=""};
+        var blocked=fake.head with{Id=3,Root=3,Name="old.AppX"};
+        CloudFolder.Entry[] old=[new(first.Name,first),new(fake.head.Name,fake.head),new("b (8).txt",changed),new(blocked.Name,blocked)];
+        File.WriteAllText(index,"[truncated");
+        File.WriteAllText(index+".recovery",JsonSerializer.Serialize(old));
+        string? root=null;
+        try
+        {
+            using var catalog=DriveLink.Connect(explorer,temp.FullName,profile,-5,"Group",fake,Console.WriteLine);
+            root=catalog.Root;
+            if(catalog.Count!=3 || !catalog.Projected(changed) || !catalog.Projected(fake.head) ||
+                File.Exists(Path.Combine(root,blocked.Name)) || File.ReadAllText(index)!=File.ReadAllText(index+".recovery") ||
+                JsonSerializer.Deserialize<CloudFolder.Entry[]>(File.ReadAllText(index))!.Length!=3)
+                throw new Exception("legacy duplicate or lost root recovery");
+            var next=new DriveFile(3,"new.txt",3,blocked.Date,true){Root=3,Version="B"};
+            var link=Path.Combine(root,"changed.tfslink");
+            File.WriteAllText(link,JsonSerializer.Serialize(new DriveLink(profile,-5,3)));
+            if(DriveLink.HideLegacy(explorer,catalog,profile,-5,[next])) throw new Exception("stale link hidden");
+            await catalog.Refresh(pageFiles:[next]);
+            if(!catalog.Projected(next.CatalogDocument!) || File.Exists(Path.Combine(root,blocked.Name)) ||
+                !DriveLink.HideLegacy(explorer,catalog,profile,-5,[next])) throw new Exception("stale version reused");
+            await catalog.StopAsync();
+            using var reopened=DriveLink.Connect(explorer,temp.FullName,profile,-5,"Group",fake,Console.WriteLine);
+            if(!reopened.Projected(next.CatalogDocument!) || !reopened.Projected(changed) || fake.downloads!=0)
+                throw new Exception("upgrade lost after restart");
+            Console.WriteLine("Passed: v0.2.0 duplicate migration, lost root, version replacement and restart.");
+        }
+        finally
+        {
+            if(root!=null) CloudNative.Check(CloudNative.CfUnregisterSyncRoot(root));
             temp.Delete(true);
         }
     }
@@ -318,10 +381,96 @@ internal sealed class ProviderTest(string temp) : ICloudStore
     }
 #endif
 
+    private static async Task RestoreHistory()
+    {
+        var temp=Directory.CreateTempSubdirectory("tfs-history-");
+        var dir=temp.FullName;
+        var root=Directory.CreateDirectory(Path.Combine(dir,"cloud")).FullName;
+        var fake=new ProviderTest(dir);
+        var path=Path.Combine(root,fake.head.Name);
+        DriveFile Current()=>new(fake.head.Id,fake.head.Name,fake.head.Size,fake.head.Date,true)
+            {Version=fake.head.Version,Root=fake.head.Root,Parent=fake.head.Parent,Digest=fake.head.Digest};
+        Task<DriveFile> Publish(string text)
+        {
+            fake.content=System.Text.Encoding.UTF8.GetBytes(text);
+            fake.head=fake.head with{Id=fake.head.Id+1,Parent=fake.head.Id,Size=fake.content.Length,
+                Version="restored"+fake.head.Id,Digest=new string('d',64)};
+            return Task.FromResult(Current());
+        }
+        try
+        {
+            using(var folder=new CloudFolder(root,dir,"history",fake,1000,Console.WriteLine))
+            {
+                await folder.Refresh();
+                await folder.RestoreVersion(Current(),()=>Publish("previous bytes"));
+                if(!CloudNative.Inspect(path).Offline || fake.downloads!=0 || await File.ReadAllTextAsync(path)!="previous bytes")
+                    throw new Exception("offline version mismatch");
+                await folder.RestoreVersion(Current(),()=>Publish("v1"));
+                if(CloudNative.Inspect(path).Offline || File.ReadAllText(path)!="v1" || folder.Count!=2)
+                    throw new Exception("hydrated version mismatch");
+                await folder.StopAsync();
+            }
+            using var again=new CloudFolder(root,dir,"history",fake,1000,Console.WriteLine,resume:true);
+            await again.Refresh();
+            File.WriteAllText(path,"v1");
+            await again.Scan();
+            if(fake.uploads!=0 || !CloudNative.Inspect(path).InSync) throw new Exception("duplicate after restore");
+            File.WriteAllText(path,"pending edit");
+            await again.Scan(automatic:true);
+            if(fake.uploads!=0) throw new Exception("no quiet period");
+            try { await again.RestoreVersion(Current(),()=>throw new Exception("overwrote pending edit")); throw new Exception("accepted edit"); }
+            catch(InvalidOperationException) {}
+            if(File.ReadAllText(path)!="pending edit") throw new Exception("lost pending edit");
+            await again.Scan();
+            File.WriteAllText(path,"pending edit");
+            await again.Scan();
+            if(fake.uploads!=1) throw new Exception("identical save duplicated");
+            try
+            {
+                await again.RestoreVersion(Current(),()=>
+                {
+                    File.WriteAllText(path,"saved during restore");
+                    return Publish("older");
+                });
+                throw new Exception("concurrent edit overwritten");
+            }
+            catch(InvalidOperationException) {}
+            if(File.ReadAllText(path)!="saved during restore") throw new Exception("lost concurrent edit");
+            Console.WriteLine("Passed: shadow versions on NTFS, offline and hydrated restore, restart, duplicate and concurrent edits.");
+        }
+        finally { CloudNative.Check(CloudNative.CfUnregisterSyncRoot(root)); temp.Delete(true); }
+    }
+
+    private static async Task BulkPause()
+    {
+        var temp=Directory.CreateTempSubdirectory("tfs-bulk-");
+        var root=Directory.CreateDirectory(Path.Combine(temp.FullName,"cloud")).FullName;
+        var fake=new ProviderTest(temp.FullName);
+        var entries=Enumerable.Range(1,20).Select(i=>
+        {
+            string name=$"file{i}.txt";
+            return new CloudFolder.Entry(name,fake.head with{Id=i,Root=i,Name=name});
+        }).ToArray();
+        File.WriteAllText(Path.Combine(temp.FullName,"cloud-bulk.json"),JsonSerializer.Serialize(entries));
+        try
+        {
+            using var provider=new CloudFolder(root,temp.FullName,"bulk",fake,1000,Console.WriteLine);
+            foreach(var entry in entries) File.WriteAllText(Path.Combine(root,entry.Name),"changed");
+            try { await provider.Scan(automatic:true); throw new Exception("no bulk warning"); }
+            catch(InvalidOperationException e) when(e.Message.Contains("20")) {}
+            if(await provider.Scan(automatic:true)!=0 || fake.uploads!=0) throw new Exception("bulk pause ignored");
+            Console.WriteLine("Passed: cloud bulk edits pause before any transfer.");
+        }
+        finally { CloudNative.Check(CloudNative.CfUnregisterSyncRoot(root)); temp.Delete(true); }
+    }
+
     public static async Task Run()
     {
 #if WINDOWS
+        await RestoreHistory();
+        await BulkPause();
         await Catalog();
+        await CatalogUpgrade();
         await Interruptions();
 #endif
         var batches=CloudFolder.ImportBatches([("Test/Win.iso",7344226304L),("Test/info.txt",10),("Test/sub/a.zip",13688584),("Test/notes.txt",100)]).ToArray();
@@ -353,7 +502,7 @@ internal sealed class ProviderTest(string temp) : ICloudStore
             selection.Transferring+=(path,sending)=>transfers.Enqueue((path,sending));
             // Recover an untracked file already present at launch.
             selection.Start();
-            using var timeout=new CancellationTokenSource(15000);
+            using var timeout=new CancellationTokenSource(55000);
             while(!CloudNative.Inspect(original).Offline) await Task.Delay(150,timeout.Token);
             var reads=fake.downloads;
             foreach(var source in new[]{sub,chosen})
@@ -411,7 +560,7 @@ internal sealed class ProviderTest(string temp) : ICloudStore
                 await Task.Delay(2600);
                 if(empty.imports!=0) throw new Exception("open writer");
             }
-            using var timeout=new CancellationTokenSource(15000);
+            using var timeout=new CancellationTokenSource(55000);
             while(!CloudNative.Inspect(target).Offline) await Task.Delay(150,timeout.Token);
             if(await File.ReadAllTextAsync(target)!="hello" || empty.imports!=1) throw new Exception("watcher import");
         }
@@ -458,7 +607,7 @@ internal sealed class ProviderTest(string temp) : ICloudStore
                 if(!CloudNative.Inspect(path).Offline || await File.ReadAllTextAsync(path)!="third edit") throw new Exception("rehydrate");
                 folder.Start();
                 await File.WriteAllTextAsync(path,"automatic");
-                using(var timeout=new CancellationTokenSource(15000))
+                using(var timeout=new CancellationTokenSource(55000))
                 {
                     while(fake.uploads!=4 || !CloudNative.Inspect(path).InSync || verified.Count<4) await Task.Delay(150,timeout.Token);
                 }

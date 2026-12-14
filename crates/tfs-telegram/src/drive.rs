@@ -247,17 +247,36 @@ impl Session {
         if !query.is_empty() && own {
             return Ok(documents);
         }
-        let mut tagged =
-            self.drive_own_page(before, if query.is_empty() { "#TFS1" } else { query })?;
+        let tagged = if query.is_empty() {
+            self.tagged_page(before, Search::Own)?
+        } else {
+            let mut page = self.drive_own_page(before, query)?;
+            page.files = page
+                .files
+                .into_iter()
+                .filter_map(multipart::project)
+                .filter(|f| {
+                    f.caption.starts_with("#TFS1 ") || f.caption.starts_with("#TFSVersion1_")
+                })
+                .collect();
+            page
+        };
+        Ok(merge_catalog(documents, tagged))
+    }
+
+    fn tagged_page(&mut self, before: Option<i64>, search: Search) -> Result<DrivePage> {
+        let originals = self.search_at(self.drive_chat, before, "#TFS1", search)?;
+        let versions = self.search_at(self.drive_chat, before, "#TFSVersion1", search)?;
+        let mut tagged = merge_catalog(originals, versions);
         tagged.files = tagged
             .files
             .into_iter()
             .filter_map(multipart::project)
             .collect();
-        tagged
-            .files
-            .retain(|f| f.mine && f.caption.starts_with("#TFS1 "));
-        Ok(merge_catalog(documents, tagged))
+        tagged.files.retain(|f| {
+            f.mine && (f.caption.starts_with("#TFS1 ") || f.caption.starts_with("#TFSVersion1_"))
+        });
+        Ok(tagged)
     }
 
     /// Only a confirmed upload of this exact version in the active chat can
@@ -307,14 +326,7 @@ impl Session {
             self.drive_chat == self.saved,
             "Получение синхронизации доступно только в Избранном"
         );
-        let mut page = self.search_at(self.drive_chat, before, "#TFS1", Search::Sync)?;
-        page.files = page
-            .files
-            .into_iter()
-            .filter_map(multipart::project)
-            .collect();
-        page.files.retain(|file| file.caption.starts_with("#TFS1 "));
-        Ok(page)
+        self.tagged_page(before, Search::Sync)
     }
 
     /// Search documents on the server in the selected authorized chat only.

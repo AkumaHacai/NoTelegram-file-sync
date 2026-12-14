@@ -285,6 +285,134 @@ fn post() -> Value {
     m
 }
 
+fn private_chat(channel: bool) -> (Value, Value) {
+    let mut chat = supergroup();
+    chat["type"]["is_channel"] = json!(channel);
+    chat["message_sender_id"] = json!({"@type":"messageSenderUser","user_id":ME});
+    let mut owner = admin();
+    owner["status"] =
+        json!({"@type":"chatMemberStatusCreator","is_member":true,"is_anonymous":false});
+    owner["is_channel"] = json!(channel);
+    owner["sign_messages"] = json!(channel);
+    owner["show_message_sender"] = json!(channel);
+    owner["has_location"] = json!(false);
+    owner["has_linked_chat"] = json!(false);
+    (chat, owner)
+}
+
+#[test]
+fn create_private_then_select_and_send_as_account_only() -> Result<()> {
+    for channel in [false, true] {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join(NAME);
+        fs::write(&path, b"abc")?;
+        let (chat, owner) = private_chat(channel);
+        let mut fresh = chat.clone();
+        fresh["message_sender_id"] = Value::Null;
+        let mut replies = vec![fresh];
+        if channel {
+            let mut unsigned = owner.clone();
+            unsigned["sign_messages"] = json!(false);
+            unsigned["show_message_sender"] = json!(false);
+            replies.push(unsigned);
+            replies.extend([json!({"@type":"ok"}), json!({"@type":"ok"})]);
+        }
+        let mut public = owner.clone();
+        public["usernames"] = json!({"active_usernames":["published"]});
+        let mut sent_post = post();
+        sent_post["is_channel_post"] = json!(channel);
+        replies.extend([
+            chat.clone(),
+            owner.clone(),
+            chat.clone(),
+            owner.clone(),
+            json!({"@type":"optionValueBoolean","value":false}),
+            chat.clone(),
+            owner.clone(),
+            json!({"@type":"message","chat_id":GROUP,"id":2}),
+            json!({"@type":"updateMessageSendSucceeded","old_message_id":2,"message":sent_post}),
+            chat.clone(),
+            owner,
+            sent_post,
+            chat,
+            public,
+        ]);
+        let (mut client, sent) = fake(replies);
+        client.cache = dir.path().join("cache");
+        let target = client.drive_create_private(" Документы ", channel)?;
+        assert_eq!(target.id, GROUP);
+        assert_eq!(
+            target.kind,
+            if channel { "private_channel" } else { "group" }
+        );
+        assert_eq!(client.drive_target_id(), 0);
+        {
+            let requests = sent.borrow();
+            assert_eq!(requests.len(), if channel { 6 } else { 3 });
+            assert_eq!(kind(&requests[0]), "createNewSupergroupChat");
+            assert_eq!(requests[0]["is_channel"], channel);
+            assert_eq!(requests[0]["title"], "Документы");
+            assert_eq!(requests[0]["message_auto_delete_time"], 0);
+            assert!(requests[0]["location"].is_null());
+            if channel {
+                assert_eq!(kind(&requests[1]), "getSupergroup");
+                assert_eq!(kind(&requests[2]), "toggleSupergroupSignMessages");
+                assert_eq!(requests[2]["show_message_sender"], true);
+                assert_eq!(kind(&requests[3]), "setChatMessageSender");
+                assert_eq!(requests[3]["message_sender_id"]["user_id"], ME);
+            }
+        }
+        assert_eq!(client.drive_select(GROUP)?, target);
+        let file = client.drive_send_caption(&path, CAPTION)?;
+        assert!(file.mine);
+        assert_eq!(client.drive_info(77)?, file);
+        assert!(client.drive_validate_target().is_err());
+        let requests = sent.borrow();
+        let mut writes = requests.iter().filter(|q| kind(q) == "sendMessage");
+        assert_eq!(writes.next().unwrap()["chat_id"], GROUP);
+        assert!(writes.next().is_none());
+    }
+    Ok(())
+}
+
+#[test]
+fn failed_creation_never_retries_or_redirects_uploads() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let (mut client, sent) = fake(vec![
+        json!({"@type":"error","code":500,"message":"timeout"}),
+    ]);
+    client.cache = dir.path().join("cache");
+    for title in [" ", "bad\nname", "a\u{202e}b", &"📁".repeat(65)] {
+        assert!(client.drive_create_private(title, false).is_err());
+    }
+    assert!(sent.borrow().is_empty());
+    assert!(client.drive_create_private("Документы", true).is_err());
+    assert_eq!(sent.borrow().len(), 1);
+    assert_eq!(client.drive_target_id(), 0);
+    let (chat, mut owner) = private_chat(true);
+    owner["status"] = admin()["status"].clone();
+    let (mut client, sent) = fake(vec![chat.clone(), owner]);
+    client.cache = dir.path().join("cache");
+    assert!(client.drive_create_private("Документы", true).is_err());
+    assert_eq!(sent.borrow().len(), 2);
+    let mut anonymous = chat;
+    anonymous["message_sender_id"] = json!({"@type":"messageSenderChat","chat_id":GROUP});
+    let (mut client, _) = fake(vec![anonymous]);
+    assert!(client.drive_select(GROUP).is_err());
+    for field in [
+        "sign_messages",
+        "show_message_sender",
+        "has_linked_chat",
+        "has_location",
+    ] {
+        let (chat, mut owner) = private_chat(true);
+        owner[field] = json!(field.starts_with("has_"));
+        let (mut client, _) = fake(vec![chat, owner]);
+        assert!(client.drive_select(GROUP).is_err());
+    }
+    Ok(())
+}
+
 #[test]
 fn lists_only_saved_and_managed_groups_skipping_private_ids_before_lookup() -> Result<()> {
     let mut archived = supergroup();
@@ -802,18 +930,31 @@ fn sync_requires_self_authored_originals_but_ordinary_search_keeps_other_documen
     bot["via_bot_user_id"] = json!(55);
     let page = json!({"@type":"foundChatMessages","next_from_message_id":1,
         "messages":[guest,forwarded,bot,message(3),captioned(2)]});
-    let (mut client, sent) = fake(vec![saved(), page.clone(), saved(), page]);
+    let mut revision = captioned(7);
+    revision["content"]["caption"]["text"] = json!("#TFSVersion1_2 2 previous hash");
+    let versions =
+        json!({"@type":"foundChatMessages","next_from_message_id":0,"messages":[revision]});
+    let (mut client, sent) = fake(vec![
+        saved(),
+        page.clone(),
+        saved(),
+        versions,
+        saved(),
+        page,
+    ]);
     let sync = client.drive_sync_page(None)?;
     assert_eq!(sync.next, Some(1));
-    assert_eq!(sync.files.len(), 1);
-    assert_eq!(sync.files[0].caption, CAPTION);
-    assert_eq!(sync.files[0].id, 2);
+    assert_eq!(sync.files.len(), 2);
+    assert_eq!(sync.files[0].id, 7);
+    assert_eq!(sync.files[1].caption, CAPTION);
+    assert_eq!(sync.files[1].id, 2);
     let all = client.drive_page(None)?;
     assert_eq!(all.files.len(), 5);
     assert!(all.files[..4].iter().all(|f| f.caption.is_empty()));
     assert_eq!(sent.borrow()[1]["query"], "#TFS1");
     assert!(sent.borrow()[1]["filter"].is_null());
-    assert_eq!(sent.borrow()[3]["query"], "");
+    assert_eq!(sent.borrow()[3]["query"], "#TFSVersion1");
+    assert_eq!(sent.borrow()[5]["query"], "");
     Ok(())
 }
 

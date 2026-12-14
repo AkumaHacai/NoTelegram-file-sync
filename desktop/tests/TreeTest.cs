@@ -22,19 +22,21 @@ internal static class TreeTest
         }
         foreach(var name in new[]{"setup.MSIXBUNDLE","installer.AppX","view.settingcontent-ms","sheet.xll"})
         {
-            try { TreePlan.Build(-55,[one with{Name=name,Tree="Test/"+name}]); throw new Exception("unsafe document"); }
-            catch(InvalidDataException){}
+            if(!TreePlan.Build(-55,[one with{Name=name,Tree="Test/"+name}]).Single().Files.Single().Restricted)
+                throw new Exception("unsafe document without confirmation");
         }
+        if(!TreePlan.Build(-55,[one with {Tree="Test/folder.AppX/a.txt"}]).Single().Files.Single().Restricted)
+            throw new Exception("unsafe parent without confirmation");
         int reads=0;
         var source=Path.Combine(temp.FullName,"content");
         File.WriteAllText(source,"abc");
         async Task Read(long chat,TreeItem item,Func<string,Task> consume,CancellationToken cancel)
         {
-            if(chat!=-55 || item.Author!=8 || item.Id is not (11 or 12)) throw new Exception("wrong revision");
+            if(chat!=-55 || item.Author!=8 || item.Id is not (11 or 12 or 16)) throw new Exception("wrong revision");
             reads++;
             await consume(source);
         }
-        string? root=null;
+        string? root=null,mixedRoot=null;
         try
         {
             using(var mount=new RecoveryTree(home,prefs,"user",plan,Read,Console.WriteLine))
@@ -74,11 +76,36 @@ internal static class TreeTest
                     CloudNative.Check(CloudNative.CfUnregisterSyncRoot(offline.Root));
                 }
             }
-            Console.WriteLine("Passed: recover nested snapshots from history, authors, versions, collisions, restart, local edits, online-only ISO and full offline copy.");
+            var risky=one with{Id=16,Root=16,Name="setup.AppX",Tree="Test/setup.AppX",Token=new('f',64)};
+            var mixed=TreePlan.Build(-55,[sibling,risky]).Single();
+            string mixedIndex=Path.Combine(prefs,mixed.Scope("user")+".json");
+            using(var skipped=new RecoveryTree(home,prefs,"user",mixed,Read,Console.WriteLine))
+            {
+                mixedRoot=skipped.Root;
+                await skipped.DownloadAll(new Progress<int>());
+                if(skipped.Plan.Files.Length!=1 || File.Exists(Path.Combine(mixedRoot,risky.Tree!)) ||
+                    File.ReadAllText(Path.Combine(mixedRoot,sibling.Tree!))!="abc") throw new Exception("unsafe opt-out");
+                await skipped.StopAsync();
+            }
+            var originalPlan=RecoveryTree.Load(mixedIndex,"user");
+            if(originalPlan.Files.Length!=2) throw new Exception("snapshot identity changed");
+            using(var approved=new RecoveryTree(home,prefs,"user",originalPlan,Read,Console.WriteLine,true,true))
+            {
+                if(approved.Root!=mixedRoot || !CloudNative.Inspect(Path.Combine(mixedRoot,risky.Tree!)).Offline)
+                    throw new Exception("explicit opt-in not honored");
+                if(await File.ReadAllTextAsync(Path.Combine(mixedRoot,risky.Tree!))!="abc")
+                    throw new Exception("approved fixture unreadable");
+                File.Delete(Path.Combine(mixedRoot,risky.Tree!));
+                await approved.StopAsync();
+            }
+            using(var declined=new RecoveryTree(home,prefs,"user",originalPlan,Read,Console.WriteLine,true))
+                if(File.Exists(Path.Combine(mixedRoot,risky.Tree!))) throw new Exception("consent carried over");
+            Console.WriteLine("Passed: nested snapshots, versions, local edits, offline copy and restricted file opt-in.");
         }
         finally
         {
             if(root!=null) CloudNative.Check(CloudNative.CfUnregisterSyncRoot(root));
+            if(mixedRoot!=null) CloudNative.Check(CloudNative.CfUnregisterSyncRoot(mixedRoot));
             temp.Delete(true);
         }
     }

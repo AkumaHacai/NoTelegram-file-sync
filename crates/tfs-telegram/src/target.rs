@@ -1,4 +1,4 @@
-//! Resolve existing, writable Drive destinations. Never create or join chats.
+//! Resolve Drive destinations. Only an explicit creation request changes Telegram.
 use std::collections::HashSet;
 
 use anyhow::{Context, Result, ensure};
@@ -48,7 +48,101 @@ fn allowed(group: &Value, read_only: bool) -> bool {
             }
 }
 
+fn private_owner(group: &Value) -> bool {
+    let names = &group["usernames"];
+    kind(&group["status"]) == "chatMemberStatusCreator"
+        && group["status"]["is_member"] == true
+        && group["has_location"] == false
+        && group["has_linked_chat"] == false
+        && (names.is_null()
+            || names["active_usernames"]
+                .as_array()
+                .is_some_and(Vec::is_empty))
+}
+
 impl Session {
+    fn supergroup_info(&mut self, id: i64) -> Result<Value> {
+        self.client
+            .call(json!({"@type":"getSupergroup","supergroup_id":id}), REQUEST)
+    }
+
+    // Keep the privacy requirement across restarts without saving the title.
+    fn private_marker(&self, id: i64) -> std::path::PathBuf {
+        let scope = blake3::hash(format!("{}/{id}", self.user).as_bytes());
+        self.cache.with_file_name(format!("private-{scope}"))
+    }
+
+    pub fn drive_create_private(&mut self, title: &str, channel: bool) -> Result<DriveTarget> {
+        const FAILED: &str =
+            "Не удалось подтвердить создание чата. Проверьте Telegram перед повтором.";
+        const SETUP: &str = "Чат создан, но настройки приватности или отправителя не подтверждены. Файлы не отправлены.";
+        let title = title.trim();
+        let unsafe_char = |c: char| {
+            c.is_control()
+                || matches!(c, '\u{061c}' | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}' | '\u{feff}')
+        };
+        ensure!(
+            !title.is_empty()
+                && title.encode_utf16().count() <= 128
+                && !title.chars().any(unsafe_char),
+            "Проверьте название чата. Допустимо от 1 до 128 символов."
+        );
+        ensure!(self.cache.parent().is_some(), "{FAILED}");
+        let chat = self.client.call(json!({
+            "@type":"createNewSupergroupChat","title":title,"is_forum":false,"is_channel":channel,
+            "description":"","location":null,"message_auto_delete_time":0,"for_import":false
+        }), REQUEST).context(FAILED)?;
+        let id = number(&chat, "id").context(FAILED)?;
+        let ty = &chat["type"];
+        ensure!(
+            kind(&chat) == "chat"
+                && id < 0
+                && id != self.drive_chat
+                && chat["title"] == title
+                && kind(ty) == "chatTypeSupergroup"
+                && ty["is_channel"] == channel
+                && chat["message_auto_delete_time"] == 0,
+            "{FAILED}"
+        );
+        let gid = number(ty, "supergroup_id").context(SETUP)?;
+        ensure!(gid > 0, "{SETUP}");
+        if channel {
+            let group = self.supergroup_info(gid).context(SETUP)?;
+            ensure!(
+                kind(&group) == "supergroup"
+                    && group["id"] == gid
+                    && group["is_channel"] == true
+                    && private_owner(&group),
+                "{SETUP}"
+            );
+            // Unsigned channel posts have no verifiable user ID. Select the
+            // account only in the newly created channel, never in an existing one.
+            for request in [
+                json!({"@type":"toggleSupergroupSignMessages","supergroup_id":gid,
+                    "sign_messages":true,"show_message_sender":true}),
+                json!({"@type":"setChatMessageSender","chat_id":id,
+                    "message_sender_id":{"@type":"messageSenderUser","user_id":self.user}}),
+            ] {
+                ensure!(
+                    kind(&self.client.call(request, REQUEST).context(SETUP)?) == "ok",
+                    "{SETUP}"
+                );
+            }
+        } else {
+            std::fs::File::create_new(self.private_marker(id))
+                .context(SETUP)?
+                .sync_all()
+                .context(SETUP)?;
+        }
+        let target = self.check_target(id).context(SETUP)?;
+        ensure!(
+            target.title == title
+                && target.kind == if channel { "private_channel" } else { "group" },
+            "{SETUP}"
+        );
+        Ok(target)
+    }
+
     pub fn drive_target_id(&self) -> i64 {
         if self.drive_chat == self.saved {
             0
@@ -102,6 +196,10 @@ impl Session {
             return Ok(None);
         };
         let ty = &chat["type"];
+        let channel = kind(ty) == "chatTypeSupergroup" && ty["is_channel"] == true;
+        if channel && (sender.is_null() || !expected_sender) {
+            return Ok(None);
+        }
         let managed = match kind(ty) {
             "chatTypeBasicGroup" => {
                 let gid = number(ty, "basic_group_id")?;
@@ -118,24 +216,24 @@ impl Session {
                 }
                 manages_group(&group)
             }
-            "chatTypeSupergroup" if ty["is_channel"] == false => {
+            "chatTypeSupergroup" if ty["is_channel"].is_boolean() => {
                 let gid = number(ty, "supergroup_id")?;
-                let group = self.client.call(
-                    json!({"@type":"getSupergroup","supergroup_id":gid}),
-                    REQUEST,
-                )?;
+                let group = self.supergroup_info(gid)?;
                 if kind(&group) != "supergroup"
                     || group["id"] != gid
-                    || group["is_channel"] != false
+                    || group["is_channel"] != channel
                     || group["is_broadcast_group"] != false
                     || group["is_direct_messages_group"] != false
                     || group["paid_message_star_count"] != 0
                     || !group["restriction_info"].is_null()
-                    || !allowed(&group, read_only)
+                    || !channel && !allowed(&group, read_only)
+                    || channel
+                        && (group["sign_messages"] != true || group["show_message_sender"] != true)
+                    || (channel || self.private_marker(id).try_exists()?) && !private_owner(&group)
                 {
                     return Ok(None);
                 }
-                manages_group(&group)
+                channel || manages_group(&group)
             }
             _ => return Ok(None),
         };
@@ -143,7 +241,7 @@ impl Session {
             DriveTarget {
                 id,
                 title: title.to_owned(),
-                kind: "group".into(),
+                kind: if channel { "private_channel" } else { "group" }.into(),
             },
             managed && expected_sender,
         )))
@@ -236,10 +334,7 @@ impl Session {
 
     /// A rejected selection leaves the current target unchanged.
     pub fn drive_select(&mut self, chat: i64) -> Result<DriveTarget> {
-        ensure!(
-            chat <= 0,
-            "Выберите Избранное или группу, которой вы управляете"
-        );
+        ensure!(chat <= 0, "Выберите Избранное, группу или приватный канал");
         let id = if chat == 0 { self.saved } else { chat };
         let target = self.check_target(id)?;
         self.drive_chat = id;

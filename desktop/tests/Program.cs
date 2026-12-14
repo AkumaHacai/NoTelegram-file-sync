@@ -14,6 +14,28 @@ void Check(bool expected)
     if (!expected) throw new Exception("Offline drive contract check failed.");
 }
 
+if(OperatingSystem.IsWindows())
+{
+    var windows=Environment.GetFolderPath(Environment.SpecialFolder.Windows);
+    var drive=Path.GetPathRoot(windows)!;
+    foreach(var dir in new[]{drive, @"D:\",windows,Path.Combine(windows,"System32"),
+        Path.Combine(windows,"System32",".."),Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),
+        Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),Path.GetTempPath(),
+        @"C:\PrOgRaM fIlEs (x86)\app",@"C:\Users\Alice\AppData\Roaming",@"C:\ProgramData\logs",
+        @"D:\$Recycle.Bin",@"C:\System Volume Information",@"C:\Recovery\tools",@"C:\Boot",@"C:\EFI",
+        @"C:\Users\Alice\.ssh\keys",@"\\server\share\Windows",@"C:\Users\Alice\..\.."})
+    {
+        try { FolderSafety.Require(dir); throw new Exception("protected folder allowed: "+dir); }
+        catch(InvalidOperationException ex) when(ex.Message==FolderSafety.Blocked) {}
+    }
+    foreach(var dir in new[]{@"C:\Users\Alice\Documents",@"D:\Windows 11",@"C:\Program Files Backup",@"C:\Data\Windows"})
+        Check(!FolderSafety.Protected(dir));
+    var chosen=Directory.CreateTempSubdirectory("tfs-selection-");
+    try { FolderSafety.Require(chosen.FullName); }
+    finally { chosen.Delete(); }
+    Console.WriteLine("Passed: system folders, profile roots, drive roots, aliases and normal user folders.");
+}
+
 // Pure JSONL fixture. No process, user profile, TDLib or network access.
 const string responses = """
     {"event":"qr","png":"AA=="}
@@ -40,6 +62,37 @@ Check(first.Files.Count == 0 && first.Next == 80);
 var second = await client.ListAsync(first.Next);
 Check(second.Files.Single().CatalogDocument is { Valid:true, Version:"v", Id:75 });
 Check(second.Files.Single().Id == 75 && second.Files.Single().Name == "пример.txt" && second.Next == null);
+{
+    var file=second.Files.Single();
+    var latest=file with{Id=77,Parent=75,Digest=new string('a',64),Version="v2"};
+    var sync=file with{Id=78,Root=78,Tree="Docs/пример.txt"};
+    var next=sync with{Id=79,Root=79};
+    var other=next with{Id=80,Root=80,Tree="Other/пример.txt"};
+    var foreign=next with{Id=81,Mine=false};
+    Check(DriveFile.Latest([file,latest,sync,next,other,foreign]).Select(v=>v.Id).SequenceEqual([77L,79,80,81]));
+    string Page(params DriveFile[] files)=>JsonSerializer.Serialize(new{ok=true,files})+"\n";
+    using var historyRequests=new StringWriter();
+    using var versions=new DriveClient(new StringReader(Page(latest,file)+Page(other,file)+Page(file,latest)+
+        JsonSerializer.Serialize(new{ok=true,file=latest with{Id=82,Parent=77,Version="v3"}})),historyRequests);
+    Check((await versions.HistoryAsync(-7,file)).Select(v=>v.Id).SequenceEqual([77L,75]));
+    for(int i=0;i<2;i++)
+    {
+        try { await versions.HistoryAsync(-7,file); throw new Exception("mixed or unordered history"); }
+        catch(InvalidDataException) {}
+    }
+    Check((await versions.RestoreVersionAsync(-7,latest,file,null)).Id==82);
+    try
+    {
+        await versions.RestoreVersionAsync(-7,latest with{Name="setup.AppX"},file with{Name="setup.AppX"},null);
+        throw new Exception("restricted version accepted without consent");
+    }
+    catch(InvalidDataException) {}
+    var request=JsonSerializer.Deserialize<JsonElement>(historyRequests.ToString().Trim().Split('\n')[^1]);
+    Check(request.GetProperty("op").GetString()=="restoreversion" && request.GetProperty("chat").GetInt64()==-7 &&
+        request.GetProperty("id").GetInt64()==77 && request.GetProperty("source").GetInt64()==75 &&
+        !request.GetProperty("allow_restricted").GetBoolean());
+    Console.WriteLine("Passed: file history, latest projection, chat and parent binding.");
+}
 const string path = @"C:\Мои файлы\файл & тест.txt";
 Check((await client.UploadAsync(path)).Id == 100);
 Check(await client.OpenAsync(75) == "view");
@@ -85,6 +138,12 @@ using var targetClient=new DriveClient(new StringReader("""
     {"ok":true,"path":"read"}
     {"ok":true,"path":"write"}
     {"ok":true,"id":-7,"kind":"channel","title":"Not a group"}
+    {"ok":true,"id":-8,"kind":"group","title":"Photos"}
+    {"ok":true,"id":-9,"kind":"private_channel","title":"Photos"}
+    {"ok":true,"id":-9,"kind":"private_channel","title":"Photos"}
+    {"ok":true,"id":-10,"kind":"group","title":"Wrong type"}
+    {"ok":true,"state":"conflict"}
+    {"ok":true,"state":"unexpected"}
     """),actions);
 Check(!targetClient.DirectoryLoaded);
 var targets=await targetClient.TargetsAsync();
@@ -118,8 +177,24 @@ Check(requests[3].GetProperty("repair").GetBoolean());
 Check(requests[3].GetProperty("folder").GetString()==@"C:\Тест");
 Check(requests[4].GetProperty("query").GetString()=="план 版本" &&
     requests[5].GetProperty("query").GetString()=="план 版本" && requests[5].GetProperty("before").GetInt64()==30);
-try { await targetClient.SelectAsync(-7); throw new Exception("Channel destination accepted"); }
+try { await targetClient.SelectAsync(-7); throw new Exception("Unverified channel accepted"); }
 catch (InvalidDataException) { }
+Check(!Target.ValidTitle(" ") && !Target.ValidTitle("no\u202e") && !Target.ValidTitle("a\u200b") &&
+    Target.ValidTitle(new string('x',128)) && !Target.ValidTitle(new string('x',129)));
+Check((await targetClient.CreateChatAsync(" Photos ",false)).Id==-8);
+var channel=await targetClient.CreateChatAsync("Photos",true);
+Check(channel.Id==-9 && channel.Kind=="private_channel" && await targetClient.SelectAsync(-9)==channel);
+Check((await targetClient.RecoveryGroups()).First()==channel);
+try { await targetClient.CreateChatAsync("Wrong type",true); throw new Exception("Wrong destination created"); }
+catch(InvalidDataException) { }
+Check(await targetClient.FolderStatusAsync(@"C:\Work\Photos",-9)=="conflict");
+try { await targetClient.FolderStatusAsync(@"C:\Work\Photos",-9); throw new Exception("Unknown state accepted"); }
+catch(InvalidDataException) { }
+var creation=actions.ToString().Split('\n',StringSplitOptions.RemoveEmptyEntries)
+    .Select(x=>JsonSerializer.Deserialize<JsonElement>(x)).Where(x=>x.GetProperty("op").GetString()=="createchat").ToArray();
+Check(creation.Length==3 && creation[0].GetProperty("title").GetString()=="Photos" &&
+    !creation[0].GetProperty("channel").GetBoolean() && creation[1].GetProperty("channel").GetBoolean() &&
+    creation.All(x=>x.EnumerateObject().Count()==3));
 Check(!session.Premium);
 using var operations = new StringWriter();
 using var backups = new DriveClient(new StringReader("""
@@ -272,7 +347,16 @@ using var treeClient=new DriveClient(new StringReader("""
 var treePage=await treeClient.ReadTrees(-4,_=>{});
 Check(treePage.Single().Files.Single().Tree=="Test/sub/file.txt");
 var pageRequests=treeLines.ToString().Split('\n',StringSplitOptions.RemoveEmptyEntries).Select(l=>JsonSerializer.Deserialize<JsonElement>(l)).ToList();
-Check(pageRequests.Count==2 && pageRequests[1].GetProperty("before").GetInt64()==42 && pageRequests.All(r=>r.GetProperty("op").GetString()=="treepage" && r.GetProperty("chat").GetInt64()==-4));
+Check(pageRequests.Count==2 && pageRequests[1].GetProperty("before").GetInt64()==42 && pageRequests.All(r=>r.GetProperty("op").GetString()=="treepage" && r.GetProperty("chat").GetInt64()==-4 && r.GetProperty("include_restricted").GetBoolean()));
+var risk=treePage.Single().Files.Single() with {Tree="Test/setup.AppX",Name="setup.AppX"};
+using var readLog=new StringWriter();
+using var readClient=new DriveClient(new StringReader("""{"ok":false,"error":"expected"}"""),readLog);
+try { await readClient.ReadTreeFile(-4,risk,_=>Task.CompletedTask,default,false,false); throw new Exception("unapproved download"); }
+catch(InvalidDataException) {}
+Check(readLog.ToString().Length==0);
+try { await readClient.ReadTreeFile(-4,risk,_=>Task.CompletedTask,default,false,true); throw new Exception(); }
+catch(InvalidOperationException ex) when(ex.Message=="expected") {}
+Check(JsonSerializer.Deserialize<JsonElement>(readLog.ToString()).GetProperty("allow_restricted").GetBoolean());
 Console.WriteLine("Passed: recover across empty history pages with an independent destination.");
 
 
