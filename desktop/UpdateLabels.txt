@@ -1,0 +1,17 @@
+Проверить обновления|Check for updates|بررسی به‌روزرسانی‌ها|检查更新
+Проверяем обновления…|Checking for updates…|در حال بررسی به‌روزرسانی‌ها…|正在检查更新…
+Доступно обновление|Update available|به‌روزرسانی موجود است|有可用更新
+Обновления NoTFS|NoTFS updates|به‌روزرسانی‌های NoTFS|NoTFS 更新
+Установлена версия {0}.|Version {0} is installed.|نسخهٔ {0} نصب شده است.|已安装版本 {0}。
+Установить обновление ({0})? После скачивания NoTFS закроется и запустит установщик Windows.|Install this update ({0})? Once the download finishes, NoTFS will close and start Windows Installer.|این به‌روزرسانی ({0}) نصب شود؟ پس از دانلود، NoTFS بسته می‌شود و نصب‌کنندهٔ ویندوز اجرا خواهد شد.|要安装此更新（{0}）吗？下载完成后，NoTFS 将关闭并启动 Windows 安装程序。
+Переносная копия останется в своей папке. Установленная версия появится в меню «Пуск».|Your portable copy will stay in its folder. The installed version will appear in the Start menu.|نسخهٔ قابل حمل در پوشهٔ خودش می‌ماند. نسخهٔ نصب‌شده در منوی شروع نمایش داده می‌شود.|便携版将保留在原文件夹中。安装的版本将显示在“开始”菜单中。
+Открыть на GitHub|Open on GitHub|باز کردن در GitHub|在 GitHub 上打开
+Пропустить версию|Skip this version|رد کردن این نسخه|跳过此版本
+Позже|Later|بعداً|稍后
+Установить|Install|نصب|安装
+У вас последняя версия NoTFS.|NoTFS is up to date.|آخرین نسخهٔ NoTFS را دارید.|NoTFS 已是最新版本。
+Не удалось проверить обновления. Проверьте подключение к интернету и доступ к репозиторию на GitHub.|Couldn’t check for updates. Check your internet connection and access to the GitHub repository.|بررسی به‌روزرسانی ممکن نشد. اتصال اینترنت و دسترسی به مخزن GitHub را بررسی کنید.|无法检查更新。请检查网络连接以及您是否有权访问 GitHub 仓库。
+Автоматическая установка недоступна. Скачайте подходящий файл на GitHub.|Automatic installation is unavailable. Download the file for your PC from GitHub.|نصب خودکار ممکن نیست. فایل مناسب رایانهٔ خود را از GitHub دانلود کنید.|无法自动安装。请从 GitHub 下载适合此电脑的文件。
+Скачиваем обновление…|Downloading update…|در حال دانلود به‌روزرسانی…|正在下载更新…
+Не удалось скачать или проверить установщик. Скачайте обновление с GitHub.|Couldn’t download or verify the installer. Download the update from GitHub.|دانلود یا بررسی نصب‌کننده ممکن نشد. به‌روزرسانی را از GitHub دانلود کنید.|无法下载或验证安装程序。请从 GitHub 下载更新。
+Не удалось запустить установщик. Скачайте обновление с GitHub.|Couldn’t start the installer. Download the update from GitHub.|اجرای نصب‌کننده ممکن نشد. به‌روزرسانی را از GitHub دانلود کنید.|无法启动安装程序。请从 GitHub 下载更新。

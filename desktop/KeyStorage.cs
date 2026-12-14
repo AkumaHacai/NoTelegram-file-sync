@@ -74,6 +74,7 @@ public sealed partial class MainWindow
         panel.Children.Add(actions);
         var popup=new Flyout{Content=new ScrollViewer{MaxHeight=Math.Min(510,PageRoot.XamlRoot.Size.Height-80),Content=panel,
             HorizontalScrollBarVisibility=ScrollBarVisibility.Disabled,Padding=new Thickness(0,0,10,0)}};
+        panel.Children.Add(UpdateSettingsControl(popup));
         cancel.Click+=(_,_)=>popup.Hide();
         apply.Click+=(_,_)=>
         {

@@ -32,18 +32,34 @@ jobs:
           $msi = Get-Item *.msi
           $sha = (Get-FileHash $msi).Hash
           if ((Get-Content SHA256SUMS.txt) -notcontains "$sha  $($msi.Name)") { throw 'Checksum mismatch' }
-      - name: Install, start without an account, and uninstall
+          # Exercise the actual upgrade path on a disposable runner when a previous package exists.
+          $releases = gh release list --repo "$env:GITHUB_REPOSITORY" --exclude-drafts --exclude-pre-releases --json tagName | ConvertFrom-Json
+          if ($LASTEXITCODE) { throw 'Cannot list releases' }
+          $older = $releases.tagName | Where-Object { $_ -match '^v\d+\.\d+\.\d+$' -and [version]$_.Substring(1) -lt [version]$env:TAG.Substring(1) } |
+            Sort-Object { [version]$_.Substring(1) } -Descending | Select-Object -First 1
+          if ($older) {
+            gh release download $older --repo "$env:GITHUB_REPOSITORY" -D previous -p '*-win-${{ matrix.arch }}.msi' -p SHA256SUMS.txt
+            if ($LASTEXITCODE) { throw 'Cannot download previous installer' }
+            $old = Get-Item previous/*.msi
+            if ((Get-Content previous/SHA256SUMS.txt) -notcontains "$((Get-FileHash $old).Hash)  $($old.Name)") { throw 'Previous installer checksum mismatch' }
+          }
+      - name: Install, upgrade, start without an account, and uninstall
         shell: pwsh
         run: |
           if ([Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString() -ne '${{ matrix.arch }}') { throw 'Wrong runner CPU' }
           $msi = (Get-Item *.msi).FullName
           $app = "$env:LOCALAPPDATA\Programs\NoTFS"
-          function Invoke-TfsMsi([string]$action) {
-            $p = Start-Process msiexec.exe -ArgumentList "/$action `"$msi`" /qn /norestart /l*v setup.log" -Wait -PassThru -WindowStyle Hidden
+          function Invoke-TfsMsi([string]$action, [string]$package=$msi, [string]$ui='/qn') {
+            $p = Start-Process msiexec.exe -ArgumentList "/$action `"$package`" $ui /norestart /l*v setup.log" -Wait -PassThru -WindowStyle Hidden
             if ($p.ExitCode) { Get-Content setup.log -Tail 60; throw "MSI returned $($p.ExitCode)" }
           }
-          Invoke-TfsMsi i
+          if (Test-Path previous/*.msi) {
+            Invoke-TfsMsi i (Get-Item previous/*.msi).FullName
+            Invoke-TfsMsi i $msi '/passive'
+          } else { Invoke-TfsMsi i }
           try {
+            $version = [Reflection.AssemblyName]::GetAssemblyName("$app\TfsDesktop.dll").Version.ToString(3)
+            if ((Split-Path -Leaf $msi) -ne "NoTFS-$version-win-${{ matrix.arch }}.msi") { throw 'Wrong installed version' }
             $env:TFS_TDJSON = "$app\tdlib\tdjson.dll"
             & "$app\tfs.exe" telegram inspect
             if ($LASTEXITCODE) { throw 'TDLib check failed' }

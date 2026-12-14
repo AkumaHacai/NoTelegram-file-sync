@@ -173,6 +173,11 @@ public sealed partial class MainWindow
     // Smoke only. Exercise the same selection and translations as a real listing.
     private void CheckBackupActions()
     {
+        var offer=UpdateDialog(new(new(99,0,0),new("test.msi",70_000_000,null)));
+        if (offer.DefaultButton!=ContentDialogButton.Close || offer.PrimaryButtonText!=T("Установить") ||
+            offer.SecondaryButtonText!=T("Пропустить версию") || offer.CloseButtonText!=T("Позже") ||
+            UpdateDialog(null).PrimaryButtonText!="" || UpdateDialog(new(new(99,0,0),null)).PrimaryButtonText!="")
+            throw new InvalidDataException("Unsafe update default or missing manual fallback");
         if (UploadButton.Visibility != Visibility.Visible || BackupButton.Visibility != Visibility.Collapsed)
             throw new InvalidDataException("Both toolbar commands visible on startup");
         if (!Equals(OpenButton.Content, T("Открыть")) || SelectionPanel.Visibility != Visibility.Visible ||

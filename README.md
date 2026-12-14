@@ -10,6 +10,8 @@
 
 [Download the installer or portable ZIP](https://github.com/AkumaHacai/NoTelegram-file-sync/releases/latest). Choose x64 for Intel or AMD and ARM64 for Windows on Arm. The builds are unsigned. Compare the SHA-256 hash with `SHA256SUMS.txt` before running the MSI or extracting the entire ZIP. Launch **NotTelegram File Sync** from Start or run `TfsDesktop.exe` from the extracted folder.
 
+Starting with 0.3.0, NoTFS checks public GitHub releases at startup. Choose **Install**, **Open on GitHub**, **Skip this version** or **Later**. **Settings → Check for updates** also shows skipped releases. To stay portable, download the ZIP manually. The Install button uses the MSI.
+
 [Get started](#get-started) · [Restore a backup](#restore-a-backup) · [Test results](docs/status.md) · [Russian user guide](docs/desktop.md)
 
 > Start with copies of a few files. Keep an independent backup. Ordinary uploads, sync and files on demand expose contents and relative paths to the destination chat. Only **Backups** encrypts the snapshot before upload.

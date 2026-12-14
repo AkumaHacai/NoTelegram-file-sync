@@ -14,7 +14,7 @@ internal static class Locale
     private static Dictionary<string,string[]> Load()
     {
         var text = new Dictionary<string,string[]>();
-        foreach (var name in new[] {"Labels","Translations","ManagerLabels","StorageLabels","CloudLabels"})
+        foreach (var name in new[] {"Labels","Translations","ManagerLabels","StorageLabels","CloudLabels","UpdateLabels"})
         {
             using var input = new StreamReader(typeof(Locale).Assembly.GetManifestResourceStream($"TfsDesktop.{name}.txt")!);
             while (input.ReadLine() is { } line)
@@ -127,6 +127,8 @@ public sealed partial class MainWindow
         Files.FlowDirection=NameHeading.FlowDirection=SizeHeading.FlowDirection=dir;
         StatusHeading.FlowDirection=DateHeading.FlowDirection=dir;
         foreach(var label in _labels) label();
+        UpdateSettingsRow.Children.Clear();
+        UpdateSettingsRow.Children.Add(UpdateSettingsControl(null));
         RenderQueue();
         Status.IsOpen=false;
         if (!App.Smoke && !App.Preview) UpdateSettings();

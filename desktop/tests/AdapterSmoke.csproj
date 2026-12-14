@@ -12,5 +12,6 @@
     <Compile Include="../TransferQueue.cs" Link="TransferQueue.cs" />
     <Compile Include="../DriveClient.cs" Link="DriveClient.cs" />
     <Compile Include="../DriveLinks.cs" Link="DriveLinks.cs" />
+    <Compile Include="../Updates.cs" Link="Updates.cs" />
   </ItemGroup>
 </Project>

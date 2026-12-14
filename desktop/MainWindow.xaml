@@ -123,6 +123,7 @@
                         </StackPanel>
                         <Button Grid.Column="1" Style="{StaticResource Primary}" Content="Продолжить вход" Click="BeginLogin"/>
                     </Grid>
+                    <StackPanel x:Name="UpdateSettingsRow"/>
                 </StackPanel>
                 <StackPanel x:Name="Authentication" Visibility="Collapsed" Width="448" Spacing="16">
                     <TextBlock Text="Вход в Telegram" Style="{StaticResource Heading}" HorizontalAlignment="Center"/>

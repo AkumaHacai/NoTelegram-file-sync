@@ -67,6 +67,7 @@ public sealed partial class MainWindow : Window
             DispatcherQueue.TryEnqueue(Close);
         };
         Closed += (_, _) => { _dismissStatus.Stop(); StopSync(all:true); foreach(var space in _spaces.Values) space.Dispose(); foreach(var tree in _trees.Values) tree.Dispose(); _client?.Dispose(); };
+        Closed += (_, _) => _updateLifetime.Cancel();
         _transfers.Changed+=RenderQueue;
         _transfers.Describe=ex=>DriveClient.Display(T(ErrorMessage(ex)));
         SetupLanguage();

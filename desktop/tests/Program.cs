@@ -8,6 +8,7 @@ if(args is ["--read-fixture",var fixture])
 }
 
 if(args.Contains("--cloud-native")) { await NativeTest.Run(); await TreeTest.Run(); await ProviderTest.Run(); return; }
+await UpdateTest.Run();
 
 void Check(bool expected)
 {

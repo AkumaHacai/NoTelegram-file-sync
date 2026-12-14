@@ -10,6 +10,8 @@ NotTelegram File Sync（NoTFS）是用 Rust、TDLib 和 WinUI 3 开发的非官�
 
 [下载 MSI 安装包或 ZIP 便携版](https://github.com/AkumaHacai/NoTelegram-file-sync/releases/latest)。Intel 和 AMD 电脑请选择 x64，Windows on Arm 请选择 ARM64。文件未签名，请先对照 `SHA256SUMS.txt` 核对 SHA-256。安装后从开始菜单启动，或将 ZIP 完整解压后运行 `TfsDesktop.exe`。
 
+从 0.3.0 版开始，NoTFS 会在启动时检查 GitHub 上的公开正式版本。你可以选择安装更新、在 GitHub 上打开、跳过此版本或稍后处理。通过**设置 → 检查更新**也能查看已跳过的版本。要继续使用便携版，请手动下载 ZIP。
+
 请先用几个文件的副本试用，并独立保存重要数据。普通上传、同步和按需下载不会额外加密文件。群成员可以看到文件内容和相对路径。只有备份模式会在上传前加密快照。
 
 | 目标 | 操作 |

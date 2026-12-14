@@ -18,6 +18,9 @@ public partial class App : Application
     [DllImport("user32.dll", CharSet = CharSet.Unicode)]
     private static extern int MessageBox(nint owner, string message, string title, uint flags);
 
+    internal static void InstallerFailed() =>
+        MessageBox(0,Locale.T("Не удалось запустить установщик. Скачайте обновление с GitHub."),"NotTelegram File Sync",0x10);
+
     internal static void Record(string message)
     {
         if (Smoke) File.AppendAllText(LogPath, message + Environment.NewLine);
@@ -87,7 +90,11 @@ public partial class App : Application
             }
             _window.Activate();
             if (path.Length > 0) _window.ReceivePath(path);
-            if(!Smoke && !Preview) _window.ResumeOnLaunch();
+            if(!Smoke && !Preview)
+            {
+                _window.ResumeOnLaunch();
+                _ = _window.CheckUpdates();
+            }
             Record("Window activated");
         }
         catch (Exception ex) { StartupFailure(ex); }
