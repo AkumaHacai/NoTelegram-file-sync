@@ -446,8 +446,30 @@ pub(super) fn single_link(file: &File) -> Result<bool> {
 // Separate from the normal catalog: a shared original never grants ownership.
 // Commit to the exact author, chat, revision and complete caption at discovery.
 pub(super) fn recovery_item(file: &DriveFile, author: i64) -> Option<Value> {
+    // Shared history can come from another sender. Keep existing private
+    // cloud leases readable even if a type is excluded from a shared tree.
     let rev = parse_revision(file, file.chat_id)?;
     let path = sync::recovery_path(file);
+    let blocked = |part: &str| {
+        part.rsplit_once('.').is_some_and(|(_, ext)| {
+            matches!(
+                ext.to_ascii_lowercase().as_str(),
+                "appx"
+                    | "appxbundle"
+                    | "msixbundle"
+                    | "msp"
+                    | "mst"
+                    | "wsc"
+                    | "xll"
+                    | "settingcontent-ms"
+                    | "searchconnector-ms"
+                    | "diagcab"
+            )
+        })
+    };
+    if path.unwrap_or(&file.name).split('/').any(blocked) {
+        return None;
+    }
     let digest = if let Some(digest) = rev.digest {
         digest
     } else {

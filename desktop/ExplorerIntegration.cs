@@ -54,16 +54,31 @@ internal static class ExplorerIntegration
 
     private static string Icon => Path.Combine(AppContext.BaseDirectory, "Brand", "NotTelegramFileSync.ico");
 
-    // Only migrate a registration owned by this exact installation.
+    // A portable build must never take the installed application's verbs.
+    internal static bool CanRepair(string exe,string? command,string installDir)
+    {
+        if(string.Equals(command,Command(exe,"Directory"),StringComparison.OrdinalIgnoreCase)) return true;
+        if(!string.Equals(exe,Path.Combine(installDir,"TfsDesktop.exe"),StringComparison.OrdinalIgnoreCase)
+            || command==null || !command.StartsWith('"')) return false;
+        int end=command.IndexOf('"',1);
+        if(end<=1) return false;
+        var previous=command[1..end];
+        return LocalPath(previous) && Path.GetFileName(previous).Equals("TfsDesktop.exe",StringComparison.OrdinalIgnoreCase)
+            && command==Command(previous,"Directory");
+    }
+
     internal static void Repair(string fileLabel, string folderLabel)
     {
         if (!Installed) return;
         using var owner = Registry.CurrentUser.OpenSubKey(Verb("Directory") + @"\command");
-        if (!string.Equals(owner?.GetValue("") as string, Command(Exe,"Directory"), StringComparison.OrdinalIgnoreCase)) return;
+        var command=owner?.GetValue("") as string;
+        var installDir=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"Programs","NoTFS");
+        if (!CanRepair(Exe,command,installDir)) return;
         using var oldIcon = Registry.CurrentUser.OpenSubKey(ClassKey + @"\DefaultIcon");
         using var desktop = Registry.CurrentUser.OpenSubKey(Verb("DesktopBackground"));
         using var link = Registry.CurrentUser.OpenSubKey(OpenLink);
-        if (oldIcon?.GetValue("") as string != Icon + ",0" || desktop?.GetValue("") as string != folderLabel
+        if (!string.Equals(command, Command(Exe,"Directory"), StringComparison.OrdinalIgnoreCase)
+            || oldIcon?.GetValue("") as string != Icon + ",0" || desktop?.GetValue("") as string != folderLabel
             || !string.Equals(link?.GetValue("") as string, Browse, StringComparison.OrdinalIgnoreCase))
             Set(true, fileLabel, folderLabel);
     }

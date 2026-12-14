@@ -32,7 +32,8 @@ internal sealed class TransferJob(long chat,string chatTitle,string title,Action
         {
             if(State!=TransferState.Running) return;
             Detail=detail;
-            Percent=percent is double p ? Math.Clamp(p,0,100) : null;
+            // Bytes can arrive before validation and handoff to Windows finish.
+            Percent=percent is double p ? Math.Clamp(p,0,99) : null;
             changed();
         }
         OnOwner(Apply);

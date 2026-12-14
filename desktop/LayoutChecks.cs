@@ -26,6 +26,12 @@ public sealed partial class MainWindow
     private void CheckLoadingGeometry()
     {
         if (!App.Smoke || _client != null) throw new InvalidOperationException("Expected offline smoke mode");
+        const string installed=@"C:\Programs\NoTFS", portable=@"D:\out\TfsDesktop.exe";
+        var exe=Path.Combine(installed,"TfsDesktop.exe");
+        if(!ExplorerIntegration.CanRepair(exe,ExplorerIntegration.Command(portable,"Directory"),installed) ||
+            ExplorerIntegration.CanRepair(portable,ExplorerIntegration.Command(exe,"Directory"),installed) ||
+            ExplorerIntegration.CanRepair(exe,ExplorerIntegration.Command(@"D:\other.exe","Directory"),installed))
+            throw new InvalidOperationException("Explorer command ownership");
         var target = new Target(-999, "Studio", "group");
         var oldTitle = TargetTitle.Text;
         var oldCount = Files.Items.Count;

@@ -91,6 +91,7 @@ internal sealed class CloudConnection : IDisposable
                         int n=(int)Math.Min(count-done,buffer.Length);
                         await file.ReadExactlyAsync(buffer.AsMemory(0,n),token.Token);
                         token.Token.ThrowIfCancellationRequested();
+                        TransferJob.Current.Value?.Token.ThrowIfCancellationRequested();
                         Transfer(info,range.Offset+done,n,pin.AddrOfPinnedObject());
                         Interlocked.Add(ref done,n);
                     }

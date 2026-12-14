@@ -33,11 +33,16 @@ internal sealed record DriveLink(string Profile, long Chat, long Message)
         if (File.GetAttributes(folder).HasFlag(FileAttributes.ReparsePoint)) throw new IOException();
     }
 
-    internal static bool SafeDocument(string name) =>
+    // Older catalogs still need to serve existing placeholders after policy changes.
+    internal static bool ValidCatalogName(string name) =>
         TreePlan.SafeSegment(name) && !name.Equals("desktop.ini",StringComparison.OrdinalIgnoreCase) &&
         !name.Any(c=>char.GetUnicodeCategory(c)==System.Globalization.UnicodeCategory.Format) &&
         Path.GetExtension(name).ToLowerInvariant() is not (".wsf" or ".wsh" or ".jse" or ".vbe" or ".msc"
             or ".msix" or ".appinstaller" or ".psm1" or ".sct" or ".gadget" or ".application" or ".chm");
+
+    internal static bool SafeDocument(string name) => ValidCatalogName(name) &&
+        Path.GetExtension(name).ToLowerInvariant() is not (".appx" or ".appxbundle" or ".msixbundle" or ".msp" or ".mst" or ".wsc" or ".xll"
+            or ".settingcontent-ms" or ".searchconnector-ms" or ".diagcab");
 
     private static DriveLink? Legacy(string root,string path)
     {

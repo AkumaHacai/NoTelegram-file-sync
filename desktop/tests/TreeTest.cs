@@ -20,6 +20,11 @@ internal static class TreeTest
             try {TreePlan.Build(-55,[one with{Tree=path}]);throw new Exception("bad path");}
             catch(InvalidDataException){}
         }
+        foreach(var name in new[]{"setup.MSIXBUNDLE","installer.AppX","view.settingcontent-ms","sheet.xll"})
+        {
+            try { TreePlan.Build(-55,[one with{Name=name,Tree="Test/"+name}]); throw new Exception("unsafe document"); }
+            catch(InvalidDataException){}
+        }
         int reads=0;
         var source=Path.Combine(temp.FullName,"content");
         File.WriteAllText(source,"abc");

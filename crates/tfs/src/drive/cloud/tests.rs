@@ -303,7 +303,16 @@ fn shared_tree_is_read_only_scoped_and_path_checked() {
     assert_ne!(item["token"], recovery_item(&doc, 56).unwrap()["token"]);
     assert!(sync::tree_path(&doc).is_none());
     assert!(revision(&doc, -7).is_none());
-    for name in ["script.wsf", "test.jse", "test.msix", "document.chm"] {
+    for name in [
+        "script.wsf",
+        "test.jse",
+        "test.msix",
+        "document.chm",
+        "setup.MSIXBUNDLE",
+        "setup.AppX",
+        "view.settingcontent-ms",
+        "code.xll",
+    ] {
         let unsafe_file = DriveFile {
             name: name.into(),
             caption: format!("#TFS1 {hash}\nTest/{name}"),
@@ -317,6 +326,7 @@ fn shared_tree_is_read_only_scoped_and_path_checked() {
         "Test/other.txt",
         "Test/CON/Тест.txt",
         "Test/desktop.ini/Тест.txt",
+        "Test/bad.Appx/Тест.txt",
     ] {
         doc.caption = format!("#TFS1 {hash}\n{path}");
         assert!(recovery_item(&doc, 55).is_none());

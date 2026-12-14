@@ -235,7 +235,17 @@ Check(sentCloud.Select(x=>x.GetProperty("op").GetString()).SequenceEqual(["cloud
 Check(sentCloud.All(x=>x.GetProperty("chat").GetInt64()==-4));
 Check(!sentCloud[1].GetProperty("fresh").GetBoolean() && sentCloud[2].GetProperty("fresh").GetBoolean());
 Check(sentCloud.Skip(1).All(x=>x.GetProperty("id").GetInt64()==42 && x.GetProperty("version").GetString()=="x"));
-Console.WriteLine("Passed: cloud document version binding and strict read-back mode.");
+// A well-formed lease still needs release if its filename is unexpected.
+var wrongLease=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+    "TFS-Telegram","cloud-test","other.txt");
+using var leaseLog=new StringWriter();
+using var badLease=new DriveClient(new StringReader(JsonSerializer.Serialize(new{ok=true,path=wrongLease})+
+    "\n{\"ok\":true}\n"),leaseLog);
+badLease.ObserveProvider=protocol.ObserveProvider;
+try { await new DriveClient.CloudStore(badLease,-4,false).Read(firstDoc,_=>throw new Exception(),default); throw new Exception(); }
+catch(InvalidDataException){}
+Check(leaseLog.ToString().Contains("\"op\":\"cloudrelease\"") && observed.Jobs.Last().State==TransferState.Failed);
+Console.WriteLine("Passed: cloud document version binding, lease cleanup and strict read-back mode.");
 
 
 using var importLines = new StringWriter();
@@ -310,6 +320,11 @@ internal static class QueueTests
         if(first.State!=TransferState.Cancelled || skipped.State!=TransferState.Cancelled ||
             next.State!=TransferState.Succeeded || requests.Count!=2 || requests[0].GetProperty("chat").GetInt64()!=-5 ||
             requests[1].GetProperty("chat").GetInt64()!=0 || signal.WaitOne(0)) throw new Exception("Wrong destination or leaked cancellation");
+        var handoff=queue.Observe(-5,"A","download");
+        handoff.Report("received",100);
+        if(handoff.Percent!=99 || !handoff.Active) throw new Exception("Premature completion");
+        handoff.Finish(TransferState.Succeeded);
+        if(handoff.Percent!=100 || handoff.Active) throw new Exception("Missing completion");
         var late=queue.Enqueue(-5,"A","committed",job=>{queue.Cancel(job);return Task.CompletedTask;});
         if(late.State!=TransferState.Succeeded) throw new Exception("Late cancel masked a committed send");
         for(int i=0;i<35;i++) queue.Enqueue(-5,"A","history",_=>Task.CompletedTask);

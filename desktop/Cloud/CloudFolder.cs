@@ -12,6 +12,7 @@ internal sealed partial class CloudFolder : IDisposable
     internal sealed record Entry(string Name,CloudDoc Doc,CloudDoc? Pending=null,string? Snapshot=null);
     private readonly Dictionary<string,Entry> files=new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<string,CloudDoc> identities=new();
+    private readonly Dictionary<long,Entry> catalogEntries=[];
     private readonly SemaphoreSlim operations=new(1,1);
     private readonly CancellationTokenSource stop=new();
     private readonly string scope, manifest;
@@ -72,6 +73,14 @@ internal sealed partial class CloudFolder : IDisposable
             if(recover) ReplaceFile(manifest,JsonSerializer.SerializeToUtf8Bytes(files.Values));
             else if(!File.Exists(manifest)) Persist();
             else if(!File.Exists(Mirror)) ReplaceFile(Mirror,File.ReadAllBytes(manifest));
+            // A crash can leave a committed catalog before Windows created its files.
+            if(catalog && resume)
+                foreach(var entry in files.Values)
+                {
+                    if(!DriveLink.SafeDocument(entry.Name) || Path.Exists(Path.Combine(Root,entry.Name))) continue;
+                    try { EnsurePlaceholder(entry); }
+                    catch(Exception ex) when(ex is IOException or UnauthorizedAccessException) { status(ex); }
+                }
         }
         catch { connection.Dispose(); throw; }
     }
@@ -80,6 +89,7 @@ internal sealed partial class CloudFolder : IDisposable
         FormattableString.Invariant($"tfs1/{scope}/{doc.Root}/{doc.Id}/{doc.Version}"))));
     private void Remember(Entry entry)
     {
+        if(catalog) catalogEntries.Add(entry.Doc.Id,entry);
         identities[Key(entry.Doc)]=entry.Doc;
         if(entry.Pending!=null) identities[Key(entry.Pending)]=entry.Pending;
     }
@@ -92,9 +102,11 @@ internal sealed partial class CloudFolder : IDisposable
         if(input.Length>MaxIndex) throw new InvalidDataException();
         var entries=JsonSerializer.Deserialize<Entry[]>(input) ?? throw new InvalidDataException();
         HashSet<string> seen=new(StringComparer.OrdinalIgnoreCase);
+        HashSet<long> ids=[];
         foreach(var entry in entries)
         {
             if(entry?.Doc?.Valid!=true || string.IsNullOrEmpty(entry.Name) || !ValidEntry(entry) || !seen.Add(entry.Name) ||
+                catalog && !ids.Add(entry.Doc.Id) ||
                 entry.Pending is {} pending && (!pending.Valid || pending.Root!=entry.Doc.Root ||
                     pending.Parent!=entry.Doc.Id || pending.Name!=entry.Doc.Name || entry.Snapshot?.Length!=64))
                 throw new InvalidDataException();
@@ -140,8 +152,8 @@ internal sealed partial class CloudFolder : IDisposable
         return store.Read(doc,consume,cancel,fresh:false);
     }
 
-    private bool ValidEntry(Entry entry) => catalog ? DriveLink.SafeDocument(entry.Name) &&
-        DriveLink.SafeDocument(entry.Doc.Name) && entry.Pending==null &&
+    private bool ValidEntry(Entry entry) => catalog ? DriveLink.ValidCatalogName(entry.Name) &&
+        DriveLink.ValidCatalogName(entry.Doc.Name) && entry.Pending==null &&
         Path.GetExtension(entry.Name).Equals(Path.GetExtension(entry.Doc.Name),StringComparison.OrdinalIgnoreCase) :
         !SelectedFolder ? CloudDoc.ValidName(entry.Name) :
         entry.Name.Split('/').All(CloudDoc.ValidName) && Path.GetFileName(entry.Name)==entry.Doc.Name;
@@ -290,10 +302,11 @@ internal sealed partial class CloudFolder : IDisposable
         {
             // The chat listing already contains validated projection metadata.
             // Searching for one old message must not walk the chat history again.
-            var projection=pageFiles?.Select(f=>f.CatalogDocument).OfType<CloudDoc>().ToList();
-            if(catalog && projection==null) throw new ArgumentNullException(nameof(pageFiles));
+            if(catalog!=(pageFiles!=null)) throw new ArgumentException(nameof(pageFiles));
+            var projection=pageFiles?.Select(f=>f.CatalogDocument).OfType<CloudDoc>()
+                .Where(d=>d.Valid && DriveLink.SafeDocument(d.Name)).DistinctBy(d=>d.Id).ToList();
             if(!more){ cursor=null; pagination.Clear(); }
-            var known=files.Values.GroupBy(x=>x.Doc.Root).ToDictionary(g=>g.Key,g=>g.Max(x=>x.Pending?.Id ?? x.Doc.Id));
+            var known=catalog ? null : files.Values.GroupBy(x=>x.Doc.Root).ToDictionary(g=>g.Key,g=>g.Max(x=>x.Pending?.Id ?? x.Doc.Id));
             var additions=new Dictionary<string,Entry>(StringComparer.OrdinalIgnoreCase);
             for(int page=0;page<4;page++)
             {
@@ -301,8 +314,8 @@ internal sealed partial class CloudFolder : IDisposable
                 var result=projection!=null ? new CloudPage(projection,null) : await store.List(cursor);
                 foreach(var doc in result.Files.OrderByDescending(f=>f.Id))
                 {
-                    if(!doc.Valid || known.GetValueOrDefault(doc.Root)>=doc.Id ||
-                        catalog && !DriveLink.SafeDocument(doc.Name)) continue;
+                    if(catalog ? catalogEntries.ContainsKey(doc.Id) :
+                        !doc.Valid || known!.GetValueOrDefault(doc.Root)>=doc.Id) continue;
                     string name=doc.Name;
                     // Retain both versions if a different device has advanced the
                     // remote head. Do not rewrite bytes of a local open file.
@@ -315,7 +328,7 @@ internal sealed partial class CloudFolder : IDisposable
                     }
                     var entry=new Entry(name,doc);
                     additions.Add(name,entry);
-                    known[doc.Root]=doc.Id;
+                    if(known!=null) known[doc.Root]=doc.Id;
                 }
                 cursor=result.Next;
                 if(cursor is null) break;
@@ -334,18 +347,26 @@ internal sealed partial class CloudFolder : IDisposable
                 }
                 foreach(var entry in additions.Values) Remember(entry);
             }
-            foreach(var file in files.Values)
+            // A search should not probe every previously indexed path on disk.
+            IEnumerable<Entry> requested=projection==null ? files.Values :
+                projection.Where(d=>catalogEntries.ContainsKey(d.Id)).Select(d=>catalogEntries[d.Id]);
+            foreach(var file in requested)
             {
                 stop.Token.ThrowIfCancellationRequested();
-                string path=Path.Combine(Root,file.Name);
-                if(file.Pending!=null) continue;
-                bool exists=Path.Exists(path);
-                if(!exists) CloudNative.Create(Root,file.Name,Key(file.Doc),file.Doc.Size,file.Doc.Date);
-                if(catalog && (!exists || File.GetAttributes(path).HasFlag(FileAttributes.Offline)))
-                    CloudNative.RestoreCatalogDate(path,Key(file.Doc),file.Doc.Date);
+                EnsurePlaceholder(file);
             }
         }
         finally { operations.Release(); }
+    }
+
+    private void EnsurePlaceholder(Entry file)
+    {
+        string path=Path.Combine(Root,file.Name);
+        if(file.Pending!=null) return;
+        bool exists=Path.Exists(path);
+        if(!exists) CloudNative.Create(Root,file.Name,Key(file.Doc),file.Doc.Size,file.Doc.Date);
+        if(catalog && (!exists || File.GetAttributes(path).HasFlag(FileAttributes.Offline)))
+            CloudNative.RestoreCatalogDate(path,Key(file.Doc),file.Doc.Date);
     }
 
     internal bool Projected(long id)
@@ -353,9 +374,11 @@ internal sealed partial class CloudFolder : IDisposable
         if(!catalog || !operations.Wait(0)) return false;
         try
         {
-            var entry=files.Values.FirstOrDefault(e=>e.Doc.Id==id);
-            return entry!=null && CloudNative.Inspect(Path.Combine(Root,entry.Name)).Identity==Key(entry.Doc);
+            if(!catalogEntries.TryGetValue(id,out var entry)) return false;
+            var state=CloudNative.Inspect(Path.Combine(Root,entry.Name));
+            return state.InSync && state.Size==entry.Doc.Size && state.Identity==Key(entry.Doc);
         }
+        catch(Exception ex) when(ex is IOException or UnauthorizedAccessException) { return false; }
         finally { operations.Release(); }
     }
 

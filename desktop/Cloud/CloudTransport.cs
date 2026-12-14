@@ -43,13 +43,16 @@ internal sealed partial class DriveClient
             return result.Deserialize<CloudPage>(Json) ?? throw new InvalidDataException();
         }
 
-        private string Lease(JsonElement response,CloudDoc doc)
+        private string Lease(JsonElement response)
         {
             var raw=response.GetProperty("path").GetString() ?? throw new InvalidDataException();
-            var path=CheckedTemporaryPath(raw,test,"cloud-");
+            return CheckedTemporaryPath(raw,test,"cloud-");
+        }
+
+        private static void CheckLease(string path,CloudDoc doc)
+        {
             if(Path.GetFileName(path)!=doc.Name || File.GetAttributes(Path.GetDirectoryName(path)!).HasFlag(FileAttributes.ReparsePoint))
                 throw new InvalidDataException();
-            return path;
         }
 
         private static CloudDoc Document(JsonElement response)
@@ -65,9 +68,10 @@ internal sealed partial class DriveClient
             owner.Provider(chat,doc.Name,false,async ()=>
         {
             var result=await owner.RequestAsync(new {op="cloudget",chat,id=doc.Id,version=doc.Version,fresh},cancel);
-            var path=Lease(result,doc);
+            var path=Lease(result);
             try
             {
+                CheckLease(path,doc);
                 cancel.ThrowIfCancellationRequested();
                 if(Document(result)!=doc || File.GetAttributes(path).HasFlag(FileAttributes.ReparsePoint) ||
                     new FileInfo(path).Length!=doc.Size) throw new InvalidDataException();
@@ -82,9 +86,10 @@ internal sealed partial class DriveClient
             owner.Provider(chat,doc.Name,true,async ()=>
         {
             var result=await owner.RequestAsync(new {op="cloudstage",chat,id=doc.Id,version=doc.Version},cancel);
-            string path=Lease(result,doc);
+            string path=Lease(result);
             try
             {
+                CheckLease(path,doc);
                 cancel.ThrowIfCancellationRequested();
                 await produce(path);
                 var sent=Document(await owner.RequestAsync(new {op="cloudput",chat,id=doc.Id,version=doc.Version,path},cancel));

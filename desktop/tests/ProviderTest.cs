@@ -7,7 +7,7 @@ internal sealed class ProviderTest(string temp) : ICloudStore
     private string parent="nested";
     private byte[] content="hello"u8.ToArray();
     private bool corrupt,unavailable;
-    private int uploads,downloads,imports;
+    private int uploads,downloads,imports,lists;
     public Task<CloudImports> Import(string folder,string[] paths,CancellationToken cancel,Action<SyncUpdate> progress)
     {
         if(paths.Length!=1 || paths[0]!=parent+"/"+head.Name) throw new Exception("unexpected import");
@@ -17,9 +17,13 @@ internal sealed class ProviderTest(string temp) : ICloudStore
     }
     private Action? duringSave;
     private Func<Task>? afterSend;
-    public Task<CloudPage> List(long? before) => Task.FromResult(new CloudPage(
+    public Task<CloudPage> List(long? before)
+    {
+        lists++;
+        return Task.FromResult(new CloudPage(
         [head,head with {Id=1,Root=1,Name="Пример.txt"},head with {Name="../outside"},head with {Name="bad.url"},
          head with {Id=999,Root=999,Name="foreign.docx",Mine=false}],null));
+    }
 
     public async Task Read(CloudDoc doc,Func<string,Task> consume,CancellationToken token,bool fresh=true)
     {
@@ -79,16 +83,34 @@ internal sealed class ProviderTest(string temp) : ICloudStore
                 if(!File.GetAttributes(marker).HasFlag(FileAttributes.Hidden) || !CloudNative.Inspect(path).Offline ||
                     fake.downloads!=0 || catalog.Count!=2) throw new Exception(
                         $"catalog metadata: {File.GetAttributes(dir)}, {File.GetAttributes(marker)}, {CloudNative.Inspect(path)}, reads {fake.downloads}, count {catalog.Count}");
+                File.Delete(path);
                 await catalog.StopAsync();
             }
             using var again=DriveLink.Connect(root,temp.FullName,profile,-5,"Renamed",fake,Console.WriteLine);
-            if(again.Root!=dir || await File.ReadAllTextAsync(path)!="hello" || fake.downloads!=1)
+            if(again.Root!=dir || !again.Projected(fake.head.Id) || fake.lists!=1 ||
+                await File.ReadAllTextAsync(path)!="hello" || fake.downloads!=1)
                 throw new Exception("native document open");
             File.WriteAllText(path,"local edit");
             try { await again.Scan(); throw new Exception("catalog uploads enabled"); } catch(InvalidOperationException) {}
             await again.Refresh(pageFiles:page);
             if(fake.uploads!=0 || fake.imports!=0 || File.ReadAllText(path)!="local edit" || again.Count!=2)
                 throw new Exception("local edit lost");
+            var edited=Path.Combine(dir,"Edited.tfslink");
+            File.WriteAllText(edited,System.Text.Json.JsonSerializer.Serialize(new DriveLink(profile,-5,2)));
+            if(DriveLink.HideLegacy(root,again,profile,-5) || File.GetAttributes(edited).HasFlag(FileAttributes.Hidden))
+                throw new Exception("shortcut hidden behind modified file");
+            var newer=page[0] with{Id=9,Root=8,Parent=8,Digest=new string('b',64),Name="revision.txt",Version="new"};
+            var older=newer with{Id=8,Parent=0,Version="old"};
+            await again.Refresh(pageFiles:[newer,older,older]);
+            if(again.Count!=4 || !again.Projected(8) || !again.Projected(9))
+                throw new Exception("missing historical document");
+            var missing=Path.Combine(dir,newer.Name);
+            File.Delete(missing);
+            await again.Refresh(pageFiles:[page[0]]);
+            if(File.Exists(missing) || again.Projected(9) || fake.lists!=1)
+                throw new Exception("search rescanned unrelated documents");
+            await again.Refresh(pageFiles:[newer]);
+            if(!again.Projected(9) || again.Count!=4) throw new Exception("missing placeholder repair");
             using var other=DriveLink.Connect(root,temp.FullName,DriveLink.Scope(43,false),-5,"Group",fake,Console.WriteLine);
             if(other.Root==dir) throw new Exception("catalog account collision");
             registered.Add(other.Root);
