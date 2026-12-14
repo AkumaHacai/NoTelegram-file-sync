@@ -30,11 +30,12 @@ internal sealed partial class DriveClient
 {
     internal sealed class CloudStore(DriveClient owner,long chat,bool test) : ICloudStore
     {
-        public async Task<CloudImports> Import(string folder,string[] paths,CancellationToken cancel,Action<SyncUpdate> progress)
+        public Task<CloudImports> Import(string folder,string[] paths,CancellationToken cancel,Action<SyncUpdate> progress) =>
+            owner.Provider(chat,paths.FirstOrDefault()??"",true,async ()=>
         {
             var result=await owner.RequestAsync(new {op="cloudimport",folder,chat,paths},cancel,progress);
             return result.Deserialize<CloudImports>(Json) ?? throw new InvalidDataException();
-        }
+        });
 
         public async Task<CloudPage> List(long? before)
         {
@@ -60,7 +61,8 @@ internal sealed partial class DriveClient
             return file;
         }
 
-        public async Task Read(CloudDoc doc,Func<string,Task> consume,CancellationToken cancel,bool fresh=true)
+        public Task Read(CloudDoc doc,Func<string,Task> consume,CancellationToken cancel,bool fresh=true) =>
+            owner.Provider(chat,doc.Name,false,async ()=>
         {
             var result=await owner.RequestAsync(new {op="cloudget",chat,id=doc.Id,version=doc.Version,fresh},cancel);
             var path=Lease(result,doc);
@@ -69,12 +71,15 @@ internal sealed partial class DriveClient
                 cancel.ThrowIfCancellationRequested();
                 if(Document(result)!=doc || File.GetAttributes(path).HasFlag(FileAttributes.ReparsePoint) ||
                     new FileInfo(path).Length!=doc.Size) throw new InvalidDataException();
+                TransferJob.Current.Value?.Token.ThrowIfCancellationRequested();
                 await consume(path);
+                return true;
             }
-            finally { await owner.RequestAsync(new {op="cloudrelease",chat,path}); }
-        }
+            finally { await owner.RequestAsync(new {op="cloudrelease",chat,path},cleanup:true); }
+        });
 
-        public async Task<CloudDoc> Write(CloudDoc doc,Func<string,Task> produce,CancellationToken cancel)
+        public Task<CloudDoc> Write(CloudDoc doc,Func<string,Task> produce,CancellationToken cancel) =>
+            owner.Provider(chat,doc.Name,true,async ()=>
         {
             var result=await owner.RequestAsync(new {op="cloudstage",chat,id=doc.Id,version=doc.Version},cancel);
             string path=Lease(result,doc);
@@ -87,7 +92,7 @@ internal sealed partial class DriveClient
                     throw new InvalidDataException();
                 return sent;
             }
-            finally { await owner.RequestAsync(new {op="cloudrelease",chat,path}); }
-        }
+            finally { await owner.RequestAsync(new {op="cloudrelease",chat,path},cleanup:true); }
+        });
     }
 }

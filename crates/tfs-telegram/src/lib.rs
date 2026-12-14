@@ -12,6 +12,7 @@ mod drive;
 mod probe;
 mod protocol;
 mod target;
+pub mod transfer;
 pub use drive::{DriveFile, DrivePage, UsedChats};
 pub use probe::RangeSample;
 pub use target::DriveTarget;

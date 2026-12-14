@@ -20,8 +20,8 @@ public sealed partial class MainWindow
         FileSummary.Visibility = VisibleIf(file == null);
         SelectedFileName.Text = file?.DisplayName ?? "";
         SaveButton.Visibility = VisibleIf(!backup && file?.LocalOnly!=true);
-        SaveButton.IsEnabled = !backup && file != null;
-        OpenButton.IsEnabled = file != null;
+        SaveButton.IsEnabled = !_busy && !backup && file != null;
+        OpenButton.IsEnabled = !_busy && file != null;
         OpenButton.Content = T(file?.LocalOnly==true ? "Показать в папке" : backup ? "Восстановить…" : "Открыть");
         ActionHint.Text = file?.LocalOnly==true ? DriveClient.Display(file.LocalPath) : backup ? T("Ключ · {0}", ModeText(file!.KeyMode)) : T("Временная копия. Правки не синхронизируются.");
     }
@@ -120,7 +120,7 @@ public sealed partial class MainWindow
         if (Inside(SpaceRoot,path)) throw new InvalidOperationException("Выберите папку вне TFS Cloud.");
         if (source != null && Inside(source, path))
             throw new InvalidOperationException("Сохраните ключ вне копируемой папки.");
-        if ((_folder != null && Inside(_folder, path)) || (_space!=null && Inside(_space.Root,path)))
+        if (CloudRoots().Concat(_folders.Values).Any(root=>Inside(root,path)) || CloudNative.IsCloudPath(parent))
             throw new InvalidOperationException("Выберите место вне синхронизируемой папки.");
         // The Rust writer checks again at the time of exclusive creation.
         if (Path.Exists(path)) throw new InvalidOperationException("Имя уже занято. Выберите папку ещё раз.");
@@ -141,7 +141,7 @@ public sealed partial class MainWindow
     private static string Counts(long files, long bytes, long parts) =>
         T("Файлов {0} · {1} · Частей {2}", files, DriveFile.Bytes(bytes), parts);
 
-    private void ShowBackupProgress(BackupProgress progress, long total = 0)
+    private static void ShowBackupProgress(TransferJob job,BackupProgress progress, long total = 0)
     {
         string stage = T(progress.Stage switch
         {
@@ -151,39 +151,41 @@ public sealed partial class MainWindow
             "restore" => "Восстанавливаем файлы…",
             _ => "Резервная копия…"
         });
-        TaskLabel.Text = stage + "  " + Counts(progress.Files, progress.Bytes, progress.Parts);
-        Activity.IsIndeterminate = total <= 0 || progress.Stage != "pack";
-        if (!Activity.IsIndeterminate)
-            Activity.Value = Math.Clamp(100d * progress.Bytes / total, 0, 100);
+        job.Report(stage+"  "+Counts(progress.Files,progress.Bytes,progress.Parts),
+            total>0 && progress.Stage=="pack" ? 100d*progress.Bytes/total : null);
     }
 
-    private async Task CreateBackup(string source)
+    private Task CreateBackup(string source)
     {
-        if (!DestinationActive) throw new InvalidOperationException(AccessChanged);
+        if(App.Preview) return PrepareBackup(source,_destination,Destination(),null);
+        var target=_destination;
+        var description=Destination();
+        Schedule(target,T("Проверяем папку…")+" · "+DriveClient.Display(Path.GetFileName(source)),
+            job=>PrepareBackup(source,target,description,job));
+        return Task.CompletedTask;
+    }
+
+    private async Task PrepareBackup(string source,Target target,string description,TransferJob? preparation)
+    {
+        if (!target.Allowed) throw new InvalidOperationException(AccessChanged);
         if (_session == null || !ExplorerIntegration.LocalPath(source)) throw new IOException();
         if (Inside(SpaceRoot,source) || Inside(source,SpaceRoot)) throw new InvalidOperationException("Выберите папку вне TFS Cloud.");
-        long chat = _destination.Id;
-        TaskLabel.Text = T("Проверяем папку…");
-        var cloud=_space;
-        CloudFolder.Snapshot? snapshot=null;
-        if(!App.Preview && cloud is {SelectedFolder:true})
+        long chat=target.Id;
+        if(!App.Preview)
         {
-            if(Inside(cloud.Root,source))
-                snapshot=await Task.Run(()=>cloud.PreviewSnapshot(source));
-            else if(Inside(source,cloud.Root))
-                throw new InvalidOperationException(CloudFolder.Incomplete);
+            if(CloudRoots().Any(root=>Overlap(root,source))) throw new InvalidOperationException(CloudFolder.LocalOnly);
+            await Task.Run(()=>CloudFolder.RequireLocalSource(source));
         }
         var plan = App.Preview ? new BackupPlan(2, 8_594_128_935, 0, _session.Limit, "")
-            : snapshot!=null ? new BackupPlan(snapshot.Files,snapshot.Bytes,0,_session.Limit,"")
             : await Client.PlanBackupAsync(source, chat);
-        Progress.Visibility = Visibility.Collapsed;
+        if(preparation!=null) await WaitForDialog(preparation.Token);
+        else Progress.Visibility=Visibility.Collapsed;
         var panel = new StackPanel { Spacing = 10 };
-        panel.Children.Add(Note(Destination(), true));
+        panel.Children.Add(Note(description,true));
         panel.Children.Add(PathText(source));
         panel.Children.Add(Note(T("Файлов {0} · {1} · Пропущено {2}",
             plan.Files, DriveFile.Bytes(plan.Bytes), plan.Skipped), true));
-        if(snapshot!=null)
-            panel.Children.Add(Note(T("Перед упаковкой TFS скачает {0} во временную папку. Исходные файлы останутся в облаке.",DriveFile.Bytes(plan.Bytes))));
+
         if(plan.Skipped>0)
             panel.Children.Add(Note(T("Часть файлов не попадёт в копию. Проверьте число пропусков."),true));
         panel.Children.Add(Note(T("Зашифрованный архив разделим на части до {0}. Их число зависит от сжатия.",
@@ -196,64 +198,37 @@ public sealed partial class MainWindow
         if (await dialog.ShowAsync() != ContentDialogResult.Primary || !input.Ready || App.Preview)
         {
             input.TakePassword();
+            if(preparation!=null) throw new OperationCanceledException();
             return;
         }
 
-        TaskLabel.Text = T("Создаём архив…");
-        Progress.Visibility = Visibility.Visible;
-        BackupResult result;
-        CloudFolder.BackupStage? stage=null;
-        try
+        preparation?.Token.ThrowIfCancellationRequested();
+        var mode=input.Mode;
+        var key=input.Path;
+        var password=input.TakePassword();
+        Schedule(target,T("Резервная копия")+" · "+DriveClient.Display(Path.GetFileName(source)),async job=>
         {
-            if(snapshot!=null)
+            _creatingBackup=chat;
+            RebuildSidebar();
+            try
             {
-                if(_space!=cloud || _destination.Id!=chat) throw new InvalidOperationException(CloudFolder.SnapshotChanged);
-                var queue=DispatcherQueue;
-                stage=await Task.Run(()=>cloud!.StageSnapshot(snapshot,(number,name)=>queue.TryEnqueue(()=>
-                    TaskLabel.Text=T("Скачиваем файлы для копии · {0} из {1}",number,snapshot.Files)+" · "+DriveClient.Display(Path.GetFileName(name),26))));
-                source=stage.Path;
-                plan=await Client.PlanBackupAsync(source,chat);
-                if(plan.Skipped!=0 || plan.Bytes!=snapshot.Bytes || plan.Files!=snapshot.Files)
-                    throw new InvalidOperationException(CloudFolder.Incomplete);
+                if(CloudRoots().Any(root=>Overlap(root,source))) throw new InvalidOperationException(CloudFolder.LocalOnly);
+                await Task.Run(()=>CloudFolder.RequireLocalSource(source));
+                var result=await Client.BackupAsync(source,key,chat,plan.Token,p=>ShowBackupProgress(job,p,plan.Bytes),mode,password);
+                if(result.File is {} catalog) Published(target,catalog);
+                Notify(TargetLabel(target)+" · "+T(result.Skipped>0?"Копия с пропусками":"Копия отправлена")+" · "+
+                    T("Файлов {0} · Пропущено {1}",result.Files,result.Skipped)+" · "+
+                    T("Исходные данные · {0}   Архив с каталогом · {1}",DriveFile.Bytes(result.Bytes),DriveFile.Bytes(result.Stored))+
+                    " · "+T("Ключ · {0}",mode=="local"?key:ModeText(mode)),
+                    result.Skipped>0?InfoBarSeverity.Warning:InfoBarSeverity.Success);
             }
-            result=await Client.BackupAsync(source,input.Path,chat,plan.Token,p=>ShowBackupProgress(p,plan.Bytes),
-                input.Mode,input.TakePassword());
-        }
-        finally
-        {
-            input.TakePassword();
-            stage?.Dispose();
-        }
-        RememberTarget();
-        if (result.File is { } catalog) await IndexFiles(_destination,[catalog]);
-        Progress.Visibility = Visibility.Collapsed;
-        var summary = new StackPanel { Spacing = 12 };
-        summary.Children.Add(Note(T("Файлов {0} · Пропущено {1}",result.Files,result.Skipped),true));
-        summary.Children.Add(Note(T("Исходные данные · {0}   Архив с каталогом · {1}",DriveFile.Bytes(result.Bytes),DriveFile.Bytes(result.Stored))));
-        summary.Children.Add(Note(T("Частей отправлено {0}. Каталог опубликован последним.", result.Parts)));
-        summary.Children.Add(PathText(result.Catalog));
-        summary.Children.Add(Note(T("Ключ · {0}",ModeText(input.Mode)),true));
-        if (input.Mode == "local") summary.Children.Add(PathText(input.Path));
-        else summary.Children.Add(Note(T("Для восстановления откройте копию и введите пароль.")));
-        var done = FolderDialog(result.Skipped>0?"Копия с пропусками":"Копия отправлена", summary, "");
-        done.CloseButtonText = T("Готово");
-        await done.ShowAsync();
-
-        // A refresh failure does not invalidate a committed backup.
-        TaskLabel.Text = T("Обновляем список…");
-        Activity.IsIndeterminate = true;
-        Progress.Visibility = Visibility.Visible;
-        try { await LoadPage(false, ""); Search.Text = ""; }
-        catch { Notify("Копия отправлена. Обновите список вручную.", InfoBarSeverity.Warning); }
-        if (result.File is { } sent && _files.All(f => f.Id != sent.Id))
-        {
-            // The refresh resets Rust's allowed document list. Re-register
-            // the confirmed upload if Telegram's search index hasn't caught up.
-            try { await Client.LocateAsync(chat,sent.Id); }
-            catch { Notify("Копия отправлена. Обновите список вручную.", InfoBarSeverity.Warning); }
-            _files.Insert(0,sent);
-            Filter();
-        }
+            finally
+            {
+                password="";
+                _creatingBackup=null;
+                RebuildSidebar();
+            }
+        });
     }
 
     private async Task RestoreBackup(DriveFile file)
@@ -299,12 +274,23 @@ public sealed partial class MainWindow
             input?.TakePassword();
             return;
         }
-        TaskLabel.Text = T("Скачиваем копию…");
-        Progress.Visibility = Visibility.Visible;
-        var result = await Client.RestoreBackupAsync(file.Id, input.Path, dest, chat, p => ShowBackupProgress(p),
-            input.Mode, input.TakePassword());
-        Notify(T("Восстановлено файлов {0} · {1}", result.Files, DriveFile.Bytes(result.Bytes)) +
-            (result.Skipped > 0 ? "  ·  " + T("Пропущено при создании копии {0}", result.Skipped) : "") + "  " + dest,
-            result.Skipped > 0 ? InfoBarSeverity.Warning : InfoBarSeverity.Success);
+        var target=_destination;
+        var mode=input.Mode;
+        var key=input.Path;
+        var password=input.TakePassword();
+        Schedule(target,T("Восстановление из копии")+" · "+file.DisplayName,async job=>
+        {
+            try
+            {
+                await VerifySelection(target,file);
+                if(CloudRoots().Concat(_folders.Values).Any(root=>Inside(root,dest)))
+                    throw new InvalidOperationException("Выберите место вне синхронизируемой папки.");
+                var result=await Client.RestoreBackupAsync(file.Id,key,dest,chat,p=>ShowBackupProgress(job,p),mode,password);
+                Notify(T("Восстановлено файлов {0} · {1}",result.Files,DriveFile.Bytes(result.Bytes))+
+                    (result.Skipped>0?"  ·  "+T("Пропущено при создании копии {0}",result.Skipped):"")+"  "+dest,
+                    result.Skipped>0?InfoBarSeverity.Warning:InfoBarSeverity.Success);
+            }
+            finally { password=""; }
+        });
     }
 }

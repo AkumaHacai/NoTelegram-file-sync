@@ -13,6 +13,8 @@ internal sealed class CloudConnection : IDisposable
     private readonly Callback fetch, cancel;
     private readonly ConcurrentDictionary<(long,long),CancellationTokenSource> active=new();
     private readonly CancellationTokenSource stop=new();
+    private readonly TaskCompletionSource drained=new(TaskCreationOptions.RunContinuationsAsynchronously);
+    internal Task Drained => drained.Task;
     private long connection;
     private readonly Microsoft.Win32.SafeHandles.SafeFileHandle directory;
 
@@ -105,8 +107,63 @@ internal sealed class CloudConnection : IDisposable
         finally
         {
             active.TryRemove((info.Transfer,info.Request),out _);
+            if(stop.IsCancellationRequested && active.IsEmpty) drained.TrySetResult();
             token.Dispose();
         }
+    }
+
+    // Explicit downloads do not open a pending Windows read while Telegram
+    // fetches and verifies all parts. Recheck identity after the network wait.
+    internal async Task Hydrate(string path,string key,long size,Action<long>? progress=null)
+    {
+        void Validate(State state)
+        {
+            if(state.Identity!=key || state.Size!=size || !state.InSync)
+                throw new InvalidOperationException(CloudFolder.ChangedDuringReturn);
+        }
+        var state=Inspect(path);
+        Validate(state);
+        if(!state.Offline) return;
+        using var linked=CancellationTokenSource.CreateLinkedTokenSource(stop.Token,TransferJob.Current.Value?.Token ?? default);
+        var cancel=linked.Token;
+        await download(key,size,async source=>
+        {
+            cancel.ThrowIfCancellationRequested();
+            using var handle=OpenForTransfer(path);
+            var current=Inspect(handle);
+            Validate(current);
+            if(!current.Offline) return;
+            using var input=new FileStream(source,FileMode.Open,FileAccess.Read,FileShare.Read,65536,true);
+            if(input.Length!=size) throw new InvalidDataException();
+            CloudNative.Check(CfGetTransferKey(handle,out var transfer));
+            try
+            {
+                var info=new CallbackInfo{Connection=connection,Transfer=transfer};
+                var buffer=GC.AllocateArray<byte>(1024*1024,pinned:true);
+                var pin=GCHandle.Alloc(buffer,GCHandleType.Pinned);
+                try
+                {
+                    long next=0;
+                    for(long offset=0;offset<size;)
+                    {
+                        int n=(int)Math.Min(size-offset,buffer.Length);
+                        await input.ReadExactlyAsync(buffer.AsMemory(0,n),cancel);
+                        Transfer(info,offset,n,pin.AddrOfPinnedObject());
+                        offset+=n;
+                        if(offset==size || Environment.TickCount64>=next)
+                        {
+                            progress?.Invoke(offset);
+                            next=Environment.TickCount64+200;
+                        }
+                    }
+                }
+                finally { pin.Free(); }
+            }
+            finally { CfReleaseTransferKey(handle,in transfer); }
+        },cancel);
+        var final=Inspect(path);
+        Validate(final);
+        if(final.Offline) throw new IOException("Incomplete hydration");
     }
 
     public void Dispose()
@@ -114,6 +171,7 @@ internal sealed class CloudConnection : IDisposable
         if(stop.IsCancellationRequested) return;
         stop.Cancel();
         CfDisconnectSyncRoot(connection);
+        if(active.IsEmpty) drained.TrySetResult();
         directory.Dispose();
         GC.KeepAlive(this);
     }

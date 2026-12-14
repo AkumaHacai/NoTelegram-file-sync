@@ -1,15 +1,16 @@
 //! Ordinary, unencrypted Telegram documents. Never treat a remote name as a path.
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, Read, Write};
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
 use tempfile::NamedTempFile;
 
-use super::{REQUEST, Session, TRANSFER, kind, name_ok, number, text};
+use super::{REQUEST, Session, kind, name_ok, number, text, transfer};
 
 mod multipart;
+mod recovery;
 mod wrapped;
 pub use wrapped::UsedChats;
 
@@ -30,6 +31,7 @@ enum Download {
     Ordinary,
     ForRead,
     Fresh,
+    Restore(i64),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -146,6 +148,12 @@ impl Session {
     // Forwarded messages can have a different original sender. Their enclosing
     // message must still belong to this session's selected Drive chat.
     fn drive_document(&self, chat: i64, message: &Value) -> Option<DriveFile> {
+        self.document_for(chat, message, self.user)
+    }
+
+    // Private to the transport. Multipart verification uses the exact same
+    // author for the catalog and every part. Never grant a write capability.
+    fn document_for(&self, chat: i64, message: &Value, author: i64) -> Option<DriveFile> {
         let content = &message["content"];
         let document = &content["document"];
         let file = &document["document"];
@@ -176,7 +184,7 @@ impl Session {
             return None;
         }
         let authored = kind(&message["sender_id"]) == "messageSenderUser"
-            && message["sender_id"]["user_id"] == self.user
+            && message["sender_id"]["user_id"] == author
             && message["forward_info"].is_null()
             && message["import_info"].is_null()
             && message["guest_bot_caller_id"].is_null()
@@ -371,15 +379,35 @@ impl Session {
     }
 
     fn drive_message(&mut self, chat: i64, id: i64) -> Result<(DriveFile, Value)> {
+        self.message_for(chat, id, Download::Ordinary)
+    }
+
+    fn check_read(&mut self, chat: i64, mode: Download) -> Result<()> {
+        if let Download::Restore(author) = mode {
+            ensure!(
+                author > 0 && (chat != self.saved || author == self.user),
+                "{FRESH}"
+            );
+            self.check_restore(chat)
+        } else {
+            self.check_target(chat).map(drop)
+        }
+    }
+
+    fn message_for(&mut self, chat: i64, id: i64, mode: Download) -> Result<(DriveFile, Value)> {
         ensure!(id > 0, "Неверный ID документа");
-        self.check_target(chat)?;
+        self.check_read(chat, mode)?;
         let mut message = self.client.call(
             json!({"@type":"getMessage","chat_id":chat,"message_id":id}),
             REQUEST,
         )?;
-        let info = self
-            .drive_document(chat, &message)
-            .context(crate::protocol::Unavailable::Document)?;
+        let info = match mode {
+            Download::Restore(author) => {
+                self.document_for(chat, &message, author).filter(|f| f.mine)
+            }
+            _ => self.drive_document(chat, &message),
+        }
+        .context(crate::protocol::Unavailable::Document)?;
         ensure!(info.id == id, "Номер документа изменился");
         Ok((info, message["content"]["document"]["document"].take()))
     }
@@ -440,6 +468,68 @@ impl Session {
         Ok(self.drive_plan()?.1)
     }
 
+    /// Optional presentation data. Login remains usable without a picture.
+    pub fn drive_profile(&mut self) -> Result<Value> {
+        let me = self.client.call(json!({"@type":"getMe"}), REQUEST)?;
+        ensure!(
+            kind(&me) == "user" && number(&me, "id")? == self.user_id(),
+            "Unexpected account"
+        );
+        let name = ["first_name", "last_name"]
+            .iter()
+            .filter_map(|k| me[*k].as_str())
+            .collect::<Vec<_>>()
+            .join(" ");
+        let handle = me["usernames"]["active_usernames"][0]
+            .as_str()
+            .unwrap_or_default();
+        let avatar = self.small_photo(&me["profile_photo"]["small"]).ok();
+        Ok(json!({"name":name.trim(),"username":handle,"avatar":avatar}))
+    }
+
+    fn small_photo(&mut self, photo: &Value) -> Result<String> {
+        use base64::{Engine, engine::general_purpose::STANDARD};
+        const MAX: u64 = 512 * 1024;
+        let id = number(photo, "id")?;
+        ensure!(
+            id > 0 && photo["size"].as_u64().unwrap_or_default() <= MAX,
+            "Photo size"
+        );
+        let result = self.client.call(
+            json!({"@type":"downloadFile","file_id":id,
+            "priority":1,"limit":MAX,"offset":0,"synchronous":true}),
+            std::time::Duration::from_secs(5),
+        )?;
+        ensure!(
+            kind(&result) == "file"
+                && number(&result, "id")? == id
+                && result["local"]["is_downloading_completed"] == true,
+            "Photo unavailable"
+        );
+        let path =
+            Path::new(result["local"]["path"].as_str().context("No photo")?).canonicalize()?;
+        // TDLib stores small profile pictures alongside its database.
+        // Never allow an arbitrary file under db or a redirected directory.
+        let photos = self
+            .cache
+            .parent()
+            .context("No profile")?
+            .join("db")
+            .join("profile_photos");
+        ensure!(
+            !self.cache.as_os_str().is_empty()
+                && (path.starts_with(&self.cache) || path.parent() == Some(photos.as_path())),
+            "Photo outside profile"
+        );
+        let mut bytes = Vec::new();
+        File::open(path)?.take(MAX + 1).read_to_end(&mut bytes)?;
+        ensure!(
+            bytes.starts_with(&[0xff, 0xd8, 0xff]) && bytes.len() as u64 <= MAX,
+            "Photo format"
+        );
+        Ok(STANDARD.encode(bytes))
+    }
+
     /// Fetch account status and the matching safe per-document cap together.
     pub fn drive_plan(&mut self) -> Result<(bool, u64)> {
         let premium = self
@@ -455,7 +545,7 @@ impl Session {
     }
 
     pub fn drive_send_caption(&mut self, path: &Path, caption: &str) -> Result<DriveFile> {
-        self.send_at(self.drive_chat, path, caption, None)
+        self.send_at(self.drive_chat, path, caption, None, &mut || Ok(()))
     }
     fn send_at(
         &mut self,
@@ -463,7 +553,9 @@ impl Session {
         path: &Path,
         caption: &str,
         envelope: Option<&[u8]>,
+        checkpoint: &mut dyn FnMut() -> Result<()>,
     ) -> Result<DriveFile> {
+        transfer::check()?;
         ensure!(
             !caption.contains('\0') && caption.encode_utf16().count() <= 1024,
             "Подпись документа недопустима или слишком длинна"
@@ -493,10 +585,10 @@ impl Session {
             first != *b"TFSKEY01" && !name.to_ascii_lowercase().ends_with(".tfskey"),
             "Ключ восстановления TFS нельзя отправлять в Telegram"
         );
-        let digest = blake3::Hasher::new()
-            .update(&first[..n])
-            .update_reader(reader)?
-            .finalize();
+        let mut digest = blake3::Hasher::new();
+        digest.update(&first[..n]);
+        transfer::copy(reader, &mut digest)?;
+        let digest = digest.finalize();
         if let Some(expected) = envelope {
             ensure!(
                 digest == blake3::hash(expected),
@@ -504,6 +596,17 @@ impl Session {
             );
         }
         self.check_target(chat)?;
+        let input = self.client.prepare_document(
+            json!({"@type":"inputFileLocal", "path":text(&path)?}),
+            meta.len(),
+        )?;
+        if transfer::enabled() {
+            self.check_target(chat)?;
+        }
+        // After the sync uncertainty record is written, wait for the definitive
+        // send outcome. Never delete or retry a potentially accepted message.
+        transfer::check()?;
+        checkpoint()?;
         let sent = self.client.send_document(
             json!({
                 "@type":"sendMessage", "chat_id":chat,
@@ -511,7 +614,7 @@ impl Session {
                 "input_message_content":{"@type":"inputMessageDocument",
                     "caption":{"@type":"formattedText","text":caption,"entities":[]},
                     "document":{"@type":"inputDocument", "disable_content_type_detection":true,
-                        "document":{"@type":"inputFileLocal", "path":text(&path)?}}}
+                        "document":input}}
             }),
             chat,
         )?;
@@ -626,7 +729,7 @@ impl Session {
         mode: Download,
     ) -> Result<Option<blake3::Hash>> {
         ensure!(!dest.try_exists()?, "Файл назначения уже существует");
-        let (current, source) = self.drive_message(chat, file.id)?;
+        let (current, source) = self.message_for(chat, file.id, mode)?;
         ensure!(&current == file, "Документ изменился. Обновите список");
         self.download_checked(chat, file, &source, dest, mode)
     }
@@ -643,12 +746,8 @@ impl Session {
         let parent = dest.parent().context("Нет каталога назначения")?;
         let mut temp = NamedTempFile::new_in(parent)?;
         let id = number(source, "id")?;
-        self.check_target(chat)?;
-        let result = self.client.call(
-            json!({"@type":"downloadFile", "file_id":id,
-            "priority":16, "offset":0, "limit":file.size, "synchronous":true}),
-            TRANSFER,
-        )?;
+        self.check_read(chat, mode)?;
+        let result = self.client.download_document(id, file.size)?;
         let local = &result["local"];
         ensure!(
             kind(&result) == "file"
@@ -684,6 +783,7 @@ impl Session {
             let mut digest = blake3::Hasher::new();
             let mut buf = vec![0; 128 * 1024];
             loop {
+                transfer::check()?;
                 let n = reader.read(&mut buf)?;
                 if n == 0 {
                     break;
@@ -699,13 +799,14 @@ impl Session {
             Some(hash)
         } else {
             ensure!(
-                io::copy(&mut input.take(file.size + 1), &mut temp)? == file.size,
+                transfer::copy(input.take(file.size + 1), &mut temp)? == file.size,
                 "Размер документа изменился"
             );
             None
         };
         temp.as_file().sync_all()?;
-        self.check_target(chat)?;
+        self.check_read(chat, mode)?;
+        transfer::check()?;
         temp.persist_noclobber(dest).map_err(|e| e.error)?;
         if in_cache
             && !is_original
@@ -783,6 +884,41 @@ mod tests {
     }
 
     #[test]
+    fn member_can_read_originals_without_becoming_a_sync_target() -> Result<()> {
+        let chat = json!({"@type":"chat","id":-5,"title":"Shared","chat_lists":[{"@type":"chatListMain"}],
+            "message_auto_delete_time":0,"has_protected_content":false,"type":{"@type":"chatTypeBasicGroup","basic_group_id":5}});
+        let group = json!({"@type":"basicGroup","id":5,"is_active":true,"status":{"@type":"chatMemberStatusMember"}});
+        let mut doc = message(7);
+        doc["chat_id"] = json!(-5);
+        doc["sender_id"]["user_id"] = json!(888);
+        doc["content"]["caption"] = json!({"text":"#TFS1 hash\nTest/name"});
+        let mut forward = doc.clone();
+        forward["id"] = json!(6);
+        forward["forward_info"] = json!({});
+        let (mut client, sent) = fake(vec![
+            chat.clone(),
+            group.clone(),
+            json!({"@type":"messages","messages":[doc.clone(),forward]}),
+            chat.clone(),
+            group.clone(),
+            doc,
+            chat,
+            group,
+        ]);
+        let (files, next) = client.restore_page(-5, None)?;
+        assert_eq!(next, Some(6));
+        assert_eq!(files.len(), 1);
+        assert_eq!(files[0].0, 888);
+        assert!(!files[0].1.mine);
+        assert!(client.restore_info(-5, 777, 7).is_err());
+        assert!(client.drive_select(-5).is_err());
+        assert!(client.restore_page(888, None).is_err());
+        assert_eq!(client.drive_target_id(), 0);
+        assert!(!sent.borrow().iter().any(|q| q["@type"] == "sendMessage"));
+        Ok(())
+    }
+
+    #[test]
     fn original_sync_names_survive_telegram_space_replacement() {
         let (client, _) = fake(vec![]);
         let mut msg = message(7);
@@ -820,6 +956,7 @@ mod tests {
     }
 
     mod targets;
+    mod transfers;
 
     #[test]
     fn verify_missing_requires_both_null_and_direct_404() -> Result<()> {

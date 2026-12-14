@@ -27,6 +27,11 @@ public sealed record DriveFile(long Id, string Name, long Size, long Date, bool 
     [property:JsonPropertyName("key_mode")] string KeyMode = "local")
 {
     public string? Tree {get;init;}
+    [JsonInclude] internal string? Version {get;init;}
+    [JsonInclude] internal long Root {get;init;}
+    [JsonInclude] internal long Parent {get;init;}
+    [JsonInclude] internal string Digest {get;init;}="";
+    internal CloudDoc? CatalogDocument => Version==null ? null : new(Id,Name,Size,Date,Version,Root,Parent,Digest,Mine);
     [JsonIgnore] public bool Nested => Tree is {} path && path.EndsWith("/"+Name,StringComparison.Ordinal) && path.IndexOf('/')>0 && path.IndexOf('/')!=path.LastIndexOf('/');
     [JsonIgnore] public string FolderLabel => Nested ? DisplayPath[..DisplayPath.LastIndexOf('\\')] : "";
     [JsonIgnore] public string DisplayPath => Tree is {} path && path.EndsWith("/"+Name,StringComparison.Ordinal)
@@ -75,7 +80,8 @@ public sealed record DriveFile(long Id, string Name, long Size, long Date, bool 
     }
 }
 
-internal sealed record Session(long Account, long Limit, bool Premium = false);
+internal sealed record TelegramProfile(string Name, string Username, string? Avatar);
+internal sealed record Session(long Account, long Limit, bool Premium = false, TelegramProfile? Profile = null);
 internal sealed record BackupPlan(long Files, long Bytes, long Skipped, long Limit, string Token);
 internal sealed record BackupProgress(string Stage, long Files, long Bytes, long Parts);
 internal sealed record BackupResult(long Files, long Bytes, long Parts, long Skipped, string Catalog, DriveFile? File = null, long Stored = 0);
@@ -102,14 +108,16 @@ internal sealed partial class DriveClient : IDisposable
     private readonly TextWriter _writer;
     private readonly Process? _process;
     private bool _disposed;
+    private readonly EventWaitHandle? _cancelEvent;
 
-    internal DriveClient(TextReader reader, TextWriter writer)
+    internal DriveClient(TextReader reader, TextWriter writer,EventWaitHandle? signal=null)
     {
+        _cancelEvent=signal;
         _reader = reader;
         _writer = writer;
     }
 
-    private DriveClient(Process process) : this(process.StandardOutput, process.StandardInput)
+    private DriveClient(Process process,EventWaitHandle signal) : this(process.StandardOutput, process.StandardInput,signal)
     {
         _process = process;
         _ = DrainAsync(process.StandardError.BaseStream);
@@ -148,7 +156,15 @@ internal sealed partial class DriveClient : IDisposable
         var options = Options(pair, test);
         if (!File.Exists(options.FileName) || !File.Exists(options.Environment["TFS_TDJSON"]))
             throw new InvalidOperationException("Не найдены компоненты TFS. Повторите сборку приложения.");
-        return new DriveClient(Process.Start(options) ?? throw new InvalidOperationException("Не удалось запустить TFS."));
+        var name=@"Local\TfsCancel-"+Guid.NewGuid().ToString("N");
+        var signal=new EventWaitHandle(false,EventResetMode.ManualReset,name,out var created);
+        try
+        {
+            if(!created) throw new IOException();
+            options.Environment["TFS_CANCEL_EVENT"]=name;
+            return new DriveClient(Process.Start(options) ?? throw new InvalidOperationException("Не удалось запустить TFS."),signal);
+        }
+        catch { signal.Dispose(); throw; }
     }
 
     internal static string Display(string? text, int limit = 380)
@@ -172,6 +188,8 @@ internal sealed partial class DriveClient : IDisposable
         if (line is null) throw new IOException("Соединение с TFS закрыто. Повторите вход.");
         var response = JsonSerializer.Deserialize<JsonElement>(line);
         if (response.TryGetProperty("event", out _)) return response;
+        if(response.TryGetProperty("cancelled",out var cancelled) && cancelled.ValueKind==JsonValueKind.True)
+            throw new OperationCanceledException();
         if (!response.GetProperty("ok").GetBoolean())
             throw new InvalidOperationException(response.TryGetProperty("error", out var error)
                 ? Display(error.GetString()) : "TFS не смог выполнить операцию.");
@@ -191,6 +209,7 @@ internal sealed partial class DriveClient : IDisposable
             }
             switch (ev.GetString())
             {
+                case "transfer": break;
                 case "qr":
                     string? png = response.GetProperty("png").GetString();
                     if (png is null or { Length: > 2_000_000 })
@@ -209,32 +228,108 @@ internal sealed partial class DriveClient : IDisposable
     // The WinUI thread and Windows Cloud Files callbacks share one TDLib
     // session. Serialize complete commands including multi-event responses.
     private readonly SemaphoreSlim _commands = new(1,1);
-    private async Task<JsonElement> RequestAsync(object request, CancellationToken cancel=default,Action<SyncUpdate>? progress=null)
+    internal Func<long,string,bool,Task<TransferJob>>? ObserveProvider {get;set;}
+
+    // A provider operation includes validating and delivering the bytes and
+    // releasing the lease. A successful pipe reply alone is not completion.
+    private async Task<T> Provider<T>(long chat,string name,bool sending,Func<Task<T>> work)
     {
-        await _commands.WaitAsync(cancel).ConfigureAwait(false);
+        if(TransferJob.Current.Value!=null || ObserveProvider==null) return await work().ConfigureAwait(false);
+        var job=await ObserveProvider(chat,name,sending).ConfigureAwait(false);
+        TransferJob.Current.Value=job;
         try
         {
+            var result=await work().ConfigureAwait(false);
+            job.OnOwner(()=>job.Finish(TransferState.Succeeded));
+            return result;
+        }
+        catch(Exception ex)
+        {
+            job.OnOwner(()=>job.Finish(ex is OperationCanceledException?TransferState.Cancelled:TransferState.Failed));
+            throw;
+        }
+        finally { TransferJob.Current.Value=null; }
+    }
+
+    private async Task<JsonElement> RequestAsync(object request,CancellationToken cancel=default,
+        Action<SyncUpdate>? progress=null,Action<BackupProgress>? backup=null,bool cleanup=false)
+    {
+        var job=cleanup ? null : TransferJob.Current.Value;
+        using var linked=job==null ? null : CancellationTokenSource.CreateLinkedTokenSource(cancel,job.Token);
+        var token=linked?.Token ?? cancel;
+        await _commands.WaitAsync(token).ConfigureAwait(false);
+        try
+        {
+            // Cancellation is scoped to the current pipe owner. Always drain the
+            // terminal reply before the next request, including after Cancel.
+            using var registration=job!=null && _cancelEvent!=null
+                ? token.Register(()=>_cancelEvent.Set()) : default;
+            token.ThrowIfCancellationRequested();
             await WriteAsync(request).ConfigureAwait(false);
             while(true)
             {
                 var response=await ReadAsync().ConfigureAwait(false);
-                if(progress==null || !response.TryGetProperty("event",out var ev)) return response;
-                if(ev.GetString()!="sync") throw new InvalidDataException();
-                progress(response.Deserialize<SyncUpdate>(Json) ?? throw new InvalidDataException());
+                if(!response.TryGetProperty("event",out var ev)) return response;
+                switch(ev.GetString())
+                {
+                    case "transfer":
+                        if(job!=null && response.TryGetProperty("bytes",out var count) && count.TryGetInt64(out long bytes) &&
+                            response.TryGetProperty("total",out var size) && size.TryGetInt64(out long total) && total>0 && bytes>=0)
+                            job.Report(DriveFile.Bytes(bytes)+" / "+DriveFile.Bytes(total),100d*bytes/total);
+                        break;
+                    case "sync" when progress!=null:
+                        progress(response.Deserialize<SyncUpdate>(Json) ?? throw new InvalidDataException());
+                        break;
+                    case "backup" when backup!=null:
+                        var update=response.Deserialize<BackupProgress>(Json);
+                        if(update is not { Stage: "pack" or "upload" or "download" or "restore", Files: >= 0, Bytes: >= 0, Parts: >= 0 })
+                            throw new InvalidDataException();
+                        backup(update);
+                        break;
+                    default: throw new InvalidDataException();
+                }
             }
         }
-        finally { _commands.Release(); }
+        finally
+        {
+            _cancelEvent?.Reset();
+            _commands.Release();
+        }
     }
 
     internal async Task<Listing> ListAsync(long? before, long chat = 0, string query = "") =>
         (await RequestAsync(new { op = "list", before, chat, query })).Deserialize<Listing>(Json)
             ?? throw new InvalidDataException("Нет ответа со списком файлов.");
 
-    internal async Task<List<Target>> TargetsAsync()
+    // Per-session memory only. Recovery groups never become write destinations.
+    private Target[]? _readGroups;
+    internal bool DirectoryLoaded=>_readGroups!=null;
+    private Task<List<Target>>? _directoryRequest;
+    internal Task<List<Target>> TargetsAsync()
     {
-        var targets = (await RequestAsync(new { op = "targets" })).GetProperty("targets").Deserialize<List<Target>>(Json)
-            ?? throw new InvalidDataException();
-        return targets.Where(t => t.Allowed).DistinctBy(t => t.Id).ToList();
+        if(_directoryRequest is {IsCompleted:false}) return _directoryRequest;
+        return _directoryRequest=ReadDirectory();
+    }
+
+    private async Task<List<Target>> ReadDirectory()
+    {
+        var reply=await RequestAsync(new {op="targets"}).ConfigureAwait(false);
+        var targets=reply.GetProperty("targets").Deserialize<List<Target>>(Json) ?? throw new InvalidDataException();
+        if(reply.TryGetProperty("recovery",out var groups))
+            _readGroups=ParseGroups(groups);
+        return targets.Where(t=>t.Allowed).DistinctBy(t=>t.Id).ToList();
+    }
+    private static Target[] ParseGroups(JsonElement groups) =>
+        (groups.Deserialize<Target[]>(Json) ?? throw new InvalidDataException())
+            .Where(t=>t.Id<0 && t.Allowed).DistinctBy(t=>t.Id).ToArray();
+
+    internal async Task<Target[]> RecoveryGroups()
+    {
+        if(_readGroups!=null) return _readGroups;
+        if(_directoryRequest is {IsCompleted:false} pending) await pending.ConfigureAwait(false);
+        if(_readGroups!=null) return _readGroups;
+        var reply=await RequestAsync(new {op="restoregroups"}).ConfigureAwait(false);
+        return _readGroups=ParseGroups(reply.GetProperty("targets"));
     }
 
     internal async Task<UsedChats> UsedChatsAsync(IEnumerable<long> skip) =>
@@ -243,9 +338,15 @@ internal sealed partial class DriveClient : IDisposable
 
     internal async Task<DriveFile> LocateAsync(long chat, long id)
     {
+        var file=await CheckFileAsync(chat,id);
+        return file.Mine ? file : throw new InvalidDataException();
+    }
+
+    internal async Task<DriveFile> CheckFileAsync(long chat,long id)
+    {
         if (chat > 0 || id <= 0) throw new InvalidDataException();
         var file = (await RequestAsync(new { op = "locate", chat, id })).GetProperty("file").Deserialize<DriveFile>(Json);
-        return file is { Visible:true, Mine:true } && file.Id == id ? file : throw new InvalidDataException();
+        return file is { Visible:true } && file.Id == id ? file : throw new InvalidDataException();
     }
 
     internal async Task<Target> SelectAsync(long chat)
@@ -261,23 +362,9 @@ internal sealed partial class DriveClient : IDisposable
         (await RequestAsync(new { op="comparefolder",folder,chat })).Deserialize<Comparison>(Json)
             ?? throw new InvalidDataException();
 
-    internal async Task<SyncResult> SyncAsync(string folder, long chat, Action<SyncUpdate>? progress=null,bool repair=false)
-    {
-        await _commands.WaitAsync();
-        try
-        {
-            await WriteAsync(new {op="sync",folder,chat,repair});
-            while(true)
-            {
-                var response=await ReadAsync();
-                if(!response.TryGetProperty("event",out var ev))
-                    return response.Deserialize<SyncResult>(Json) ?? throw new InvalidDataException();
-                if(ev.GetString()!="sync") throw new InvalidDataException();
-                progress?.Invoke(response.Deserialize<SyncUpdate>(Json) ?? throw new InvalidDataException());
-            }
-        }
-        finally { _commands.Release(); }
-    }
+    internal async Task<SyncResult> SyncAsync(string folder,long chat,Action<SyncUpdate>? progress=null,bool repair=false) =>
+        (await RequestAsync(new {op="sync",folder,chat,repair},progress:progress ?? (_=>{})))
+            .Deserialize<SyncResult>(Json) ?? throw new InvalidDataException();
 
     internal async Task<BackupPlan> PlanBackupAsync(string folder, long chat)
     {
@@ -306,32 +393,12 @@ internal sealed partial class DriveClient : IDisposable
         return request;
     }
 
-    private async Task<BackupResult> BackupOperation(object request, long chat, Action<BackupProgress> progress)
+    private async Task<BackupResult> BackupOperation(object request,long chat,Action<BackupProgress> progress)
     {
-        await _commands.WaitAsync();
-        try { return await ReadBackupAsync(request,chat,progress); }
-        finally { _commands.Release(); }
-    }
-
-    private async Task<BackupResult> ReadBackupAsync(object request,long chat,Action<BackupProgress> progress)
-    {
-        if (chat > 0) throw new InvalidDataException();
-        await WriteAsync(request);
-        while (true)
-        {
-            var message = await ReadAsync();
-            if (!message.TryGetProperty("event", out var ev))
-            {
-                var result = message.Deserialize<BackupResult>(Json);
-                return result is { Files: >= 0, Bytes: >= 0, Parts: >= 0, Skipped: >= 0, Catalog.Length: > 0 }
-                    ? result : throw new InvalidDataException();
-            }
-            if (ev.GetString() != "backup") throw new InvalidDataException();
-            var update = message.Deserialize<BackupProgress>(Json);
-            if (update is not { Stage: "pack" or "upload" or "download" or "restore", Files: >= 0, Bytes: >= 0, Parts: >= 0 })
-                throw new InvalidDataException();
-            progress(update);
-        }
+        if(chat>0) throw new InvalidDataException();
+        var result=(await RequestAsync(request,backup:progress)).Deserialize<BackupResult>(Json);
+        return result is { Files: >= 0, Bytes: >= 0, Parts: >= 0, Skipped: >= 0, Catalog.Length: > 0 }
+            ? result : throw new InvalidDataException();
     }
 
     internal async Task<DriveFile> UploadAsync(string path, long chat = 0) =>
@@ -377,5 +444,6 @@ internal sealed partial class DriveClient : IDisposable
         try { _writer.Dispose(); } catch (IOException) { }
         _reader.Dispose();
         _process?.Dispose();
+        _cancelEvent?.Dispose();
     }
 }

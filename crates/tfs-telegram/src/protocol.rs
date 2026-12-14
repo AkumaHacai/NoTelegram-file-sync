@@ -178,6 +178,8 @@ pub struct Client {
     closed: bool,
 }
 
+mod monitored;
+
 impl Client {
     #[cfg(any(windows, test))]
     pub fn new(wire: impl Wire + 'static) -> Self {
@@ -189,17 +191,24 @@ impl Client {
         }
     }
 
+    fn poll(&mut self, end: Instant, interval: Duration) -> Result<Option<Value>> {
+        ensure!(!self.closed, "сессия TDLib закрыта");
+        let left = end.saturating_duration_since(Instant::now());
+        ensure!(!left.is_zero(), "истекло время ожидания TDLib");
+        let mut reply = self.wire.receive(left.min(interval))?;
+        if let Some(event) = &mut reply
+            && kind(event) == "updateAuthorizationState"
+        {
+            let state = event["authorization_state"].take();
+            self.closed = kind(&state) == "authorizationStateClosed";
+            self.auth = Some(state);
+        }
+        Ok(reply)
+    }
+
     fn next(&mut self, end: Instant) -> Result<Value> {
         loop {
-            ensure!(!self.closed, "сессия TDLib закрыта");
-            let left = end.saturating_duration_since(Instant::now());
-            ensure!(!left.is_zero(), "истекло время ожидания TDLib");
-            if let Some(mut event) = self.wire.receive(left.min(Duration::from_secs(1)))? {
-                if kind(&event) == "updateAuthorizationState" {
-                    let state = event["authorization_state"].take();
-                    self.closed = kind(&state) == "authorizationStateClosed";
-                    self.auth = Some(state);
-                }
+            if let Some(event) = self.poll(end, Duration::from_secs(1))? {
                 return Ok(event);
             }
         }

@@ -3,7 +3,6 @@
 **/.env.*
 *.session
 *.sqlite*
-*.tdbinlog
 /.local/
 *.tfs
 *.tfskey
@@ -26,6 +25,14 @@ tdjson.dll
 *.tfsjoin
 *.tfslink
 
-# Optional local design tools
-/.agents/skills/impeccable/
-/.agents/skills/ui-ux-pro-max/
+*.tfschunk
+/dist/
+/desktop/out-arm64/
+
+# Local tools and assistant instructions
+/.agents/
+.codex/
+.claude/
+AGENTS.md
+CLAUDE.md
+/docs/skills.md

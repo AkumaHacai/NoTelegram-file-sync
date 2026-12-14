@@ -7,30 +7,53 @@ namespace TfsDesktop;
 
 public sealed partial class MainWindow
 {
-    private CloudFolder? _space;
+    private readonly Dictionary<long,CloudFolder> _spaces=[];
+    private readonly Dictionary<long,CloudBindings.Binding> _pendingSpaces=[];
+    private CloudFolder? _space=>_spaces.GetValueOrDefault(_destination.Id);
+    private bool _resumePending=>_pendingSpaces.ContainsKey(_destination.Id);
+    private static bool Overlap(string a,string b)=>Inside(a,b) || Inside(b,a);
+    private IEnumerable<string> CloudRoots()=>_spaces.Values.Select(f=>f.Root)
+        .Concat(_pendingSpaces.Values.Select(b=>b.Root)).Concat(_trees.Values.Select(t=>t.Root))
+        .Concat(_catalogs.Values.Where(t=>t.IsCompletedSuccessfully).Select(t=>t.Result.Root));
+    private void CheckFolder(string path,bool convert=false)
+    {
+        if(_space!=null || _resumePending && !convert) throw new InvalidOperationException(StopFirst);
+        if(_catalogs.Values.Any(t=>t.IsCompletedSuccessfully && Overlap(t.Result.Root,path)) ||
+            _spaces.Values.Any(c=>Overlap(c.Root,path)) || _trees.Values.Any(t=>Overlap(t.Root,path)) ||
+            _pendingSpaces.Values.Any(b=>b.Chat!=_destination.Id && Overlap(b.Root,path)) ||
+            _folders.Any(p=>!(convert && p.Key==_destination.Id && p.Value==path) && Overlap(p.Value,path)))
+            throw new InvalidOperationException("Эта папка или её часть уже подключена.");
+    }
     private static string SpaceRoot => Path.Combine(ExplorerIntegration.Root,"TFS Cloud");
     private const string StopFirst="Сначала отключите экономию места в боковой панели.";
     private const string Failure="Не удалось синхронизировать файл. Локальные правки сохранены. Повторите проверку.";
 
-    private void EnsureSpaceCanSwitch()
+    private void ResetCloudView()
     {
-        if(_space!=null) throw new InvalidOperationException(StopFirst);
-    }
-    private void StopSpace()
-    {
-        var current=_space;
-        _space=null;
         _cloudTimer?.Stop();
         _cloudTimer=null;
         _cloudState.Clear();
         _verifiedVersions.Clear();
-        current?.Dispose();
-        if(current!=null) UpdateAccount();
+        _cloudPagingFailed=false;
+        SyncStatus.Text="";
+        ToolTipService.SetToolTip(SyncStatus,null);
     }
 
+    private async Task StopSpace()
+    {
+        ResetCloudView();
+        if(_spaces.Remove(_destination.Id,out var current)) await current.StopAsync();
+        UpdateAccount();
+    }
+
+    private static string CloudSummary(CloudFolder folder)=>folder.SelectedFolder
+        ? DriveClient.Display(Path.GetFileName(folder.Root),26)+" · "+folder.Count
+        : T("В облаке · {0}",folder.Count);
     private void UpdateSpaceLabel()
     {
-        if(SpaceLabel!=null) SpaceLabel.Text=T(_space==null?"Экономия места":"Облако подключено");
+        if(SpaceLabel==null) return;
+        SpaceLabel.Text=T(_space!=null?"Облако подключено":_resumePending?"Вернуть подключение":"Экономия места");
+        ToolTipService.SetToolTip(SpaceButton,_space?.Root ?? T("Подключить папку для скачивания при открытии и отправки правок"));
     }
 
     private async void SpaceClick(object sender,RoutedEventArgs e)
@@ -38,6 +61,14 @@ public sealed partial class MainWindow
         if(_busy || _session==null) return;
         if(_space is not {} folder)
         {
+            if(_resumePending && _folder==null)
+            {
+                var retry=new MenuFlyout();
+                AddMenu(retry,"Вернуть подключение",()=>Run("Экономия места",async ()=>{ await ResumeSpace(); }));
+                AddMenu(retry,"Отключить папку",()=>Run("Отключить папку",DisconnectSpace));
+                retry.ShowAt(SpaceButton);
+                return;
+            }
             if((_folder ?? _comparisonFolder) is {} selected)
                 await Run("Экономия места",()=>ConnectSpace(selected));
             else
@@ -56,41 +87,114 @@ public sealed partial class MainWindow
         void Add(string text,Func<Task> action)
         {
             var item=new MenuFlyoutItem{Text=T(text),FlowDirection=Manager.FlowDirection};
+            ToolTipService.SetToolTip(item,text switch {
+                "Открыть папку" => folder.Root,
+                "Синхронизировать сейчас" => T("Проверить изменения и отправить правки в Telegram"),
+                "Отключить папку" => T("Перед отключением можно скачать файлы на ПК"),
+                _ => T("Освободить место на ПК после проверки копий в Telegram")
+            });
             item.Click+=async (_,_)=>{ if(_space==folder) await Run(text,action); };
             menu.Items.Add(item);
         }
         Add("Открыть папку",()=>OpenSpace(folder));
-        Add("Проверить изменения",async ()=>
+        Add("Синхронизировать сейчас",()=>
         {
-            await Task.Run(()=>folder.Scan());
-            await Task.Run(()=>folder.Refresh());
-            _cloudPagingFailed=false;
-            await LoadPage(false);
-            Notify(T("Файлов в облачной папке — {0}",folder.Count));
+            Schedule(_destination,T("Синхронизировать сейчас"),async job=>
+            {
+                if(_spaces.GetValueOrDefault(job.Chat)!=folder) throw new OperationCanceledException();
+                await Task.Run(()=>folder.Scan());
+                await Task.Run(()=>folder.Refresh());
+                if(_space==folder) { _cloudPagingFailed=false; RequestReload(job.Chat); }
+                Notify(CloudSummary(folder));
+            });
+            return Task.CompletedTask;
         });
 
-        Add("Освободить место",async ()=>
+        Add("Оставить файлы только в облаке…",async ()=>
         {
+            var plan=await Task.Run(folder.PreviewEviction);
+            if(plan.Length==0)
+            {
+                Notify("Нет локальных копий, которые можно освободить.",InfoBarSeverity.Informational);
+                return;
+            }
             Progress.Visibility=Visibility.Collapsed;
             var panel=new StackPanel{Spacing=10};
             panel.Children.Add(PathText(folder.Root));
-            panel.Children.Add(Note(T("TFS повторно скачает открытые ранее документы для проверки. Совпадающие копии останутся доступны по сети. Закреплённые файлы останутся на диске.")));
+            panel.Children.Add(Note(T("Для проверки скачаем {0} файлов ({1}).",plan.Length,DriveFile.Bytes(plan.Sum(e=>e.Doc.Size))),true));
+            panel.Children.Add(Note(T("После сверки совпавшие файлы останутся в Telegram и скачаются при открытии. Правки и закреплённые файлы останутся на ПК.")));
             var dialog=FolderDialog("Освободить место",panel,"Освободить место");
             if(await dialog.ShowAsync()!=ContentDialogResult.Primary) return;
-            Progress.Visibility=Visibility.Visible;
-            int count=await Task.Run(()=>folder.Scan(true));
-            Notify(T("Освобождено файлов — {0}",count));
+            Schedule(_destination,T("Освободить место"),async job=>
+            {
+                if(_spaces.GetValueOrDefault(job.Chat)!=folder) throw new OperationCanceledException();
+                int count=await Task.Run(()=>folder.Scan(true,plan));
+                Notify(T("Освобождено файлов — {0}",count));
+            });
         });
 
-        Add("Отключить папку",()=>
-        {
-            SettingsStore.Disconnect(Test);
-            StopSpace();
-            Filter();
-            Notify("Чтобы открыть облачные файлы, снова подключите эту папку в том же чате.",InfoBarSeverity.Informational);
-            return Task.CompletedTask;
-        });
+        Add("Отключить папку",DisconnectSpace);
         menu.ShowAt(SpaceButton);
+    }
+
+    private async Task DisconnectSpace()
+    {
+        var folder=_space;
+        var chat=_destination.Id;
+        var profile=Profile;
+        var settings=SettingsStore.Folders(Test);
+        var plan=folder==null ? null : await Task.Run(folder.PreviewReturn);
+        var panel=new StackPanel{Spacing=12};
+        panel.Children.Add(PathText(folder?.Root ?? _pendingSpaces[chat].Root));
+        if(plan!=null)
+            panel.Children.Add(Note(T("Только в облаке · {0} файлов ({1})",plan.Remote.Length,DriveFile.Bytes(plan.Bytes)),true));
+        panel.Children.Add(Note(T("Без скачивания облачные файлы откроются только после повторного подключения. Файлы в Telegram сохранятся.")));
+        var canReturn=plan?.Remote.Length>0;
+        var dialog=FolderDialog("Отключить папку",panel,canReturn?"Скачать и отключить":"Отключить папку");
+        if(canReturn) dialog.SecondaryButtonText=T("Не скачивать");
+        dialog.DefaultButton=ContentDialogButton.Close;
+        Progress.Visibility=Visibility.Collapsed;
+        var choice=await dialog.ShowAsync();
+        if(choice==ContentDialogResult.None) return;
+        bool download=choice==ContentDialogResult.Primary && plan!=null;
+        Schedule(_destination,T("Отключить папку"),async job=>
+        {
+            if(folder!=null)
+            {
+                if(_spaces.GetValueOrDefault(chat)!=folder) throw new OperationCanceledException();
+                string current="";
+                try
+                {
+                    await Task.Run(()=>folder.ReturnAndPause(download?plan:null,(i,name)=>
+                    {
+                        current=DriveClient.Display(Path.GetFileName(name),48);
+                        job.Report(T("Скачано · {0} из {1}",i-1,plan!.Remote.Length)+"   "+current);
+                    },()=>
+                    {
+                        job.Token.ThrowIfCancellationRequested();
+                        current="";
+                        return settings.Remove(profile,chat);
+                    }));
+                }
+                catch(Exception ex) when(current.Length>0 && ex is not OperationCanceledException)
+                {
+                    Notify(T("Облако подключено")+" · "+current+" · "+T(ErrorMessage(ex)),InfoBarSeverity.Error);
+                    throw;
+                }
+                if(_space==folder) ResetCloudView();
+                _spaces.Remove(chat);
+                await folder.StopAsync();
+            }
+            else
+            {
+                if(!_pendingSpaces.ContainsKey(chat) || _spaces.ContainsKey(chat)) throw new OperationCanceledException();
+                await settings.Remove(profile,chat);
+            }
+            _pendingSpaces.Remove(chat);
+            UpdateAccount();
+            Filter();
+            Notify(download?"Папка отключена. Файлы доступны на ПК.":"Чтобы открыть облачные файлы, снова подключите эту папку в том же чате.",InfoBarSeverity.Informational);
+        });
     }
 
     private async Task<bool> ConfirmSpace(string path,bool reconnect)
@@ -114,38 +218,50 @@ public sealed partial class MainWindow
 
     internal void ResumeOnLaunch()
     {
-        if(SettingsStore.HasBinding(Test) && (SettingsStore.HasSaved || Credentials.EnvironmentPair()!=null))
+        if((SettingsStore.Folders(Test).AutoStart || File.Exists(TreeAutoStart)) && (SettingsStore.HasSaved || Credentials.EnvironmentPair()!=null))
             DispatcherQueue.TryEnqueue(()=>BeginLogin(this,new RoutedEventArgs()));
     }
 
     private async Task<bool> ResumeSpace()
     {
-        if(App.Preview || App.Smoke || !SettingsStore.HasBinding(Test)) return false;
+        if(App.Preview || App.Smoke) return false;
+        bool selected=false;
         try
         {
-            var saved=await SettingsStore.LoadBinding(Profile,Test);
+            var saved=await SettingsStore.Folders(Test).Load(Profile);
             if(saved==null) return false;
-            var target=_targets.FirstOrDefault(t=>t.Allowed && t.Id==saved.Chat)
-                ?? throw new InvalidOperationException(AccessChanged);
-            await SwitchChatAsync(target);
-            if(_destination.Id!=saved.Chat || !Directory.Exists(saved.Root)) throw new IOException();
-            await ConnectSpace(saved.Selected ? saved.Root : null,saved);
-            return true;
+            var bindings=saved.All().Where(b=>!_spaces.ContainsKey(b.Chat)).Reverse().ToArray();
+            foreach(var b in bindings) _pendingSpaces[b.Chat]=b;
+            // A cold TDLib session may not know chat_lists until getChats has run.
+            if(bindings.Any(b=>b.Chat<0) && !Client.DirectoryLoaded) await WarmDirectory(Client);
+            foreach(var b in bindings)
+            {
+                if(_folders.ContainsKey(b.Chat)) continue;
+                try
+                {
+                    await SwitchChatAsync(b.Chat);
+                    selected=true;
+                    if(!Directory.Exists(b.Root)) throw new DirectoryNotFoundException();
+                    await ConnectSpace(b.Selected ? b.Root : null,b);
+                }
+                catch(Exception) { /* Keep this permission for manual retry. */ }
+            }
+            if(_pendingSpaces.Count==0) return selected;
         }
-        catch(Exception)
-        {
-            Notify("Автоподключение приостановлено. Проверьте папку и доступ к чату.",InfoBarSeverity.Warning);
-            return false;
-        }
+        catch(Exception) { /* Do not replace an unreadable permission set. */ }
+        UpdateAccount();
+        Notify("Автоподключение приостановлено. Проверьте папку и доступ к чату.",InfoBarSeverity.Warning);
+        return selected;
     }
 
-    private async Task ConnectSpace(string? selected,SettingsStore.Binding? saved=null)
+    private async Task ConnectSpace(string? selected,CloudBindings.Binding? saved=null)
     {
         if(!DestinationActive) throw new InvalidOperationException(AccessChanged);
         Progress.Visibility=Visibility.Collapsed;
         string scope=Profile+"-"+_destination.Id.ToString(System.Globalization.CultureInfo.InvariantCulture).TrimStart('-');
         string path=selected ?? Path.Combine(SpaceRoot,scope);
         bool resume=saved!=null;
+        CheckFolder(path,convert:true);
         if(saved!=null && (saved.Chat!=_destination.Id || saved.Profile!=Profile || saved.Root!=path)) throw new InvalidDataException();
         bool reconnect=false;
         if(selected!=null)
@@ -154,10 +270,14 @@ public sealed partial class MainWindow
                 throw new InvalidOperationException("Выберите папку вне TFS Cloud.");
             var normalized=Path.TrimEndingDirectorySeparator(Path.GetFullPath(path)).ToUpperInvariant();
             scope+="-local-"+Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(normalized)))[..16];
-            reconnect=File.Exists(Path.Combine(PreferencesDirectory,$"cloud-{scope}.json"));
+            var index=Path.Combine(PreferencesDirectory,$"cloud-{scope}.json");
+            reconnect=File.Exists(index) || File.Exists(index+".recovery");
             if(!resume && !await ConfirmSpace(path,reconnect)) return;
-            if(!resume && !reconnect) await Client.CompareAsync(path,_destination.Id);
-            StopSync();
+            if(!resume && !reconnect)
+            {
+                await Task.Run(()=>CloudFolder.RequireLocalSource(path));
+                await Client.CompareAsync(path,_destination.Id);
+            }
         }
         else if(!resume)
         {
@@ -201,19 +321,23 @@ public sealed partial class MainWindow
                 current=new CloudFolder(path,PreferencesDirectory,scope,store,limit,StatusChanged,false,resume);
                 await current.Refresh();
             });
-            if(!resume) await SettingsStore.SaveBinding(new(Profile,_destination.Id,path,selected!=null),Test);
+            await SettingsStore.Folders(Test).Put(new(Profile,_destination.Id,path,selected!=null));
         }
         catch
         {
             current?.Dispose();
             throw;
         }
-        _space=current!;
+        ResetCloudView();
+        _pendingSpaces.Remove(_destination.Id);
+        _spaces.Add(_destination.Id,current!);
+        StopSync();
+        RememberTarget();
         ResetComparison();
         _backupsOnly=false;
         UpdateAccount();
         Filter();
-        _space.VersionVerified+=entry=>queue.TryEnqueue(()=>
+        current!.VersionVerified+=entry=>queue.TryEnqueue(()=>
         {
             if(_space!=current) return;
             var doc=entry.Doc;
@@ -224,6 +348,7 @@ public sealed partial class MainWindow
                 if(_files.Any(f=>f.Id==doc.Id)) return;
                 var file=new DriveFile(doc.Id,doc.Name,doc.Size,doc.Date,doc.Mine)
                 {
+                    Version=doc.Version,Root=doc.Root,Parent=doc.Parent,Digest=doc.Digest,
                     Tree=Path.GetFileName(current.Root)+"/"+entry.Name
                 };
                 _files.Insert(0,file);
@@ -232,20 +357,24 @@ public sealed partial class MainWindow
             }
             else _verifiedVersions.Add(doc.Id);
         });
-        _space.Transferring+=(name,sending)=>queue.TryEnqueue(()=>
+        current.Transferring+=(name,sending)=>queue.TryEnqueue(()=>
         {
             if(_space!=current) return;
             var leaf=Path.GetFileName(name);
             if(leaf.Length>34) leaf=leaf[..17]+"…"+leaf[^15..];
             SyncStatus.Text=name.Length>0
                 ? T(sending?"Отправляется":"Проверка")+" · "+DriveClient.Display(leaf)
-                : T("Файлов в облачной папке — {0}",current!.Count);
+                : CloudSummary(current!);
             ToolTipService.SetToolTip(SyncStatus,name.Length>0?DriveClient.Display(name,1024):null);
         });
-        _space.Start();
+        current.Start();
         TrackCloud();
-        Notify(selected!=null ? T("Автозагрузка включена · {0}",Path.GetFileName(path)) : T("Файлов в облачной папке — {0}",_space.Count));
-        if(!resume) await OpenSpace(_space);
+        await PrimeStates(current);
+        if(!resume)
+        {
+            Notify(selected!=null ? T("Автозагрузка включена · {0}",Path.GetFileName(path)) : CloudSummary(current));
+            await OpenSpace(current);
+        }
     }
 
     private static async Task OpenSpace(CloudFolder folder)

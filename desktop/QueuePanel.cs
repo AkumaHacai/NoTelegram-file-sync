@@ -1,0 +1,133 @@
+using System.Collections.ObjectModel;
+using System.ComponentModel;
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Automation;
+using Microsoft.UI.Xaml.Controls;
+
+namespace TfsDesktop;
+
+// Keep the same row for progress updates. ItemsRepeater creates controls only
+// for the visible part of the list.
+public sealed class TransferRow : INotifyPropertyChanged
+{
+    internal TransferJob Job { get; }
+    internal bool WasActive { get; }
+    private TransferState _state;
+    private double? _percent;
+    private string _detail = "";
+    private int _language = -1;
+    public event PropertyChangedEventHandler? PropertyChanged;
+    public string Title { get; }
+    public string Chat { get; }
+    public string Detail { get; private set; } = "";
+    public void Cancel() => Job.Cancel();
+    public string CancelLabel => Locale.T("Отменить передачу «{0}»", Title);
+    public string StateLabel => Locale.T(_state switch
+    {
+        TransferState.Queued => "В очереди",
+        TransferState.Running => "Выполняется",
+        TransferState.Cancelling => "Отменяется",
+        TransferState.Cancelled => "Отменено",
+        TransferState.Succeeded => "Готово",
+        TransferState.Failed => "Ошибка",
+        _ => ""
+    });
+    public double Value => _percent ?? 0;
+    public string PercentLabel => _percent is double p ? $"{p:0}%" : "";
+    public bool Indeterminate => _state == TransferState.Running && _percent == null;
+    public Visibility ShowProgress => _state == TransferState.Running ? Visibility.Visible : Visibility.Collapsed;
+    public Visibility ShowDetail => Detail.Length > 0 || _percent != null ? Visibility.Visible : Visibility.Collapsed;
+    public Visibility ErrorMark => _state == TransferState.Failed ? Visibility.Visible : Visibility.Collapsed;
+    public Visibility ShowCancel => Job.CanCancel ? Visibility.Visible : Visibility.Collapsed;
+
+    internal TransferRow(TransferJob job)
+    {
+        Job = job;
+        WasActive = job.Active;
+        Title = DriveClient.Display(job.Title, 300);
+        Chat = DriveClient.Display(job.ChatTitle, 200);
+        Refresh();
+    }
+
+    internal void Refresh()
+    {
+        if (_state == Job.State && _detail == Job.Detail && _percent == Job.Percent && _language == Locale.Current) return;
+        _state = Job.State;
+        _percent = Job.Percent;
+        _language = Locale.Current;
+        if (_detail != Job.Detail)
+        {
+            _detail = Job.Detail;
+            Detail = string.IsNullOrWhiteSpace(_detail) ? "" : DriveClient.Display(_detail);
+        }
+        PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(string.Empty));
+    }
+}
+
+public sealed partial class MainWindow
+{
+    private readonly ObservableCollection<TransferRow> _queueRows = [];
+    private bool _queueShowing;
+    private int _queueCount = -1, _queueLanguage = -1;
+
+    private void QueueOpening(object sender, object args)
+    {
+        var viewport = QueueButton.XamlRoot.Size;
+        QueuePanel.Width = Math.Clamp(viewport.Width - 40, 220, 432);
+        QueueScroll.MaxHeight = Math.Clamp(viewport.Height * .51, 108, 344);
+        _queueShowing = true;
+        QueueItems.ItemsSource = _queueRows;
+        RenderQueue();
+    }
+
+    private void QueueClosed(object sender, object args)
+    {
+        _queueShowing = false;
+        QueueItems.ItemsSource = null;
+        _queueRows.Clear();
+    }
+
+    private void RenderQueue()
+    {
+        var jobs = _transfers.Jobs;
+        int active = jobs.Count(job => job.Active);
+        if (active != _queueCount || _queueLanguage != Locale.Current)
+        {
+            _queueCount = active;
+            _queueLanguage = Locale.Current;
+            QueueCount.Text = active.ToString();
+            var label = T("Активных передач · {0}", active);
+            AutomationProperties.SetItemStatus(QueueButton, label);
+            ToolTipService.SetToolTip(QueueButton, label);
+        }
+        if (!_queueShowing) return;
+
+        QueuePanel.FlowDirection = Manager.FlowDirection;
+        QueuePanel.Language = PageRoot.Language;
+        QueueHeading.Text = T("Очередь передач");
+        QueueEmpty.Text = T("Передач пока нет");
+        QueueEmpty.Visibility = VisibleIf(jobs.Count == 0);
+        QueueScroll.Visibility = VisibleIf(jobs.Count > 0);
+        ClearQueueButton.Content = T("Убрать завершённые");
+        ClearQueueButton.Visibility = VisibleIf(jobs.Count > active);
+
+        // Active transfers stay in FIFO order. Only rows crossing into history
+        // move, so the remaining controls keep their focus and scroll position.
+        for (int i = _queueRows.Count - 1; i >= 0; i--)
+            if (_queueRows[i].WasActive != _queueRows[i].Job.Active) _queueRows.RemoveAt(i);
+        int index = 0;
+        void Present(TransferJob job)
+        {
+            if (index < _queueRows.Count && ReferenceEquals(_queueRows[index].Job, job))
+                _queueRows[index].Refresh();
+            else
+                _queueRows.Insert(index, new TransferRow(job));
+            index++;
+        }
+        foreach (var job in jobs) if (job.Active) Present(job);
+        for (int i = jobs.Count - 1; i >= 0; i--) if (!jobs[i].Active) Present(jobs[i]);
+        while (_queueRows.Count > index) _queueRows.RemoveAt(_queueRows.Count - 1);
+    }
+
+    private void ClearFinishedTransfers(object sender, RoutedEventArgs args) => _transfers.ClearFinished();
+}

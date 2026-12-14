@@ -69,32 +69,19 @@ struct Revision {
 }
 
 fn revision(file: &DriveFile, chat: i64) -> Option<Revision> {
-    if !file.mine
-        || file.chat_id != chat
+    if !file.mine {
+        return None;
+    }
+    parse_revision(file, chat)
+}
+
+fn parse_revision(file: &DriveFile, chat: i64) -> Option<Revision> {
+    if file.chat_id != chat
         || file.id <= 0
         || file.size == 0
         || file.unique_id.is_empty()
         || file.unique_id.len() > 512
         || !sync::allowed(&file.name)
-        || matches!(
-            file.name
-                .rsplit_once('.')
-                .map(|(_, ext)| ext.to_ascii_lowercase())
-                .as_deref(),
-            Some(
-                "tfspart"
-                    | "tfsbackup"
-                    | "scf"
-                    | "hta"
-                    | "reg"
-                    | "js"
-                    | "library-ms"
-                    | "search-ms"
-                    | "website"
-                    | "pif"
-                    | "cpl"
-            )
-        )
     {
         return None;
     }
@@ -107,7 +94,7 @@ fn revision(file: &DriveFile, chat: i64) -> Option<Revision> {
         });
     };
     let header = if let Some((header, _)) = meta.split_once('\n') {
-        sync::tree_path(file)?;
+        sync::recovery_path(file)?;
         header
     } else {
         meta
@@ -134,6 +121,13 @@ fn metadata(file: &DriveFile, rev: &Revision) -> Value {
     value["parent"] = json!(rev.parent);
     value["digest"] = json!(rev.digest.map(|h| h.to_string()).unwrap_or_default());
     value
+}
+
+pub(super) fn catalog_entry(file: &DriveFile, chat: i64) -> Value {
+    match revision(file, chat) {
+        Some(rev) => metadata(file, &rev),
+        None => display(file),
+    }
 }
 
 pub(super) fn original(file: &DriveFile, chat: i64) -> Option<Value> {
@@ -323,6 +317,32 @@ impl Workspace {
         Ok(result)
     }
 
+    pub(super) fn recover(
+        &mut self,
+        session: &mut Session,
+        profile: &Path,
+        chat: i64,
+        author: i64,
+        id: i64,
+        token: &str,
+    ) -> Result<Value> {
+        let file = session.restore_info(chat, author, id)?;
+        let item = recovery_item(&file, author).context(STALE)?;
+        ensure!(item["token"] == token, "{STALE}");
+        tfs_agent::check_space(profile, file.size.saturating_mul(2))?;
+        let (path, lease) = self.allocate(profile, file, false)?;
+        let digest = session.restore_read(author, &lease.file, &path)?;
+        ensure!(
+            item["digest"] == digest.to_string()
+                && session.restore_info(chat, author, id)? == lease.file,
+            "{FRESH}"
+        );
+        files::downloaded(&path, lease.file.size)?;
+        let response = json!({"ok":true,"path":path,"token":token});
+        self.leases.insert(path, lease);
+        Ok(response)
+    }
+
     pub(super) fn stage(
         &mut self,
         drive: &mut impl Drive,
@@ -357,7 +377,9 @@ impl Workspace {
         let mut reader = files::checked_source(path)?;
         ensure!(single_link(&reader)?, "{BAD_PATH}");
         reader.rewind()?;
-        let digest = blake3::Hasher::new().update_reader(&reader)?.finalize();
+        let mut digest = blake3::Hasher::new();
+        tfs_telegram::transfer::copy(&reader, &mut digest)?;
+        let digest = digest.finalize();
         let head = head_path(
             lease.folder.path().parent().context(BAD_PATH)?,
             drive,
@@ -419,4 +441,35 @@ pub(super) fn single_link(file: &File) -> Result<bool> {
 pub(super) fn single_link(file: &File) -> Result<bool> {
     use std::os::unix::fs::MetadataExt;
     Ok(file.metadata()?.nlink() == 1)
+}
+
+// Separate from the normal catalog: a shared original never grants ownership.
+// Commit to the exact author, chat, revision and complete caption at discovery.
+pub(super) fn recovery_item(file: &DriveFile, author: i64) -> Option<Value> {
+    let rev = parse_revision(file, file.chat_id)?;
+    let path = sync::recovery_path(file);
+    let digest = if let Some(digest) = rev.digest {
+        digest
+    } else {
+        path?;
+        let hash = file.caption.strip_prefix("#TFS1 ")?.split_once('\n')?.0;
+        blake3::Hash::from_hex(hash).ok()?
+    };
+    let token = blake3::hash(
+        &serde_json::to_vec(&(
+            file.chat_id,
+            author,
+            file.id,
+            &file.unique_id,
+            &file.caption,
+            &file.name,
+            file.size,
+            file.date,
+        ))
+        .ok()?,
+    );
+    Some(
+        json!({"author":author,"id":file.id,"name":file.name,"size":file.size,"date":file.date,
+        "tree":path,"root":rev.root,"parent":rev.parent,"digest":digest.to_string(),"token":token.to_string()}),
+    )
 }

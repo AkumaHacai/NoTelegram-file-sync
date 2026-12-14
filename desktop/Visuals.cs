@@ -16,6 +16,20 @@ public sealed partial class MainWindow
     private bool _windowActive;
     private bool _visualsClosed;
 
+    private static SolidColorBrush IconInk(Windows.UI.Color tile)
+    {
+        static double Linear(byte channel)
+        {
+            double value = channel / 255.0;
+            return value <= 0.04045 ? value / 12.92 : Math.Pow((value + 0.055) / 1.055, 2.4);
+        }
+
+        double luminance = 0.2126 * Linear(tile.R) + 0.7152 * Linear(tile.G) + 0.0722 * Linear(tile.B);
+        double blackContrast = (luminance + 0.05) / 0.05;
+        double whiteContrast = 1.05 / (luminance + 0.05);
+        return new SolidColorBrush(blackContrast >= whiteContrast ? Microsoft.UI.Colors.Black : Microsoft.UI.Colors.White);
+    }
+
     private void SetupVisuals()
     {
         if (AppWindow.Presenter is OverlappedPresenter presenter)

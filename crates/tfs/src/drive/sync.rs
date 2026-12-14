@@ -365,6 +365,27 @@ pub(super) fn allowed(name: &str) -> bool {
                 | "scr"
                 | "msi"
                 | "dll"
+                | "wsf"
+                | "wsh"
+                | "jse"
+                | "vbe"
+                | "msc"
+                | "msix"
+                | "appinstaller"
+                | "psm1"
+                | "sct"
+                | "gadget"
+                | "application"
+                | "chm"
+                | "scf"
+                | "hta"
+                | "reg"
+                | "js"
+                | "library-ms"
+                | "search-ms"
+                | "website"
+                | "pif"
+                | "cpl"
         )
     })
 }
@@ -470,11 +491,9 @@ fn key(name: &str) -> String {
 fn digest(mut file: File) -> Result<String> {
     // files::source checks a magic prefix, leaving the cursor past it.
     file.rewind()?;
-    Ok(blake3::Hasher::new()
-        .update_reader(file)?
-        .finalize()
-        .to_hex()
-        .to_string())
+    let mut hash = blake3::Hasher::new();
+    tfs_telegram::transfer::copy(file, &mut hash)?;
+    Ok(hash.finalize().to_string())
 }
 
 fn caption(root: &str, relative: &str, hash: &str) -> String {
@@ -490,9 +509,15 @@ struct Remote {
 // Expose the authenticated tree as display metadata only. Never resolve a
 // caption against the user's filesystem when rendering or renaming a file.
 pub(super) fn tree_path(file: &DriveFile) -> Option<&str> {
+    if !file.mine {
+        return None;
+    }
+    recovery_path(file)
+}
+
+pub(super) fn recovery_path(file: &DriveFile) -> Option<&str> {
     let (header, path) = file.caption.split_once('\n')?;
-    if !file.mine
-        || !(header.starts_with(PREFIX) || header.starts_with("#TFSVersion1_"))
+    if !(header.starts_with(PREFIX) || header.starts_with("#TFSVersion1_"))
         || header
             .split_whitespace()
             .next_back()
@@ -603,6 +628,7 @@ fn scan(
         let _dir = pin(&path)?;
         ensure!(paths::resolve(&path)? == path, "Каталог изменился");
         for item in fs::read_dir(path)? {
+            tfs_telegram::transfer::check()?;
             count += 1;
             ensure!(
                 count <= MAX_ENTRIES,
@@ -825,6 +851,7 @@ pub(super) fn compare<'a>(
     }
     let mut entries = Vec::new();
     for (id, item) in local {
+        tfs_telegram::transfer::check()?;
         let mut message = 0;
         let mut state = match index.records.get(&id) {
             Some(record) if !record.conflict() => "indexed",
@@ -1039,6 +1066,7 @@ fn run_progress(
     let mut dirty = false;
     let mut retry_page = false;
     for (id, item) in local {
+        tfs_telegram::transfer::check()?;
         if stats.collisions.contains(&id) {
             continue;
         }
@@ -1172,6 +1200,7 @@ fn run_progress(
         "Группа доступна только для отправки"
     );
     for (id, item) in remote {
+        tfs_telegram::transfer::check()?;
         let old = index.records.get(&id);
         if old.is_some_and(|r| r.id > item.file.id || (r.id == item.file.id && !r.conflict())) {
             continue; // A local removal is not a request to delete or re-download.
@@ -1199,16 +1228,16 @@ fn run_progress(
             Ok(())
         })?;
         let meta = fs::metadata(saved)?;
-        index.records.insert(
-            id,
-            Record {
-                id: item.file.id,
-                local: item.hash.clone(),
-                remote: item.hash,
-                size: meta.len(),
-                modified: timestamp(&meta),
-            },
-        );
+        let record = Record {
+            id: item.file.id,
+            local: item.hash.clone(),
+            remote: item.hash,
+            size: meta.len(),
+            modified: timestamp(&meta),
+        };
+        // A later download may be cancelled before the final index is written.
+        journal.save(&id, &record)?;
+        index.records.insert(id, record);
         dirty = true;
         stats.downloaded += 1;
     }

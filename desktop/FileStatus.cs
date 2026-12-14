@@ -11,7 +11,7 @@ public sealed partial class MainWindow
 {
     private string? _comparisonFolder,_comparisonBase;
     private Comparison? _comparison;
-    private readonly Dictionary<string,string> _transfers=new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string,string> _rowStages=new(StringComparer.OrdinalIgnoreCase);
     private Dictionary<long,string> _cloudState=[];
     private Microsoft.UI.Dispatching.DispatcherQueueTimer? _cloudTimer;
     private bool _readingStates;
@@ -22,7 +22,7 @@ public sealed partial class MainWindow
     {
         _comparisonFolder=_comparisonBase=null;
         _comparison=null;
-        _transfers.Clear();
+        _rowStages.Clear();
     }
 
     private List<DriveFile> Rows()
@@ -37,7 +37,7 @@ public sealed partial class MainWindow
             {
                 string path=Path.GetFullPath(Path.Combine(_comparisonBase,item.Relative));
                 if(!Inside(_comparisonBase,path) || !ExplorerIntegration.LocalPath(path)) continue;
-                string state=_transfers.GetValueOrDefault(item.Relative,item.State);
+                string state=_rowStages.GetValueOrDefault(item.Relative,item.State);
                 if(_session!=null && item.Size>_session.Limit && state=="local") state="multipart";
                 string text=T(state switch
                 {
@@ -76,18 +76,20 @@ public sealed partial class MainWindow
     {
         string? folder=_comparisonFolder;
         if(folder==null) return;
-        var result=await Client.CompareAsync(folder,_destination.Id);
+        var chat=_destination.Id;
+        var result=await Client.CompareAsync(folder,chat);
+        if(chat!=_destination.Id || folder!=_comparisonFolder) return;
         _comparison=result;
         _comparisonBase=folder;
-        _transfers.Clear();
+        _rowStages.Clear();
         UpdateAccount();
         Filter();
     }
 
     private void ShowFileProgress(SyncUpdate update)
     {
-        _transfers[update.Relative]=update.Stage;
-        TaskLabel.Text=T(update.Stage=="sent"?"Отправлен":"Отправляется")+" · "+DriveClient.Display(update.Relative,55);
+        _rowStages[update.Relative]=update.Stage;
+
         Filter();
     }
 
@@ -140,9 +142,10 @@ public sealed partial class MainWindow
         if(!await Launcher.LaunchFolderAsync(folder,options)) throw new IOException();
     });
 
-    private void AddMenu(MenuFlyout menu,string title,Func<Task> action,bool enabled=true)
+    private void AddMenu(MenuFlyout menu,string title,Func<Task> action,bool enabled=true,string? hint=null)
     {
         var item=new MenuFlyoutItem{Text=T(title),FlowDirection=Manager.FlowDirection,IsEnabled=enabled};
+        if(hint!=null) ToolTipService.SetToolTip(item,hint);
         item.Click+=async (_,_)=>{ if(!_busy) await action(); };
         menu.Items.Add(item);
     }
@@ -156,6 +159,8 @@ public sealed partial class MainWindow
         if(!file.LocalOnly)
         {
             AddMenu(menu,file.IsBackup?"Восстановить…":"Открыть",()=>Preview(file));
+            if(_space is {} cloud && _cloudState.GetValueOrDefault(file.Id)=="В Telegram")
+                AddMenu(menu,"Вернуть на этот ПК",()=>ReturnFile(cloud,file));
             if(!file.IsBackup) AddMenu(menu,"Скачать",()=>
             {
                 if(Selected?.Id==file.Id) Save(row,new RoutedEventArgs());
@@ -170,10 +175,32 @@ public sealed partial class MainWindow
             else AddMenu(menu,"Синхронизировать с NoTFS",()=>Run("Загрузить",async ()=>
                 await ConfirmUpload([await StorageFile.GetFileFromPathAsync(path)])),!file.VerifiedMatch);
         }
-        else if(!file.IsBackup)
+        else if(!file.IsBackup && _space==null)
             AddMenu(menu,"Папка на ПК",()=>Run("Папка на ПК",_comparisonFolder==null?PickComparison:UpdateComparison));
         if(e.TryGetPosition(row,out var point)) menu.ShowAt(row,new FlyoutShowOptions{Position=point});
         else menu.ShowAt(row);
+    }
+
+    private Task ReturnFile(CloudFolder folder,DriveFile file)
+    {
+        if(_space!=folder) return Task.CompletedTask;
+        var target=_destination;
+        Schedule(target,T("Вернуть на этот ПК")+" · "+file.DisplayName,async job=>
+        {
+            if(_spaces.GetValueOrDefault(target.Id)!=folder) throw new OperationCanceledException();
+            await Task.Run(()=>folder.DownloadOne(file.Id,done=>
+            {
+                var percent=100d*done/file.Size;
+                job.Report(T("Запись на диск · {0}%",(int)percent),percent);
+            }));
+            if(_space==folder)
+            {
+                _cloudState[file.Id]="На устройстве";
+                Filter();
+            }
+            Notify(T("На устройстве")+" · "+file.DisplayName);
+        });
+        return Task.CompletedTask;
     }
 
     private void TrackCloud()
@@ -183,6 +210,13 @@ public sealed partial class MainWindow
         _cloudTimer.Interval=TimeSpan.FromSeconds(3);
         _cloudTimer.Tick+=async (_,_)=>await RefreshCloudStates();
         _cloudTimer.Start();
+    }
+
+    private async Task PrimeStates(CloudFolder cloud)
+    {
+        var ids=_files.Select(f=>f.Id).ToHashSet();
+        var states=await Task.Run(()=>cloud.States(ids));
+        if(_space==cloud && states!=null) { _cloudState=states; Filter(); }
     }
 
     private async Task RefreshCloudStates()
@@ -197,18 +231,21 @@ public sealed partial class MainWindow
             {
                 var versions=_verifiedVersions.ToArray();
                 _verifiedVersions.Clear();
-                await Run("Обновляем список…",async ()=>
+                try
                 {
                     var updates=new List<DriveFile>();
+                    var chat=_destination.Id;
                     foreach(long id in versions)
-                        if(!_files.Any(f=>f.Id==id)) updates.Add(await Client.LocateAsync(_destination.Id,id));
-                    if(updates.Count==0) return;
-                    _files.InsertRange(0,updates.OrderByDescending(f=>f.Id));
+                    {
+                        if(_space!=cloud || _query.Length>0) return;
+                        if(!_files.Any(f=>f.Id==id)) updates.Add(await Client.LocateAsync(chat,id));
+                    }
+                    if(_space!=cloud || _query.Length>0) return;
+                    _files.InsertRange(0,updates.Where(f=>_files.All(other=>other.Id!=f.Id)).OrderByDescending(f=>f.Id).ToArray());
                     Filter();
-                    await UpdateComparison();
                     await IndexFiles(_destination,updates);
-                    Notify("Новая версия проверена в Telegram.");
-                });
+                }
+                catch(Exception ex) { if(_space==cloud) Notify(ErrorMessage(ex),InfoBarSeverity.Warning); }
                 if(_space!=cloud || _busy) return;
             }
             if(cloud.More && !_cloudPagingFailed)

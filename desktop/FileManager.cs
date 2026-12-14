@@ -31,7 +31,6 @@ public sealed partial class MainWindow
 
     private void ClearSelection(object sender, RoutedEventArgs args)
     {
-        if (_busy) return;
         Files.SelectedIndex = -1;
         Files.Focus(FocusState.Programmatic);
     }
@@ -46,7 +45,7 @@ public sealed partial class MainWindow
     private bool _backupsOnly;
     private void SelectSection(object sender,RoutedEventArgs args)
     {
-        if(!_busy) _backupsOnly=ReferenceEquals(sender,BackupsTab);
+        _backupsOnly=ReferenceEquals(sender,BackupsTab);
         Filter();
     }
 
@@ -56,18 +55,31 @@ public sealed partial class MainWindow
         BackupsMark.Visibility=VisibleIf(_backupsOnly);
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetItemStatus(FilesTab,_backupsOnly ? "" : T("Выбрано"));
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetItemStatus(BackupsTab,_backupsOnly ? T("Выбрано") : "");
-        UploadButton.Visibility=VisibleIf(!_backupsOnly);
-        BackupButton.Visibility=VisibleIf(_backupsOnly);
-        SyncFolderButton.Visibility=VisibleIf(!_backupsOnly && _space==null);
+        // Both commands share one fixed-width slot. Hide the old command first.
+        (_backupsOnly ? UploadButton : BackupButton).Visibility = Visibility.Collapsed;
+        (_backupsOnly ? BackupButton : UploadButton).Visibility = Visibility.Visible;
+        SyncFolderButton.Visibility=VisibleIf(_space==null && !_resumePending);
+        SectionHint.Visibility=VisibleIf(_showTips);
         SectionHint.Text=T(_backupsOnly ? "Выберите копию и нажмите «Восстановить»." :
             _space!=null ? "Файлы скачиваются при открытии." : "Синхронизация оставляет файлы на ПК.");
+    }
+
+    private long? _creatingBackup;
+    private TargetOption SidebarOption(Target target)
+    {
+        var id=target.Id;
+        var (glyph,label)=_creatingBackup==id ? ("\uE72E",T("Создаём архив…")) :
+            _spaces.ContainsKey(id) ? ("\uE753",T("Облако подключено")) :
+            _pendingSpaces.ContainsKey(id) ? ("\uE7BA",T("Вернуть подключение")) :
+            _folders.ContainsKey(id) ? ("\uE895",T("Синхронизация включена")) : ("","");
+        return new(target,id==_destination.Id){ModeGlyph=glyph,ModeLabel=label};
     }
 
     private void RebuildSidebar()
     {
         var options = UsedTargets().Where(t => t.Allowed).DistinctBy(t => t.Id)
             .OrderBy(t => t.Id != 0)
-            .Select(t => new TargetOption(t, t.Id == _destination.Id)).ToArray();
+            .Select(SidebarOption).ToArray();
         SidebarChats.ItemsSource ??= _sidebarRows;
         // Keep unchanged ListView containers alive during background refreshes.
         for (int i = 0; i < options.Length; i++)
@@ -75,7 +87,7 @@ public sealed partial class MainWindow
             var next = options[i];
             if (i >= _sidebarRows.Count) _sidebarRows.Add(next);
             else if (_sidebarRows[i].Target != next.Target || _sidebarRows[i].Name != next.Name ||
-                     _sidebarRows[i].Mark != next.Mark || _sidebarRows[i].SelectionLabel != next.SelectionLabel)
+                     _sidebarRows[i].ModeLabel!=next.ModeLabel || _sidebarRows[i].Mark != next.Mark || _sidebarRows[i].SelectionLabel != next.SelectionLabel)
                 _sidebarRows[i] = next;
         }
         while (_sidebarRows.Count > options.Length) _sidebarRows.RemoveAt(_sidebarRows.Count - 1);

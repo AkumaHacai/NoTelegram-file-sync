@@ -1,6 +1,8 @@
 //! Publish the catalog last. Only original, same-chat messages can be members.
 //! The catalog filename commits to its bytes. No remote path is used for staging.
 use super::*;
+#[cfg(test)]
+use std::io;
 use std::io::{Seek, SeekFrom};
 
 const MARK: &str = "#TFSJoin1 ";
@@ -110,6 +112,7 @@ fn write_chunk(
     let mut hash = blake3::Hasher::new();
     let mut left = limit.min(size - total.count());
     while left > 0 {
+        transfer::check()?;
         let n = left.min(buf.len() as u64) as usize;
         input.read_exact(&mut buf[..n])?;
         output.write_all(&buf[..n])?;
@@ -146,13 +149,11 @@ impl Session {
                     .tempdir_in(&self.cache)?;
                 let copy = staged.path().join(path.file_name().context(INVALID)?);
                 let mut out = File::create_new(&copy)?;
-                ensure!(io::copy(&mut source, &mut out)? == size, INVALID);
+                ensure!(transfer::copy(&mut source, &mut out)? == size, INVALID);
                 drop(out);
-                checkpoint()?;
-                return self.drive_send_caption(&copy, caption);
+                return self.send_at(self.drive_chat, &copy, caption, None, checkpoint);
             }
-            checkpoint()?;
-            return self.drive_send_caption(path, caption);
+            return self.send_at(self.drive_chat, path, caption, None, checkpoint);
         }
         let full = hash_in_caption(caption)?;
         let name = path.file_name().and_then(|v| v.to_str()).context(INVALID)?;
@@ -225,8 +226,7 @@ impl Session {
         ensure!(data.len() as u64 <= MAX_MANIFEST, INVALID);
         let path = temp.path().join(format!("{}.tfsjoin", blake3::hash(&data)));
         fs::write(&path, &data)?;
-        checkpoint()?;
-        let raw = self.drive_send_caption(&path, &header)?;
+        let raw = self.send_at(self.drive_chat, &path, &header, None, checkpoint)?;
         let logical = project(raw.clone()).context(INVALID)?;
         validate_catalog(&data, &raw, &logical)?;
         Ok(logical)
@@ -238,11 +238,18 @@ impl Session {
         dest: &Path,
         mode: Download,
     ) -> Result<blake3::Hash> {
-        ensure!(
-            file.mine && file.chat_id == self.drive_target_id() && !dest.try_exists()?,
-            INVALID
-        );
-        let raw = self.drive_message(self.drive_chat, file.id)?.0;
+        let chat = if matches!(mode, Download::Restore(_)) {
+            if file.chat_id == 0 {
+                self.saved
+            } else {
+                file.chat_id
+            }
+        } else {
+            ensure!(file.chat_id == self.drive_target_id(), INVALID);
+            self.drive_chat
+        };
+        ensure!(file.mine && !dest.try_exists()?, INVALID);
+        let raw = self.message_for(chat, file.id, mode)?.0;
         ensure!(project(raw.clone()).as_ref() == Some(file), INVALID);
         let full = hash_in_caption(&file.caption)?;
         let parent = dest.parent().context(INVALID)?;
@@ -255,7 +262,8 @@ impl Session {
         let mut total = blake3::Hasher::new();
         let mut buffer = vec![0; 256 * 1024];
         for (i, (id, len, digest)) in parts.into_iter().enumerate() {
-            let chunk = self.drive_message(self.drive_chat, id)?.0;
+            transfer::check()?;
+            let chunk = self.message_for(chat, id, mode)?.0;
             ensure!(
                 chunk.mine
                     && chunk.chat_id == file.chat_id
@@ -268,6 +276,7 @@ impl Session {
             ensure!(actual.to_string() == digest, INVALID);
             let mut input = File::open(&piece)?;
             loop {
+                transfer::check()?;
                 let n = input.read(&mut buffer)?;
                 if n == 0 {
                     break;
@@ -283,6 +292,7 @@ impl Session {
             INVALID
         );
         output.as_file().sync_all()?;
+        transfer::check()?;
         output.persist_noclobber(dest).context(INVALID)?;
         Ok(full)
     }
@@ -296,8 +306,17 @@ impl Session {
         if mode == Download::Fresh {
             self.fresh_physical(file, dest)
         } else {
-            self.download_at(self.drive_chat, file, dest, Download::ForRead)?
-                .context(INVALID)
+            let chat = if file.chat_id == 0 {
+                self.saved
+            } else {
+                file.chat_id
+            };
+            let read = if matches!(mode, Download::Restore(_)) {
+                mode
+            } else {
+                Download::ForRead
+            };
+            self.download_at(chat, file, dest, read)?.context(INVALID)
         }
     }
 }

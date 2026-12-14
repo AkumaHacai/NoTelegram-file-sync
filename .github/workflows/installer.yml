@@ -1,0 +1,56 @@
+name: Check Windows installers
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Published release tag
+        required: true
+permissions:
+  contents: read
+
+jobs:
+  install:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: windows-latest, arch: x64 }
+          - { os: windows-11-arm, arch: arm64 }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+      - name: Verify release checksum
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag || github.event.release.tag_name }}
+        run: |
+          gh release download "$env:TAG" --repo "$env:GITHUB_REPOSITORY" -p '*-win-${{ matrix.arch }}.msi' -p SHA256SUMS.txt
+          if ($LASTEXITCODE) { throw 'Download failed' }
+          $msi = Get-Item *.msi
+          $sha = (Get-FileHash $msi).Hash
+          if ((Get-Content SHA256SUMS.txt) -notcontains "$sha  $($msi.Name)") { throw 'Checksum mismatch' }
+      - name: Install, start without an account, and uninstall
+        shell: pwsh
+        run: |
+          if ([Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString() -ne '${{ matrix.arch }}') { throw 'Wrong runner CPU' }
+          $msi = (Get-Item *.msi).FullName
+          $app = "$env:LOCALAPPDATA\Programs\NoTFS"
+          function Invoke-TfsMsi([string]$action) {
+            $p = Start-Process msiexec.exe -ArgumentList "/$action `"$msi`" /qn /norestart /l*v setup.log" -Wait -PassThru -WindowStyle Hidden
+            if ($p.ExitCode) { Get-Content setup.log -Tail 60; throw "MSI returned $($p.ExitCode)" }
+          }
+          Invoke-TfsMsi i
+          try {
+            $env:TFS_TDJSON = "$app\tdlib\tdjson.dll"
+            & "$app\tfs.exe" telegram inspect
+            if ($LASTEXITCODE) { throw 'TDLib check failed' }
+            $gui = Start-Process "$app\TfsDesktop.exe" -ArgumentList '--smoke-test' -PassThru -WindowStyle Hidden
+            if (!$gui.WaitForExit(30000) -or $gui.ExitCode -ne 0) {
+              Get-Content "$app\startup-test.log" -ErrorAction Continue
+              throw 'Startup check failed'
+            }
+          } finally { Invoke-TfsMsi x }
+          if (Test-Path "$app\TfsDesktop.exe") { throw 'Uninstall failed' }

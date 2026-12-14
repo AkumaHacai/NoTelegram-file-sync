@@ -86,6 +86,17 @@ internal static class CloudNative
     [DllImport(Lib,CharSet=CharSet.Unicode,ExactSpelling=true)]
     internal static extern int CfConnectSyncRoot(string path,[In] CallbackEntry[] callbacks,IntPtr context,int flags,out long connection);
     [DllImport(Lib)] internal static extern int CfDisconnectSyncRoot(long connection);
+    [DllImport(Lib)] internal static extern int CfGetTransferKey(SafeFileHandle file,out long transfer);
+    [DllImport(Lib)] internal static extern void CfReleaseTransferKey(SafeFileHandle file,in long transfer);
+    internal static SafeFileHandle OpenForTransfer(string path)
+    {
+        var handle=CreateFileW(path,0x80,1,0,3,0x00200000,0);
+        if(!handle.IsInvalid) return handle;
+        int hr=Marshal.GetHRForLastWin32Error();
+        handle.Dispose();
+        throw new IOException("Cloud file busy",hr);
+    }
+
     [DllImport(Lib)] static extern int CfExecute(in Operation op,in Data data);
     [DllImport(Lib)] internal static extern int CfReportProviderProgress(long connection,long transfer,long total,long done);
     [DllImport(Lib,CharSet=CharSet.Unicode,ExactSpelling=true)]
@@ -112,19 +123,32 @@ internal static class CloudNative
         if(h.IsInvalid){ h.Dispose(); throw new IOException(); }
         return h;
     }
+    internal static bool IsCloudPath(string path)
+    {
+        var buffer=new byte[8192];
+        return CfGetSyncRootInfoByPath(path,1,buffer,buffer.Length,out _)>=0;
+    }
+
+    internal static bool? Owns(string root,string scope)
+    {
+        var buffer=new byte[4096];
+        if(CfGetSyncRootInfoByPath(root,1,buffer,buffer.Length,out int used)<0) return null;
+        var tag=SHA256.HashData(Encoding.UTF8.GetBytes("TFS-cloud-1/"+scope));
+        // CF_SYNC_ROOT_STANDARD_INFO, including both 256-WCHAR arrays.
+        return used>=1056+tag.Length && BitConverter.ToInt32(buffer,1052)==tag.Length &&
+            tag.AsSpan().SequenceEqual(buffer.AsSpan(1056,tag.Length));
+    }
+
     internal static void Register(string root,string scope,bool selected=false,bool reconnect=false)
     {
-        byte[] tag=SHA256.HashData(Encoding.UTF8.GetBytes("TFS-cloud-1/"+scope));
-        var buffer=new byte[4096];
-        if(CfGetSyncRootInfoByPath(root,1,buffer,buffer.Length,out int used)>=0)
+        if(Owns(root,scope) is bool owned)
         {
-            // CF_SYNC_ROOT_STANDARD_INFO, including both 256-WCHAR arrays.
-            if(used<1056+tag.Length || BitConverter.ToInt32(buffer,1052)!=tag.Length ||
-                !tag.AsSpan().SequenceEqual(buffer.AsSpan(1056,tag.Length))) throw new IOException("Foreign sync root");
+            if(!owned) throw new IOException("Foreign sync root");
             return;
         }
         if(reconnect) throw new IOException("Missing sync root");
         if(!selected && Directory.EnumerateFileSystemEntries(root).Any()) throw new IOException("Unregistered folder contains files");
+        byte[] tag=SHA256.HashData(Encoding.UTF8.GetBytes("TFS-cloud-1/"+scope));
         var pin=GCHandle.Alloc(tag,GCHandleType.Pinned);
         try
         {
@@ -185,6 +209,19 @@ internal static class CloudNative
         using var h=CreateFileW(path,0x80,7,0,3,0x00200000,0);
         if(h.IsInvalid) throw new IOException();
         return Inspect(h);
+    }
+
+    // Writing Zone.Identifier also updates the main stream's timestamp.
+    internal static void RestoreCatalogDate(string path,string key,long date)
+    {
+        var utc=DateTimeOffset.FromUnixTimeSeconds(date).UtcDateTime;
+        if(File.GetLastWriteTimeUtc(path)==utc) return;
+        using var h=CreateFileW(path,0x180,1,0,3,0x00200000,0);
+        if(h.IsInvalid) return;
+        var state=Inspect(h);
+        if(!state.Offline || !state.InSync || state.Identity!=key) return;
+        File.SetLastWriteTimeUtc(h,utc);
+        Mark(h,key);
     }
 
     internal static FileStream Exclusive(string path)

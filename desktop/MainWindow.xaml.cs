@@ -54,15 +54,19 @@ public sealed partial class MainWindow : Window
         _dismissStatus.Interval = TimeSpan.FromSeconds(7);
         _dismissStatus.IsRepeating = false;
         _dismissStatus.Tick += (_, _) => Status.IsOpen = false;
-        Manager.PreviewKeyDown += (_, args) => { if (_busy) args.Handled = true; };
-        AppWindow.Closing += (_, e) =>
+
+        AppWindow.Closing += async (_, e) =>
         {
             if (_authenticating) { AbortAuthentication(); return; }
-            if (!_busy) return;
+            if (!_busy && !_transfers.Active && _spaces.Count==0 && _trees.Count==0 && _catalogs.Count==0) return;
             e.Cancel = true;
-            Notify("Дождитесь окончания операции перед закрытием окна.", InfoBarSeverity.Warning);
+            if(_busy || _transfers.Active) { Notify("Дождитесь окончания операции перед закрытием окна.", InfoBarSeverity.Warning); return; }
+            await Run("Завершаем операции с папкой…",StopProviders);
+            DispatcherQueue.TryEnqueue(Close);
         };
-        Closed += (_, _) => { _dismissStatus.Stop(); StopSync(); StopSpace(); _client?.Dispose(); };
+        Closed += (_, _) => { _dismissStatus.Stop(); StopSync(all:true); foreach(var space in _spaces.Values) space.Dispose(); foreach(var tree in _trees.Values) tree.Dispose(); _client?.Dispose(); };
+        _transfers.Changed+=RenderQueue;
+        _transfers.Describe=ex=>DriveClient.Display(T(ErrorMessage(ex)));
         SetupLanguage();
         SetupFolders();
     }
@@ -105,11 +109,26 @@ public sealed partial class MainWindow : Window
         _ => T("Не удалось выполнить операцию. Повторите попытку.")
     };
 
+    // Only commands that would mutate the active TDLib request are gated.
+    // Local search, tabs, scrolling, selection and settings stay interactive.
+    private void SetTransferControls(bool running)
+    {
+        foreach(var button in new Button[]{LogoutButton,UploadButton,BackupButton,SyncFolderButton,SpaceButton,
+            DriveFolderButton,LocalFolderButton,TreeButton,RefreshButton,SaveButton,OpenButton})
+            button.IsEnabled=!running;
+        TargetPicker.IsEnabled=!running;
+        if(!running)
+        {
+            UpdateTargetButton();
+            UpdateFileActions();
+        }
+    }
+
     private async Task Run(string label, Func<Task> task)
     {
         if (_busy) return;
         _busy = true;
-        Manager.IsHitTestVisible = false;
+        SetTransferControls(true);
         if(label!="Загружаем ещё…") Status.IsOpen = false;
         LanguagePicker.IsEnabled = false;
         TaskLabel.Text = T(label);
@@ -121,18 +140,23 @@ public sealed partial class MainWindow : Window
         Progress.Opacity = 0;
         reveal.Start();
         Progress.Visibility = Visibility.Visible;
+        Activity.IsActive=true;
+        Activity.Value=0;
         Activity.IsIndeterminate = true;
         try { await task(); }
         catch (Exception ex) { Notify(ErrorMessage(ex), InfoBarSeverity.Error); }
         finally
         {
             reveal.Stop();
+            Activity.IsActive=false;
             Activity.IsIndeterminate = false;
             Progress.Visibility = Visibility.Collapsed;
             Progress.Opacity = 1;
-            Manager.IsHitTestVisible = true;
-            LanguagePicker.IsEnabled = true;
             _busy = false;
+            SetTransferControls(false);
+            LanguagePicker.IsEnabled = true;
+            _dialogReady?.TrySetResult();
+            _dialogReady=null;
         }
     }
 
@@ -185,6 +209,18 @@ public sealed partial class MainWindow : Window
             pair ??= saved ? await SettingsStore.ReadAsync() : new Credentials(AppId.Text.Trim(), AppHash.Password.Trim());
             if (_cancelled) throw new OperationCanceledException();
             _client = DriveClient.Connect(pair, Test);
+            var dispatcher=DispatcherQueue;
+            _client.ObserveProvider=(chat,name,sending)=>
+            {
+                var ready=new TaskCompletionSource<TransferJob>(TaskCreationOptions.RunContinuationsAsynchronously);
+                if(!dispatcher.TryEnqueue(()=>
+                {
+                    var target=_targets.FirstOrDefault(t=>t.Id==chat);
+                    ready.SetResult(_transfers.Observe(chat,target==null?T("Папки из Telegram")+" · "+chat:TargetLabel(target),
+                        T(sending?"Отправляется":"Скачать")+" · "+DriveClient.Display(name)));
+                })) ready.SetCanceled();
+                return ready.Task;
+            };
             _session = await _client.LoginAsync(DisplayQr, PasswordPrompt);
             if (_cancelled) throw new OperationCanceledException();
         }
@@ -204,20 +240,24 @@ public sealed partial class MainWindow : Window
             ClearAuthentication();
         }
 
+        _stopping=false;
         ReadHistory();
         ShowPage(Manager);
         AppId.Text = AppHash.Password = "";
         UpdateAccount();
         await Run("Загружаем список документов…", async () =>
         {
+            await LoadAvatar();
             if (remember)
             {
                 try { await SettingsStore.SaveAsync(pair); }
                 catch { Notify("Вход выполнен, но Windows не сохранила параметры API.", InfoBarSeverity.Warning); }
             }
-            await LoadTargets();
+            await ResumeTrees();
             if(!await ResumeSpace()) await LoadPage(false);
         });
+        if(_session!=null && !Client.DirectoryLoaded) _=WarmDirectory(Client);
+        else if(_session!=null) _=WarmPages(Client);
         await ProcessPending();
     }
 
@@ -229,6 +269,22 @@ public sealed partial class MainWindow : Window
         TwoFactor.Password = "";
         PasswordError.Visibility=Visibility.Collapsed;
         _password = null;
+    }
+
+    private async Task LoadAvatar()
+    {
+        Avatar.ProfilePicture=null;
+        if(_session?.Profile?.Avatar is not {Length:>0 and <=700000} data) return;
+        try
+        {
+            using var stream=new InMemoryRandomAccessStream();
+            await stream.WriteAsync(Convert.FromBase64String(data).AsBuffer());
+            stream.Seek(0);
+            var bitmap=new BitmapImage{DecodePixelWidth=96};
+            await bitmap.SetSourceAsync(stream);
+            Avatar.ProfilePicture=bitmap;
+        }
+        catch(Exception) { /* Initials remain available for missing or damaged photos. */ }
     }
 
     private async Task DisplayQr(byte[] bytes)
@@ -288,21 +344,29 @@ public sealed partial class MainWindow : Window
 
     private void CancelLogin(object sender, RoutedEventArgs e) => AbortAuthentication();
 
-    private async Task SwitchChatAsync(Target target)
+    private Task SwitchChatAsync(Target target) => SwitchChatAsync(target.Id);
+
+    private async Task SwitchChatAsync(long chat)
     {
-        EnsureSpaceCanSwitch();
-        var selected = await Client.SelectAsync(target.Id);
+        _listingVersion++;
+        _readingPage=false;
+        var selected = await Client.SelectAsync(chat);
         ResetComparison();
         // The adapter now targets this chat. Keep the previous title and list
         // together until we have the first page, with input suspended by Run.
-        StopSync();
         Listing? page = null;
         try { page = await ReadPage(selected.Id, null, ""); }
         finally
         {
+            ResetCloudView();
             _destination = selected;
-            _targets[_targets.FindIndex(t => t.Id == selected.Id)] = selected;
+            if(_space!=null) TrackCloud();
+            if(_folder!=null) _comparisonFolder=_folder;
+            int position=_targets.FindIndex(t=>t.Id==selected.Id);
+            if(position<0) _targets.Add(selected);
+            else _targets[position]=selected;
             RebuildPicker();
+            UpdateAccount();
             if (page == null)
             {
                 // Never leave old message IDs actionable against the new chat.
@@ -339,6 +403,8 @@ public sealed partial class MainWindow : Window
 
     private async Task PresentPage(Listing page, bool append, string query, bool resetSearch = false)
     {
+        var target=_destination;
+        if(!append && query.Length==0) CacheFirstPage(target.Id,new([..page.Files],page.Next));
         _query = query;
         if (!append) { _files.Clear(); _fileScroll?.ChangeView(null,0,null,true); }
         var seen = _files.Select(x => x.Id).ToHashSet();
@@ -347,7 +413,10 @@ public sealed partial class MainWindow : Window
         if (resetSearch) Search.Text = "";
         Filter();
         if (_comparisonFolder!=null) await UpdateComparison();
-        if (_destination.Id==0 || _used.Contains(_destination.Id)) await IndexFiles(_destination,page.Files);
+        if (_destination.Id!=target.Id) return;
+        if (!append && _space is {} cloud) await PrimeStates(cloud);
+        if (target.Id==0 || _used.Contains(target.Id) || _pendingSpaces.ContainsKey(target.Id) || _space!=null)
+            _=IndexFiles(target,page.Files);
     }
 
     private void Filter()
@@ -389,7 +458,7 @@ public sealed partial class MainWindow : Window
         if (Files is null) return;
         Filter();
         if (Search.Text.Length == 0 && _query.Length != 0 && !_busy && _session != null)
-            await Run("Обновляем список…", () => LoadPage(false,""));
+            await BrowsePage(false,"");
     }
 
     private async void SearchKey(object sender, KeyRoutedEventArgs e)
@@ -398,20 +467,19 @@ public sealed partial class MainWindow : Window
         e.Handled = true;
         if (_session is null || _busy) return;
         string query = Search.Text.Trim();
-        await Run("Поиск файлов", () => LoadPage(false,query));
-        Search.Focus(FocusState.Programmatic);
+        await BrowsePage(false,query);
     }
     private void SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
         if (OpenButton is not null) UpdateFileActions();
     }
 
-    private async void Refresh(object sender, RoutedEventArgs e) => await Run("Обновляем список…", async () =>
+    private async void Refresh(object sender, RoutedEventArgs e)
     {
-        await LoadTargets();
-        await LoadPage(false,Search.Text.Trim());
-        if (_space is {} cloud) await Task.Run(()=>cloud.Refresh());
-    });
+        if(_busy || _session==null) return;
+        if(_resumePending) await Run("Обновляем список…",async ()=>{await ResumeSpace();});
+        else await BrowsePage(false,Search.Text.Trim(),true);
+    }
     private ScrollViewer? _fileScroll;
     private bool _pageQueued;
     private void QueueNextPage()
@@ -422,7 +490,7 @@ public sealed partial class MainWindow : Window
         timer.Interval=TimeSpan.FromMilliseconds(160);
         timer.Tick+=async (_,_) =>
         {
-            if(_busy) return;
+            if(_busy || _readingPage) return;
             timer.Stop();
             _pageQueued=false;
             if(_session==null || _next==null || _query!=Search.Text.Trim() || Manager.Visibility!=Visibility.Visible) return;
@@ -434,7 +502,7 @@ public sealed partial class MainWindow : Window
                 if(scroll!=null) scroll.ViewChanged+=ListScrolled;
             }
             if(scroll!=null && scroll.ScrollableHeight-scroll.VerticalOffset>120) return;
-            await Run("Загружаем ещё…",()=>LoadPage(true));
+            await BrowsePage(true,_query);
         };
         timer.Start();
     }
@@ -452,17 +520,25 @@ public sealed partial class MainWindow : Window
         if(sender is ScrollViewer scroll && scroll.ScrollableHeight-scroll.VerticalOffset<=120) QueueNextPage();
     }
 
-    private Task Preview(DriveFile? file) => file?.LocalOnly==true ? RevealLocal(file) : IsBackup(file)
-        ? Run("Восстановление из копии", () => RestoreBackup(file!))
-        : Run("Загружаем временную копию…", async () =>
+    private Task Preview(DriveFile? file)
     {
-        if (file is null) return;
-        string path = DriveClient.CheckedPreviewPath(await Client.OpenAsync(file.Id,_destination.Id), Test);
-        var local = await StorageFile.GetFileFromPathAsync(path);
-        if (!await Launcher.LaunchFileAsync(local))
-            throw new InvalidOperationException("Windows не удалось открыть файл. Сохраните его в папку.");
-        Notify("Временная копия открыта. Правки не синхронизируются.");
-    });
+        if(file==null || _busy) return Task.CompletedTask;
+        if(file.LocalOnly) return RevealLocal(file);
+        if(IsBackup(file)) return Run("Восстановление из копии",()=>RestoreBackup(file));
+        var target=_destination;
+        var test=Test;
+        Schedule(target,T("Открыть")+" · "+file.DisplayName,async job=>
+        {
+            await VerifySelection(target,file);
+            string path=DriveClient.CheckedPreviewPath(await Client.OpenAsync(file.Id,target.Id),test);
+            var local=await StorageFile.GetFileFromPathAsync(path);
+            job.Token.ThrowIfCancellationRequested();
+            if(!await Launcher.LaunchFileAsync(local))
+                throw new InvalidOperationException("Windows не удалось открыть файл. Сохраните его в папку.");
+            Notify("Временная копия открыта. Правки не синхронизируются.");
+        });
+        return Task.CompletedTask;
+    }
 
     private async void DoubleClickFile(object sender, DoubleTappedRoutedEventArgs e)
     {
@@ -479,12 +555,14 @@ public sealed partial class MainWindow : Window
     private async void Save(object sender, RoutedEventArgs e) => await Run("Выберите папку для сохранения…", async () =>
     {
         if (Selected is not { } file || file.LocalOnly) return;
-        var picker = new FolderPicker();
-        picker.FileTypeFilter.Add("*");
-        InitializeWithWindow.Initialize(picker, WindowNative.GetWindowHandle(this));
-        if (await picker.PickSingleFolderAsync() is not { } folder) return;
-        TaskLabel.Text = T("Скачиваем файл…");
-        Notify(T("Сохранено в {0}", await Client.SaveAsync(file.Id, folder.Path,_destination.Id)));
+        var target=_destination;
+        if(await PickFolderAsync() is not {} path) return;
+        Schedule(target,T("Скачать")+" · "+file.DisplayName,async job=>
+        {
+            await VerifySelection(target,file);
+            var saved=await Client.SaveAsync(file.Id,path,target.Id);
+            Notify(T("Сохранено в {0}",saved));
+        });
     });
 
     private void OnDragOver(object sender, DragEventArgs e)
@@ -539,54 +617,74 @@ public sealed partial class MainWindow : Window
         var dialog = new ContentDialog { XamlRoot = PageRoot.XamlRoot, FlowDirection=Manager.FlowDirection, Title = T("Отправить файлы ({0})?",paths.Count),
             Content = box, PrimaryButtonText = T("Отправить"), CloseButtonText = T("Отмена") };
         if (await dialog.ShowAsync() != ContentDialogResult.Primary) return;
-        int done = 0;
-        try
+        var target=_destination;
+        foreach(string path in paths)
         {
-            foreach (string path in paths)
+            var info=new FileInfo(path);
+            var length=info.Length;
+            var modified=info.LastWriteTimeUtc;
+            Schedule(target,T("Загрузить")+" · "+DriveClient.Display(info.Name),async job=>
             {
-                TaskLabel.Text = T("Отправляем файл {0} из {1}…",done + 1,paths.Count);
-                MarkTransfer(path,"sending");
-                var uploaded = await Client.UploadAsync(path,_destination.Id);
-                MarkTransfer(path,"sent");
-                _files.RemoveAll(x => x.Id == uploaded.Id);
-                _files.Insert(0, uploaded);
-                RememberTarget();
-                await IndexFiles(_destination,[uploaded]);
-                done++;
-            }
-            Search.Text = "";
-            if (_query.Length != 0) await LoadPage(false,"");
-            else if (_comparisonFolder!=null) await UpdateComparison();
-            Notify(T("Отправлено файлов — {0}.",done));
-            if (_space is {} cloud)
-            {
-                try { await Task.Run(()=>cloud.Refresh()); }
-                catch { Notify("Обновите список файлов.",InfoBarSeverity.Warning); }
-            }
+                info.Refresh();
+                if(!info.Exists || info.Length!=length || info.LastWriteTimeUtc!=modified)
+                    throw new InvalidOperationException("Файл изменился или недоступен. Обновите список");
+                if(_destination.Id==target.Id) MarkTransfer(path,"sending");
+                try
+                {
+                    var uploaded=await Client.UploadAsync(path,target.Id);
+                    Published(target,uploaded);
+                    if(_spaces.GetValueOrDefault(target.Id) is {} cloud && !cloud.SelectedFolder)
+                    {
+                        try { await Task.Run(()=>cloud.Refresh()); }
+                        catch { Notify("Обновите список файлов.",InfoBarSeverity.Warning); }
+                    }
+                }
+                finally
+                {
+                    if(_destination.Id==target.Id) { _rowStages.Clear(); Filter(); }
+                }
+            });
         }
-        catch (Exception ex)
-        {
-            Notify(T("Подтверждено {0} из {1}. Обновите список. {2}",done,paths.Count,ErrorMessage(ex)), InfoBarSeverity.Error);
-        }
-        finally { _transfers.Clear(); Filter(); }
     }
 
     private async void Logout(object sender, RoutedEventArgs e) => await Run("Завершаем сессию…", async () =>
     {
-        StopSync();
-        SettingsStore.Disconnect(Test);
-        StopSpace();
-        await Client.LogoutAsync();
+        if(_transfers.Active) throw new InvalidOperationException("Дождитесь окончания операции.");
+        if(_spaces.Count>0 || _trees.Count>0 || _catalogs.Count>0)
+        {
+            Progress.Visibility=Visibility.Collapsed;
+            var panel=new StackPanel{Spacing=12};
+            foreach(var space in _spaces.Values) panel.Children.Add(PathText(space.Root));
+            panel.Children.Add(Note(T("Файлы из Telegram не откроются без подключения. Загруженные файлы и правки останутся на ПК."),true));
+            if(_spaces.Count>0) panel.Children.Add(Note(T("Войдите в этот же аккаунт, чтобы подключить папку и продолжить отправку новых файлов и правок.")));
+            if(_trees.Count>0) panel.Children.Add(Note(T(TreeHint)));
+            var dialog=FolderDialog("Выйти из Telegram?",panel,"Выйти");
+            dialog.DefaultButton=ContentDialogButton.Close;
+            if(await dialog.ShowAsync()!=ContentDialogResult.Primary) return;
+            Progress.Visibility=Visibility.Visible;
+        }
+        File.Delete(TreeAutoStart);
+        await SettingsStore.Folders(Test).Pause();
+        StopSync(all:true);
+        await StopProviders();
+        _pendingSpaces.Clear();
+        bool confirmed=true;
+        try { await Client.LogoutAsync(); }
+        catch { confirmed=false; }
         _pendingPath=null;
+        _transfers.ClearFinished();
         ResetTargets();
         _client?.Dispose();
         _client = null;
         _session = null;
         ClearListing();
-        AccountLabel.Text = "";
+        AccountLabel.Text=Avatar.DisplayName=Handle.Text="";
+        Avatar.ProfilePicture=null;
+        ToolTipService.SetToolTip(AccountPanel,null);
         UpdateSettings();
         ShowPage(Welcome);
-        Notify("Сессия Telegram завершена.");
+        if(confirmed) Notify("Сессия Telegram завершена.");
+        else Notify("Telegram не подтвердил выход. Проверьте активные сеансы в Telegram.",InfoBarSeverity.Warning);
     });
 
     // Test the same manager and picker with synthetic rows and no TDLib session.
@@ -620,7 +718,7 @@ public sealed partial class MainWindow : Window
         RebuildPicker();
         ShowPage(Manager);
         UpdateAccount();
-        AccountLabel.Text = (_session == null ? "" : AccountLabel.Text + "  ·  ") + "Offline preview";
+        AccountLabel.Text = "Preview";
         _files.Clear();
         _next = null;
         _query = "";
@@ -635,15 +733,30 @@ public sealed partial class MainWindow : Window
 
     internal void CheckLayout()
     {
-        if (BrandMark.Source is not BitmapImage { PixelWidth: > 0, PixelHeight: > 0 })
-            throw new InvalidDataException("Title bar logo did not load");
+        if (IconInk(Microsoft.UI.Colors.Yellow).Color != Microsoft.UI.Colors.Black ||
+            IconInk(Microsoft.UI.Colors.Navy).Color != Microsoft.UI.Colors.White)
+            throw new InvalidDataException("Incorrect title bar icon contrast");
         if (AppWindow.Presenter is not OverlappedPresenter {IsResizable:false, IsMaximizable:false})
             throw new InvalidOperationException("Window should be fixed");
-        for (int language=0; language<Locale.Codes.Length; language++)
+        foreach(var theme in new[]{ElementTheme.Light,ElementTheme.Dark})
         {
-            ApplyLanguage(language,false);
-            CheckManagerLayout();
+            PageRoot.RequestedTheme=theme;
+            PageRoot.UpdateLayout();
+            if (BrandMark.ActualWidth != 32 || BrandMark.ActualHeight != 32 ||
+                BrandFolder.Data == null || BrandArrows.Data == null ||
+                BrandTile.Fill is not Microsoft.UI.Xaml.Media.SolidColorBrush tile ||
+                BrandFolder.Stroke is not Microsoft.UI.Xaml.Media.SolidColorBrush glyph ||
+                BrandArrows.Stroke is not Microsoft.UI.Xaml.Media.SolidColorBrush arrows ||
+                glyph.Color != IconInk(tile.Color).Color || glyph.Color != arrows.Color)
+                throw new InvalidDataException($"Invalid title bar icon in {theme} theme");
+            App.Record($"Title bar icon {theme}: {tile.Color} / {glyph.Color}");
+            for (int language=0; language<Locale.Codes.Length; language++)
+            {
+                ApplyLanguage(language,false);
+                CheckManagerLayout();
+            }
         }
+        PageRoot.RequestedTheme=ElementTheme.Default;
         StartPreview();
         PrepareTargets(TargetPicker,EventArgs.Empty);
         TargetSearch.Text="  STUDIO ";

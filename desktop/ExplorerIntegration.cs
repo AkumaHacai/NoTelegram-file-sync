@@ -38,6 +38,12 @@ internal static class ExplorerIntegration
     [DllImport("shell32.dll")]
     private static extern void SHChangeNotify(uint type, uint flags, nint first, nint second);
 
+    [DllImport("shell32.dll",CharSet=CharSet.Unicode,ExactSpelling=true)]
+    private static extern void SHChangeNotify(uint type,uint flags,string folder,nint second);
+
+    internal static void RefreshFolder(string folder) =>
+        SHChangeNotify(0x1000,0x0005,folder,0); // SHCNE_UPDATEDIR, SHCNF_PATHW
+
     internal static string Command(string exe, string type) => type switch
     {
         "DesktopBackground" => $"\"{exe}\" {ChooseFolder}",
@@ -60,7 +66,6 @@ internal static class ExplorerIntegration
         if (oldIcon?.GetValue("") as string != Icon + ",0" || desktop?.GetValue("") as string != folderLabel
             || !string.Equals(link?.GetValue("") as string, Browse, StringComparison.OrdinalIgnoreCase))
             Set(true, fileLabel, folderLabel);
-        else DriveLink.Welcome(Root,Locale.T("Открыть TFS"));
     }
 
     private static void Put(string key, string? name, object value,
@@ -92,7 +97,6 @@ internal static class ExplorerIntegration
             Put(LinkType, null, Locale.T("Документ Telegram"));
             Put(LinkType + @"\DefaultIcon", null, Icon + ",0");
             Put(OpenLink, null, Browse);
-            DriveLink.Welcome(Root,Locale.T("Открыть TFS"));
             foreach (string type in Types)
             {
                 string key = Verb(type);

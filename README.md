@@ -6,7 +6,9 @@
 
 **NotTelegram File Sync (NoTFS)** connects a Windows folder to Telegram Saved Messages or a group you administer. Browse documents, keep local copies, or let File Explorer fetch a file when you open it. NoTFS is an independent desktop client built with Rust, TDLib and WinUI 3.
 
-**Windows 11 x64 · Alpha · Build from source · Apache-2.0**
+**Windows 11 x64 and ARM64 · Alpha · Apache-2.0**
+
+[Download the installer or portable ZIP](https://github.com/AkumaHacai/NoTelegram-file-sync/releases/latest). Choose x64 for Intel or AMD and ARM64 for Windows on Arm. The builds are unsigned. Compare the SHA-256 hash with `SHA256SUMS.txt` before running the MSI or extracting the entire ZIP. Launch **NotTelegram File Sync** from Start or run `TfsDesktop.exe` from the extracted folder.
 
 [Get started](#get-started) · [Restore a backup](#restore-a-backup) · [Test results](docs/status.md) · [Russian user guide](docs/desktop.md)
 
@@ -25,13 +27,13 @@
 
 *Illustrated workflow with sample data. Opening a file can also mean a preview or an indexer reading it.*
 
-## Get started
+## Build from source
 
 Install the .NET 10 SDK, Rust with the MSVC toolchain and Visual Studio C++ Build Tools with the Windows SDK. Close any running copy before rebuilding. The first build downloads dependencies and verifies the pinned TDLib package.
 
 ```powershell
-git clone https://github.com/AkumaHacai/telegram-file-sync.git
-cd telegram-file-sync
+git clone https://github.com/AkumaHacai/NoTelegram-file-sync.git
+cd NoTelegram-file-sync
 .\desktop\build.ps1
 .\desktop\out\TfsDesktop.exe
 ```
@@ -55,13 +57,21 @@ Keep NoTFS running for downloads and uploads. The selected folder reconnects whe
 
 A single direct upload is limited to 1.99 GB, or 3.99 GB with Premium. Folder sync splits larger files automatically. Keep every part and the `.tfsjoin` catalog in Telegram. NoTFS shows one file and verifies it on reassembly. Sync sends the original bytes. Backup uses Zstandard compression when it helps, so the two sizes can differ substantially.
 
+## Restore folders on a new PC
+
+With Explorer integration enabled, open **NotTelegram File Sync → chat name**. Double-click your documents to download and open them in their default apps while NoTFS is running. Edits here stay local. Use a connected cloud folder to upload edits.
+
+Sign in, open **Telegram folders**, choose the current chat or **Choose another group…**, select the author and click **Restore**. Files download when opened while NoTFS is running. Select **Download everything to this PC** for offline access.
+
+Group members can recover a separate copy from messages they can access. Local edits stay private. Restore again for newer versions. The tree comes from sync message paths, so empty directories and uploads without paths cannot be inferred.
+
 ## Restore a backup
 
 1. Before your first backup, choose **Settings → Backup keys**. Save the default `.tfskey` separately from the source folder. If you choose Saved Messages or the backup chat, keep both the `.tfswrapped` message and the separate backup password.
 2. Choose **Backups → Back up**. Check the destination, file count, size and skipped items. Select **Back up and send**. Keep the `.tfsbackup` catalog and **all** `.tfspart` messages in the original chat.
 3. In the same Telegram account and chat, open **Backups**, select the snapshot and click **Restore…**. Provide your key or backup password and select a parent folder. Check the files in the newly created folder before relying on the backup.
 
-A lost key or missing part can prevent recovery. Backing up a connected online-only folder downloads the selected data into a temporary **unencrypted** directory. Allow space for the full selection, cache and an archive part. A crash can leave temporary files behind.
+A lost key or missing part can prevent recovery. Backups accept local folders only. NoTFS rejects cloud roots, their subfolders and folders containing cloud files before packing. You can connect one folder per chat. When disconnecting, choose whether to download online-only files. Without a download, reconnect to open those files.
 
 ## Development
 
@@ -74,4 +84,4 @@ cargo test --locked --workspace --release
 dotnet run --project desktop/tests/AdapterSmoke.csproj -c Release
 ```
 
-The [status report](docs/status.md) separates local tests from Telegram trials, including the large-file and NTFS checks. Third-party dependencies and development skills retain their own licenses. NoTFS is unaffiliated with Telegram.
+The [status report](docs/status.md) separates local tests from Telegram trials, including the large-file and NTFS checks. Third-party dependencies retain their own licenses. NoTFS is unaffiliated with Telegram.

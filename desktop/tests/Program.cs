@@ -7,7 +7,7 @@ if(args is ["--read-fixture",var fixture])
     return;
 }
 
-if(args.Contains("--cloud-native")) { await NativeTest.Run(); await ProviderTest.Run(); return; }
+if(args.Contains("--cloud-native")) { await NativeTest.Run(); await TreeTest.Run(); await ProviderTest.Run(); return; }
 
 void Check(bool expected)
 {
@@ -22,7 +22,7 @@ const string responses = """
     {"event":"password"}
     {"ok":true,"account":42,"limit":1990000000}
     {"ok":true,"files":[],"next":80}
-    {"ok":true,"files":[{"id":75,"name":"пример.txt","size":50,"date":100}],"next":null}
+    {"ok":true,"files":[{"id":75,"name":"пример.txt","size":50,"date":100,"version":"v","root":75,"parent":0,"mine":true,"digest":""}],"next":null}
     {"ok":true,"file":{"id":100,"name":"тест.txt","size":9,"date":200}}
     {"ok":true,"path":"view"}
     {"ok":true,"path":"saved"}
@@ -38,6 +38,7 @@ Check(session.Account == 42 && session.Limit == 1990000000 && qrCount == 2 && at
 var first = await client.ListAsync(null);
 Check(first.Files.Count == 0 && first.Next == 80);
 var second = await client.ListAsync(first.Next);
+Check(second.Files.Single().CatalogDocument is { Valid:true, Version:"v", Id:75 });
 Check(second.Files.Single().Id == 75 && second.Files.Single().Name == "пример.txt" && second.Next == null);
 const string path = @"C:\Мои файлы\файл & тест.txt";
 Check((await client.UploadAsync(path)).Id == 100);
@@ -73,7 +74,7 @@ foreach (bool test in new[] { false, true })
 Check(DriveClient.Display("safe\u202e\n.txt") == "safe  .txt");
 using var actions=new StringWriter();
 using var targetClient=new DriveClient(new StringReader("""
-    {"ok":true,"targets":[{"id":0,"kind":"saved","title":"Saved"},{"id":-5,"kind":"group","title":"Group"},{"id":16,"kind":"chat","title":"Private"},{"id":-6,"kind":"channel","title":"News"},{"id":19,"kind":"group","title":"Invalid"},{"id":-5,"kind":"group","title":"Duplicate"}]}
+    {"ok":true,"targets":[{"id":0,"kind":"saved","title":"Saved"},{"id":-5,"kind":"group","title":"Group"},{"id":16,"kind":"chat","title":"Private"},{"id":-6,"kind":"channel","title":"News"},{"id":19,"kind":"group","title":"Invalid"},{"id":-5,"kind":"group","title":"Duplicate"}],"recovery":[{"id":-5,"kind":"group","title":"Group"},{"id":-6,"kind":"group","title":"Read only"},{"id":4,"kind":"chat","title":"Private"}]}
     {"ok":true,"id":-5,"kind":"group","title":"Group"}
     {"ok":true,"file":{"id":9,"name":"doc.txt","size":9,"date":200}}
     {"event":"sync","relative":"док/一.txt","stage":"sending"}
@@ -85,8 +86,11 @@ using var targetClient=new DriveClient(new StringReader("""
     {"ok":true,"path":"write"}
     {"ok":true,"id":-7,"kind":"channel","title":"Not a group"}
     """),actions);
+Check(!targetClient.DirectoryLoaded);
 var targets=await targetClient.TargetsAsync();
-Check(targets.Count==2 && targets[1].Id==-5);
+Check(targetClient.DirectoryLoaded && targets.Count==2 && targets[1].Id==-5);
+Check((await targetClient.RecoveryGroups()).Select(t=>t.Id).SequenceEqual([-5L,-6L]));
+Check((await targetClient.RecoveryGroups()).Length==2 && actions.ToString().Trim().Split('\n').Length==1);
 try { await targetClient.SelectAsync(16); throw new Exception("Private destination accepted"); }
 catch (InvalidDataException) { }
 var group=await targetClient.SelectAsync(targets[1].Id);
@@ -187,21 +191,14 @@ try
 {
     var root = temp.FullName;
     var scope = DriveLink.Scope(42,false);
-    DriveLink.Welcome(root,"TFS");
-    DriveFile[] docs = [listed,new(102,"Test.pdf",10,1,true),new(103,"Test.pdf",20,1,true),
-        new(104,"key.tfskey",10,1,true),new(105,"x.tfswrapped",10,1,true),new(106,"x.tfspart",20,1,true),
-        new(107,"foreign.pdf",10,1),new(108,"x.tfslink",10,1,true),new(109,@"..\unsafe?.txt",10,1,true)];
-    for (int i=0;i<2;i++) DriveLink.Publish(root,scope,group,"Group","Files",docs);
-    var dir = Path.Combine(root,"Group");
-    var links = Directory.GetFiles(dir).Select(p=>DriveLink.Read(root,p)).ToList();
-    Check(links.Select(l=>l.Message).Order().SequenceEqual([0L,101,102,103,109]));
-    Check(links.All(l=>l.Allowed(42,false) && !l.Allowed(42,true) && !l.Allowed(43,false) && l.Chat==-5));
+    var dir = Directory.CreateDirectory(Path.Combine(root,"Group")).FullName;
     var original=Path.Combine(dir,"Test.pdf.tfslink");
-    File.WriteAllText(original,"user");
-    DriveLink.Publish(root,scope,group,"Group","Files",docs);
-    Check(File.ReadAllText(original)=="user");
-    DriveLink.Publish(root,DriveLink.Scope(43,false),group,"Group","Files",[]);
-    Check(Directory.GetDirectories(root).Length==2);
+    File.WriteAllText(original,JsonSerializer.Serialize(new DriveLink(scope,-5,102)));
+    var link=DriveLink.Read(root,original);
+    Check(link.Message==102 && link.Allowed(42,false) && !link.Allowed(42,true) && !link.Allowed(43,false) && link.Chat==-5);
+    Check(DriveLink.SafeDocument("Test.pdf") && DriveLink.SafeDocument("Test.zip"));
+    foreach(var name in new[]{"desktop.ini","bad.tfslink","bad.cmd","CON.txt","../outside","bad.lnk","bad.tfsbackup","bad.wsf","bad\u202Etxt.exe"})
+        Check(!DriveLink.SafeDocument(name));
     try { DriveLink.Read(root,Path.Combine(root,"..","outside.tfslink")); throw new Exception(); }
     catch (InvalidDataException) {}
 }
@@ -214,7 +211,10 @@ using var protocol=new DriveClient(new StringReader("""
     {"ok":false,"error":"cloud-read"}
     {"ok":false,"error":"cloud-check"}
     {"ok":false,"error":"cloud-write"}
+    {"ok":true}
     """),cloudLines);
+var observed=new TransferQueue();
+protocol.ObserveProvider=(chat,name,_)=>Task.FromResult(observed.Observe(chat,"Group",name));
 var remote=new DriveClient.CloudStore(protocol,-4,false);
 var listing=await remote.List(null);
 var firstDoc=listing.Files.Single();
@@ -226,9 +226,12 @@ foreach(bool verify in new[]{false,true})
 }
 try { await remote.Write(firstDoc,_=>throw new Exception(),default); throw new Exception(); }
 catch(InvalidOperationException ex) when(ex.Message=="cloud-write"){}
+try { await remote.Read(firstDoc,_=>Task.CompletedTask,default); throw new Exception(); }
+catch(KeyNotFoundException) {}
+Check(observed.Jobs.Count==4 && observed.Jobs.All(j=>j.State==TransferState.Failed) && TransferJob.Current.Value==null);
 var sentCloud=cloudLines.ToString().Split('\n',StringSplitOptions.RemoveEmptyEntries)
     .Select(x=>JsonSerializer.Deserialize<JsonElement>(x)).ToArray();
-Check(sentCloud.Select(x=>x.GetProperty("op").GetString()).SequenceEqual(["cloudlist","cloudget","cloudget","cloudstage"]));
+Check(sentCloud.Select(x=>x.GetProperty("op").GetString()).SequenceEqual(["cloudlist","cloudget","cloudget","cloudstage","cloudget"]));
 Check(sentCloud.All(x=>x.GetProperty("chat").GetInt64()==-4));
 Check(!sentCloud[1].GetProperty("fresh").GetBoolean() && sentCloud[2].GetProperty("fresh").GetBoolean());
 Check(sentCloud.Skip(1).All(x=>x.GetProperty("id").GetInt64()==42 && x.GetProperty("version").GetString()=="x"));
@@ -249,3 +252,70 @@ Check(imported.Files.Single().Doc.Valid && stages.Count==2 && stages.All(s=>s.Re
 var shown=(await importClient.ListAsync(null,-4)).Files.Single();
 Check(shown.FolderLabel==@"Test\Windows 11\Документы" && shown.DisplayName=="read me.txt");
 Console.WriteLine("Passed: nested upload stages, response framing, and folder label.");
+
+
+using var treeLines=new StringWriter();
+using var treeClient=new DriveClient(new StringReader("""
+    {"ok":true,"next":42,"files":[]}
+    {"ok":true,"next":null,"files":[{"author":8,"id":18,"root":18,"parent":0,"tree":"Test/sub/file.txt","size":5,"name":"file.txt","date":1000,"token":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","digest":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}]}
+    """),treeLines);
+var treePage=await treeClient.ReadTrees(-4,_=>{});
+Check(treePage.Single().Files.Single().Tree=="Test/sub/file.txt");
+var pageRequests=treeLines.ToString().Split('\n',StringSplitOptions.RemoveEmptyEntries).Select(l=>JsonSerializer.Deserialize<JsonElement>(l)).ToList();
+Check(pageRequests.Count==2 && pageRequests[1].GetProperty("before").GetInt64()==42 && pageRequests.All(r=>r.GetProperty("op").GetString()=="treepage" && r.GetProperty("chat").GetInt64()==-4));
+Console.WriteLine("Passed: recover across empty history pages with an independent destination.");
+
+
+await QueueTests.Run();
+
+internal static class QueueTests
+{
+    private sealed class DelayedReply : TextReader
+    {
+        internal readonly TaskCompletionSource<string?> Reply=new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private int step;
+        public override Task<string?> ReadLineAsync()=>++step switch
+        {
+            1=>Task.FromResult<string?>("""{"event":"transfer","bytes":50,"total":200,"sending":false}"""),
+            2=>Reply.Task,
+            3=>Task.FromResult<string?>("""{"ok":true,"file":{"id":12,"name":"b.txt","size":9,"date":22}}"""),
+            _=>throw new InvalidDataException()
+        };
+    }
+
+    internal static async Task Run()
+    {
+        var queue=new TransferQueue();
+        using var signal=new EventWaitHandle(false,EventResetMode.ManualReset);
+        var pipe=new DelayedReply();
+        using var log=new StringWriter();
+        using var owner=new DriveClient(pipe,log,signal);
+        var done=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var first=queue.Enqueue(-5,"A","a.txt",async job=>await owner.OpenAsync(11,job.Chat));
+        var skipped=queue.Enqueue(-5,"A","skip",job=>throw new Exception("Never start"));
+        var next=queue.Enqueue(0,"Saved","b.txt",async job=>
+        {
+            if(signal.WaitOne(0)) throw new Exception("Cancellation leaked into next transfer");
+            if((await owner.UploadAsync("b.txt",job.Chat)).Id!=12) throw new Exception();
+        });
+        queue.Changed+=()=>{if(!queue.Active) done.TrySetResult();};
+        if(first.Percent!=25 || TransferJob.Current.Value!=null || next.State!=TransferState.Queued) throw new Exception("Invalid initial state");
+        queue.Cancel(skipped);
+        if(signal.WaitOne(0)) throw new Exception("Queued cancel signalled active request");
+        queue.Cancel(first);
+        if(!signal.WaitOne(0) || first.State!=TransferState.Cancelling || log.ToString().Trim().Contains('\n')) throw new Exception("Did not drain cancelled command");
+        pipe.Reply.SetResult("""{"ok":false,"cancelled":true,"error":"cancelled"}""");
+        await done.Task.WaitAsync(TimeSpan.FromSeconds(4));
+        var requests=log.ToString().Split('\n',StringSplitOptions.RemoveEmptyEntries).Select(l=>JsonSerializer.Deserialize<JsonElement>(l)).ToList();
+        if(first.State!=TransferState.Cancelled || skipped.State!=TransferState.Cancelled ||
+            next.State!=TransferState.Succeeded || requests.Count!=2 || requests[0].GetProperty("chat").GetInt64()!=-5 ||
+            requests[1].GetProperty("chat").GetInt64()!=0 || signal.WaitOne(0)) throw new Exception("Wrong destination or leaked cancellation");
+        var late=queue.Enqueue(-5,"A","committed",job=>{queue.Cancel(job);return Task.CompletedTask;});
+        if(late.State!=TransferState.Succeeded) throw new Exception("Late cancel masked a committed send");
+        for(int i=0;i<35;i++) queue.Enqueue(-5,"A","history",_=>Task.CompletedTask);
+        if(queue.Jobs.Count!=30) throw new Exception("Unbounded history");
+        queue.ClearFinished();
+        if(queue.Jobs.Count!=0) throw new Exception("Uncleared transfer history");
+        Console.WriteLine("Passed: transfer queue, 25% progress, FIFO, chat isolation, pending and active cancel, signal reset and late commit.");
+    }
+}

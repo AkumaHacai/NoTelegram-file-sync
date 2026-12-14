@@ -12,6 +12,7 @@ internal sealed record DriveLink(string Profile, long Chat, long Message)
     internal static string Scope(long account, bool test) =>
         Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(FormattableString.Invariant($"{account}/{test}"))))[..16];
 
+    internal static string CatalogScope(string profile,long chat) => FormattableString.Invariant($"catalog-{profile}-{chat}");
     internal static bool IsLink(string path) => path.EndsWith(Extension,StringComparison.OrdinalIgnoreCase);
     internal bool Allowed(long account, bool test) => Profile == Scope(account,test) && Chat <= 0 && Message >= 0;
 
@@ -32,68 +33,85 @@ internal sealed record DriveLink(string Profile, long Chat, long Message)
         if (File.GetAttributes(folder).HasFlag(FileAttributes.ReparsePoint)) throw new IOException();
     }
 
-    private bool Matches(string root, string path)
+    internal static bool SafeDocument(string name) =>
+        TreePlan.SafeSegment(name) && !name.Equals("desktop.ini",StringComparison.OrdinalIgnoreCase) &&
+        !name.Any(c=>char.GetUnicodeCategory(c)==System.Globalization.UnicodeCategory.Format) &&
+        Path.GetExtension(name).ToLowerInvariant() is not (".wsf" or ".wsh" or ".jse" or ".vbe" or ".msc"
+            or ".msix" or ".appinstaller" or ".psm1" or ".sct" or ".gadget" or ".application" or ".chm");
+
+    private static DriveLink? Legacy(string root,string path)
     {
-        try { return File.Exists(path) && Read(root,path) == this; }
-        catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException or JsonException)
-        { return false; }
+        if(!IsLink(path)) return null;
+        try { return Read(root,path); }
+        catch(Exception ex) when(ex is IOException or InvalidDataException or UnauthorizedAccessException or JsonException)
+        { return null; }
     }
 
-    private void Write(string folder, string name)
+    // Only migrate a folder created for this chat. A matching title alone
+    // must never turn an arbitrary local directory into a sync root.
+    internal static CloudFolder Connect(string root,string prefs,string profile,long chat,string title,
+        ICloudStore store,Action<Exception?> status)
     {
-        string path = Path.Combine(folder, name + Extension);
-        if (File.Exists(path)) return;
-        // Never replace a user's file, even if a link was renamed or edited.
-        using var output = new FileStream(path,FileMode.CreateNew,FileAccess.Write,FileShare.None);
-        JsonSerializer.Serialize(output,this);
-    }
-
-    internal static void Welcome(string root, string caption)
-    {
+        if(chat>0 || profile.Length!=16 || !profile.All(char.IsAsciiHexDigit)) throw new InvalidDataException();
+        var scope=CatalogScope(profile,chat);
+        Directory.CreateDirectory(root);
+        using var pin=CloudNative.LockRoot(root);
         CheckFolder(root);
-        new DriveLink("",0,0).Write(root,Clean(caption,60));
-    }
-
-    internal static void Publish(string root, string scope, Target target, string title,
-        string browse, IReadOnlyList<DriveFile> files)
-    {
-        CheckFolder(root);
-        string suffix = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(
-            FormattableString.Invariant($"{scope}/{target.Id}"))))[..8];
-        var group = new DriveLink(scope,target.Id,0);
-        string labelBase = Clean(title,46);
-        string index = Clean(browse,55);
-        string folder = Path.Combine(root,labelBase);
-        bool Available(string path)
+        var label=Clean(title,46);
+        if(label.Equals("Recovery",StringComparison.OrdinalIgnoreCase) ||
+           label.Equals("TFS Cloud",StringComparison.OrdinalIgnoreCase)) label+="_";
+        var folder=Path.Combine(root,label);
+        var existing=Directory.EnumerateDirectories(root).FirstOrDefault(dir=>
+            new DirectoryInfo(dir).LinkTarget==null && CloudNative.Owns(dir,scope)==true);
+        if(existing!=null) folder=existing;
+        else if(Path.Exists(folder) && !LegacyFolder(folder))
         {
-            if (!Path.Exists(path)) return true;
-            if (!Directory.Exists(path) || File.GetAttributes(path).HasFlag(FileAttributes.ReparsePoint)) return false;
-            return group.Matches(root,Path.Combine(path,index+Extension));
-        }
-        if (!Available(folder))
-        {
-            folder = Path.Combine(root,$"{labelBase} · {suffix}");
-            if (!Available(folder)) throw new IOException();
+            string suffix=Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(scope)))[..8];
+            folder=Path.Combine(root,$"{label} · {suffix}");
+            if(Path.Exists(folder) && !LegacyFolder(folder)) throw new IOException();
         }
         Directory.CreateDirectory(folder);
-        CheckFolder(folder);
-        group.Write(folder,index);
-        foreach (var file in files.Where(f => f.Mine && f.Visible && f.Id > 0))
+        using var child=CloudNative.LockRoot(folder);
+        if(existing==null) CheckFolder(folder);
+        else if(new DirectoryInfo(folder).LinkTarget!=null || CloudNative.Owns(folder,scope)!=true)
+            throw new IOException();
+        if(existing==null && Directory.EnumerateFileSystemEntries(folder).Any() && !LegacyFolder(folder))
+            throw new IOException();
+        return new CloudFolder(folder,prefs,scope,store,0,status,resume:existing!=null,catalog:true);
+
+        bool LegacyFolder(string dir)
         {
-            var link = new DriveLink(scope,target.Id,file.Id);
-            string label = file.IsBackup ? $"{file.DisplayName} · {file.DateLabel}" : file.Name;
-            string stem = Clean(label,92);
-            string entry = Path.Combine(folder,stem+Extension);
-            if (!Path.Exists(entry))
+            if(!Directory.Exists(dir) || File.GetAttributes(dir).HasFlag(FileAttributes.ReparsePoint) ||
+                CloudNative.IsCloudPath(dir)) return false;
+            bool marker=false;
+            foreach(string path in Directory.EnumerateFileSystemEntries(dir))
             {
-                link.Write(folder,stem);
-                continue;
+                if(Legacy(root,path) is not {} link || link.Profile!=profile || link.Chat!=chat || link.Message<0)
+                    return false;
+                marker|=link.Message==0;
             }
-            if (link.Matches(root,entry)) continue;
-            string id = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(
-                FormattableString.Invariant($"{scope}/{target.Id}/{file.Id}"))))[..10];
-            link.Write(folder,$"{stem} · {id}");
+            return marker;
         }
+    }
+
+    // Keep old shortcuts for rollback. Never rename, replace or delete user files.
+    internal static bool HideLegacy(string root,CloudFolder catalog,string profile,long chat)
+    {
+        var folder=catalog.Root;
+        bool changed=false;
+        foreach(var path in Directory.EnumerateFiles(folder,"*.tfslink").Concat(Directory.EnumerateFiles(root,"*.tfslink")))
+        {
+            var flags=File.GetAttributes(path);
+            if((flags & (FileAttributes.Hidden|FileAttributes.ReparsePoint))!=0) continue;
+            var link=Legacy(root,path);
+            if(link==null || (Path.GetDirectoryName(path)==root ? link!=new DriveLink("",0,0) :
+                link.Profile!=profile || link.Chat!=chat || link.Message<0)) continue;
+            if(link.Message>0 && !catalog.Projected(link.Message)) continue;
+            if(CloudNative.Inspect(path).Identity!=null) continue;
+            File.SetAttributes(path,flags|FileAttributes.Hidden);
+            changed=true;
+        }
+        return changed;
     }
 
     internal static DriveLink Read(string root, string path)
@@ -103,7 +121,8 @@ internal sealed record DriveLink(string Profile, long Chat, long Message)
             string.Equals(Path.GetDirectoryName(folder),root,StringComparison.OrdinalIgnoreCase)))
             throw new InvalidDataException();
         CheckFolder(root);
-        CheckFolder(folder);
+        // Windows marks a registered Cloud Files root as a reparse point too.
+        if(new DirectoryInfo(folder).LinkTarget!=null || !CloudNative.IsCloudPath(folder)) CheckFolder(folder);
         if (File.GetAttributes(path).HasFlag(FileAttributes.ReparsePoint)) throw new InvalidDataException();
         using var stream = File.OpenRead(path);
         if (stream.Length is < 1 or > 512) throw new InvalidDataException();

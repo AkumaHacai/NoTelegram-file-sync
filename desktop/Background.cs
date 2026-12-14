@@ -1,0 +1,155 @@
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Controls;
+
+namespace TfsDesktop;
+
+public sealed partial class MainWindow
+{
+    private readonly TransferQueue _transfers=new();
+    private readonly Dictionary<long,Listing> _recentPages=[];
+    private long _listingVersion;
+    private bool _readingPage;
+
+    private TaskCompletionSource? _dialogReady;
+    private async Task WaitForDialog(CancellationToken token)
+    {
+        while(_busy) await (_dialogReady??=new(TaskCreationOptions.RunContinuationsAsynchronously)).Task.WaitAsync(token);
+        token.ThrowIfCancellationRequested();
+    }
+
+    private TransferJob Schedule(Target target,string label,Func<TransferJob,Task> work,Action? cancelled=null) =>
+        _transfers.Enqueue(target.Id,TargetLabel(target),label,work,cancelled);
+
+    private void CacheFirstPage(long id,Listing page)
+    {
+        if(_recentPages.Count>=24 && !_recentPages.ContainsKey(id)) _recentPages.Remove(_recentPages.Keys.First());
+        _recentPages[id]=page;
+    }
+
+    private async Task WarmPages(DriveClient owner)
+    {
+        // Reconnect all previously indexed roots even when prefetch is throttled.
+        var targets=UsedTargets().OrderBy(t=>t.Id!=0).ToArray();
+        foreach(var target in targets)
+        {
+            if(owner!=_client || _session==null || _stopping) return;
+            if(!_catalogs.ContainsKey(target.Id)) await IndexFiles(target,null);
+        }
+        // Only prefetch the first page of pinned chats. Never enumerate histories
+        // of unrelated groups or fetch file contents for navigation.
+        foreach(var target in targets.Take(8))
+        {
+            if(owner!=_client || _session==null || _busy || _transfers.Active) break;
+            if(_destination.Id==target.Id || _recentPages.ContainsKey(target.Id)) continue;
+            try
+            {
+                var page=await owner.ListAsync(null,target.Id);
+                if(owner!=_client || _session==null) return;
+                if(_destination.Id!=target.Id && !_recentPages.ContainsKey(target.Id))
+                {
+                    CacheFirstPage(target.Id,new(page.Files.Where(f=>f.Visible).ToList(),page.Next));
+                    _=IndexFiles(target,page.Files);
+                }
+            }
+            catch { /* Retry on explicit selection. */ }
+        }
+    }
+
+    private void BrowseChat(Target target)
+    {
+        ResetComparison();
+        ResetCloudView();
+        _destination=target;
+        if(_space!=null) TrackCloud();
+        _comparisonFolder=_folder;
+        _backupsOnly=false;
+        _query="";
+        _files.Clear();
+        _next=null;
+        Files.SelectedItem=null;
+        Search.Text="";
+        Status.IsOpen=false;
+        if(_recentPages.TryGetValue(target.Id,out var cached))
+        {
+            _files.AddRange(cached.Files);
+            _next=cached.Next;
+        }
+        RebuildPicker();
+        UpdateAccount();
+        Filter();
+        if(_space is {} cloud) _=PrimeStates(cloud);
+        _=BrowsePage(false,"");
+    }
+
+    private void RequestReload(long id)
+    {
+        // Detach UI refreshes from the finishing job's cancellation scope.
+        using(ExecutionContext.SuppressFlow())
+            DispatcherQueue.TryEnqueue(()=>{ if(_session!=null && _destination.Id==id) _=BrowsePage(false,_query); });
+    }
+
+    private async Task BrowsePage(bool append,string query,bool refresh=false)
+    {
+        var client=Client;
+        var target=_destination;
+        var version=++_listingVersion;
+        bool Current()=>version==_listingVersion && client==_client && _session!=null && target.Id==_destination.Id;
+        _readingPage=true;
+        if(_files.Count==0) Empty.Text=T("Загружаем список документов…");
+        try
+        {
+            var page=await ReadPage(target.Id,append?_next:null,query);
+            if(!Current()) return;
+            await PresentPage(page,append,query);
+            if(!Current()) return;
+            if(refresh)
+            {
+                if(_space is {} folder) await Task.Run(()=>folder.Refresh());
+                if(Current()) _=WarmDirectory(client);
+            }
+        }
+        catch(Exception ex)
+        {
+            if(!Current()) return;
+            if(!append && query.Length==0)
+            {
+                _recentPages.Remove(target.Id);
+                ClearListing();
+                Empty.Text=T("Не удалось загрузить список. Нажмите «Обновить».");
+            }
+            Notify(ErrorMessage(ex),InfoBarSeverity.Warning);
+            if(refresh) _=WarmDirectory(client);
+        }
+        finally
+        {
+            if(Current()) _readingPage=false;
+        }
+    }
+
+    private void Published(Target target,DriveFile file)
+    {
+        if(target.Id<0 && _used.Add(target.Id)) SaveHistory();
+        RebuildSidebar();
+        if(_recentPages.TryGetValue(target.Id,out var page))
+        {
+            page.Files.RemoveAll(f=>f.Id==file.Id);
+            page.Files.Insert(0,file);
+        }
+        if(_destination.Id==target.Id && _query.Length==0)
+        {
+            _files.RemoveAll(f=>f.Id==file.Id);
+            _files.Insert(0,file);
+            Filter();
+        }
+        using(ExecutionContext.SuppressFlow()) _=IndexFiles(target,[file]);
+    }
+
+    private async Task VerifySelection(Target target,DriveFile file)
+    {
+        // A refresh may have replaced the adapter's allowed-document list while
+        // the item waited in the queue. Check the original selection again.
+        var live=await Client.CheckFileAsync(target.Id,file.Id);
+        if(live.Name!=file.Name || live.Size!=file.Size || live.Date!=file.Date || live.Mine!=file.Mine)
+            throw new InvalidOperationException("Файл изменился или недоступен. Обновите список");
+    }
+}

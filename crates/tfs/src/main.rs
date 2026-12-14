@@ -118,6 +118,7 @@ fn controls() -> Result<()> {
 }
 
 fn checkpoint() -> Result<()> {
+    tfs_telegram::transfer::check()?;
     while PAUSE.load(Ordering::Relaxed) && !CANCEL.load(Ordering::Relaxed) {
         std::thread::sleep(Duration::from_millis(100));
     }

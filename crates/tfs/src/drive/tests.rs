@@ -41,6 +41,7 @@ fn reading_or_sending_requires_the_selected_destination() -> Result<()> {
     ] {
         json["chat"] = json!(-8);
         let request: Request = serde_json::from_value(json.clone())?;
+        assert_eq!(request.worker_chat(), Some(-8));
         request.check_destination(-8)?;
         assert!(request.check_destination(-7).is_err());
         assert!(request.check_destination(0).is_err());

@@ -14,6 +14,8 @@ public sealed class TargetOption
     public string Name { get; }
     public string FullName => Target.Id == 0 ? Name : $"{Name}  ·  ID {Target.Id}";
     public string Glyph => char.ConvertFromUtf32((int)(Target.Id == 0 ? Symbol.Bookmarks : Symbol.People));
+    public string ModeGlyph {get; init;}="";
+    public string ModeLabel {get; init;}="";
     public string SelectionLabel { get; }
     public Visibility Mark { get; }
 
@@ -39,7 +41,8 @@ public sealed partial class MainWindow
         var current = new TargetOption(_destination, true);
         TargetGlyph.Glyph = current.Glyph;
         bool active = DestinationActive;
-        BackupButton.IsEnabled = SyncFolderButton.IsEnabled = UploadButton.IsEnabled = Manager.AllowDrop = Search.IsEnabled = active;
+        BackupButton.IsEnabled = SyncFolderButton.IsEnabled = UploadButton.IsEnabled = active && !_busy;
+        Manager.AllowDrop = Search.IsEnabled = active;
         TargetTitle.Text = active ? current.Name : T("Выберите чат");
         ToolTipService.SetToolTip(TargetTitle, active ? current.FullName : TargetTitle.Text);
     }
@@ -55,10 +58,15 @@ public sealed partial class MainWindow
         AutomationProperties.SetName(TargetSearch, T("Поиск групп"));
         AutomationProperties.SetName(TargetRows, T("Поиск групп"));
         NoTargets.Text = T("Группы не найдены");
+        TargetSearch.Text = "";
+        UpdateTargetRows();
+    }
+
+    private void UpdateTargetRows()
+    {
         // Saved Messages is always pinned in the sidebar. The + flyout is for groups.
         _targetOptions = _targets.Where(t => t.Id < 0 && t.Allowed).DistinctBy(t => t.Id)
             .Select(t => new TargetOption(t, t.Id == _destination.Id)).ToArray();
-        TargetSearch.Text = "";
         ShowMatchingTargets();
     }
 

@@ -14,7 +14,8 @@ use windows_sys::Win32::Storage::FileSystem::{
     FILE_SHARE_READ,
 };
 use windows_sys::Win32::System::LibraryLoader::{
-    LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR, LOAD_LIBRARY_SEARCH_SYSTEM32,
+    LOAD_LIBRARY_SEARCH_APPLICATION_DIR, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR,
+    LOAD_LIBRARY_SEARCH_SYSTEM32,
 };
 use zeroize::Zeroizing;
 
@@ -22,6 +23,27 @@ use super::protocol::{Client, Wire, kind};
 
 pub(super) mod auth;
 
+#[cfg(target_arch = "aarch64")]
+const DLLS: [(&str, &str); 4] = [
+    (
+        "libcrypto-3-arm64.dll",
+        "42f89ebfc7e18bf63604a002f13b1bb8184f198b97808f2c4f90b709f47f3423",
+    ),
+    (
+        "libssl-3-arm64.dll",
+        "f0c0a3f744e9eed76c042c21b0630aed1a7701bb886feb512e7a0714bf15e64d",
+    ),
+    (
+        "libz.dll",
+        "b1e4d98386ecb020cf4ba036f555be9a84ccd9b8ee2544cf17da461438f67d5a",
+    ),
+    (
+        "tdjson.dll",
+        "7314053b83d6d14f5c1272f8f19da5052edd39ea016aa4bd686e5e265b3c7737",
+    ),
+];
+
+#[cfg(not(target_arch = "aarch64"))]
 const DLLS: [(&str, &str); 4] = [
     (
         "tdjson.dll",
@@ -132,7 +154,9 @@ impl Api {
         let api = unsafe {
             let lib = Library::load_with_flags(
                 &path,
-                LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32,
+                LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR
+                    | LOAD_LIBRARY_SEARCH_APPLICATION_DIR
+                    | LOAD_LIBRARY_SEARCH_SYSTEM32,
             )
             .context("не удалось загрузить TDLib и зависимости")?;
             Self {

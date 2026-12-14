@@ -282,3 +282,43 @@ fn original_sync_hash_mismatch_does_not_expose_a_bad_download() -> Result<()> {
     assert_eq!(fs::read_dir(dir.path())?.count(), 0);
     Ok(())
 }
+
+#[test]
+fn catalog_only_projects_eligible_documents_in_current_chat() {
+    let mut file = original();
+    assert_eq!(catalog_entry(&file, -7)["version"], file.unique_id);
+    assert_eq!(catalog_entry(&file, -8), display(&file));
+    file.mine = false;
+    assert_eq!(catalog_entry(&file, -7), display(&file));
+}
+
+#[test]
+fn shared_tree_is_read_only_scoped_and_path_checked() {
+    let mut doc = original();
+    doc.mine = false;
+    let hash = blake3::hash(b"one");
+    doc.caption = format!("#TFS1 {hash}\nTest/sub/{}", doc.name);
+    let item = recovery_item(&doc, 55).unwrap();
+    assert_eq!(item["tree"], "Test/sub/Тест.txt");
+    assert_ne!(item["token"], recovery_item(&doc, 56).unwrap()["token"]);
+    assert!(sync::tree_path(&doc).is_none());
+    assert!(revision(&doc, -7).is_none());
+    for name in ["script.wsf", "test.jse", "test.msix", "document.chm"] {
+        let unsafe_file = DriveFile {
+            name: name.into(),
+            caption: format!("#TFS1 {hash}\nTest/{name}"),
+            ..doc.clone()
+        };
+        assert!(recovery_item(&unsafe_file, 55).is_none());
+    }
+    for path in [
+        "Test/../Тест.txt",
+        "Test/C:/Тест.txt",
+        "Test/other.txt",
+        "Test/CON/Тест.txt",
+        "Test/desktop.ini/Тест.txt",
+    ] {
+        doc.caption = format!("#TFS1 {hash}\n{path}");
+        assert!(recovery_item(&doc, 55).is_none());
+    }
+}

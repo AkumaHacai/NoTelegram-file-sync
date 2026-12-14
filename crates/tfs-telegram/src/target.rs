@@ -36,6 +36,18 @@ fn manages_group(group: &Value) -> bool {
     }
 }
 
+fn allowed(group: &Value, read_only: bool) -> bool {
+    manages_group(group)
+        || read_only
+            && match kind(&group["status"]) {
+                "chatMemberStatusMember" | "chatMemberStatusAdministrator" => true,
+                "chatMemberStatusCreator" | "chatMemberStatusRestricted" => {
+                    group["status"]["is_member"] == true
+                }
+                _ => false,
+            }
+}
+
 impl Session {
     pub fn drive_target_id(&self) -> i64 {
         if self.drive_chat == self.saved {
@@ -46,6 +58,16 @@ impl Session {
     }
 
     fn eligible_target(&mut self, id: i64) -> Result<Option<DriveTarget>> {
+        Ok(self.target_for(id, false)?.map(|(target, _)| target))
+    }
+
+    pub(super) fn check_restore(&mut self, id: i64) -> Result<()> {
+        self.target_for(id, true)?
+            .context(protocol::Unavailable::Chat)?;
+        Ok(())
+    }
+
+    fn target_for(&mut self, id: i64, read_only: bool) -> Result<Option<(DriveTarget, bool)>> {
         ensure!(id == self.saved || id < 0, "Недопустимый чат");
         let chat = self
             .client
@@ -56,7 +78,7 @@ impl Session {
         );
         if id == self.saved {
             protocol::saved_id(&chat, self.user)?;
-            return Ok(Some(saved_target()));
+            return Ok(Some((saved_target(), true)));
         }
         let listed = chat["chat_lists"].as_array().is_some_and(|lists| {
             lists
@@ -69,7 +91,7 @@ impl Session {
         let expected_sender = sender.is_null()
             || (kind(sender) == "messageSenderUser" && sender["user_id"] == self.user);
         if !listed
-            || !expected_sender
+            || (!read_only && !expected_sender)
             || chat["message_auto_delete_time"] != 0
             || chat["has_protected_content"] != false
             || !chat["block_list"].is_null()
@@ -80,7 +102,7 @@ impl Session {
             return Ok(None);
         };
         let ty = &chat["type"];
-        match kind(ty) {
+        let managed = match kind(ty) {
             "chatTypeBasicGroup" => {
                 let gid = number(ty, "basic_group_id")?;
                 let group = self.client.call(
@@ -90,10 +112,11 @@ impl Session {
                 if kind(&group) != "basicGroup"
                     || group["id"] != gid
                     || group["is_active"] != true
-                    || !manages_group(&group)
+                    || !allowed(&group, read_only)
                 {
                     return Ok(None);
                 }
+                manages_group(&group)
             }
             "chatTypeSupergroup" if ty["is_channel"] == false => {
                 let gid = number(ty, "supergroup_id")?;
@@ -108,23 +131,49 @@ impl Session {
                     || group["is_direct_messages_group"] != false
                     || group["paid_message_star_count"] != 0
                     || !group["restriction_info"].is_null()
-                    || !manages_group(&group)
+                    || !allowed(&group, read_only)
                 {
                     return Ok(None);
                 }
+                manages_group(&group)
             }
             _ => return Ok(None),
-        }
-        Ok(Some(DriveTarget {
-            id,
-            title: title.to_owned(),
-            kind: "group".into(),
-        }))
+        };
+        Ok(Some((
+            DriveTarget {
+                id,
+                title: title.to_owned(),
+                kind: "group".into(),
+            },
+            managed && expected_sender,
+        )))
+    }
+
+    /// Build both pickers in one pass. The second field is never a grant:
+    /// drive_select and every read/write still validate the current role.
+    pub fn drive_directory(&mut self) -> Result<Vec<(DriveTarget, bool)>> {
+        self.targets_for(true)
     }
 
     /// A snapshot of the main and archived chat lists. No change of destination.
     pub fn drive_targets(&mut self) -> Result<Vec<DriveTarget>> {
-        let mut result = vec![self.check_target(self.saved)?];
+        Ok(self
+            .targets_for(false)?
+            .into_iter()
+            .map(|(t, _)| t)
+            .collect())
+    }
+
+    pub fn restore_targets(&mut self) -> Result<Vec<DriveTarget>> {
+        Ok(self
+            .drive_directory()?
+            .into_iter()
+            .map(|(t, _)| t)
+            .collect())
+    }
+
+    fn targets_for(&mut self, read_only: bool) -> Result<Vec<(DriveTarget, bool)>> {
+        let mut result = vec![(self.check_target(self.saved)?, true)];
         let mut visited = HashSet::new();
         for list in ["chatListMain", "chatListArchive"] {
             let mut limit = 256;
@@ -140,7 +189,7 @@ impl Session {
                 for id in ids {
                     let id = id.as_i64().context("Нет номера диалога")?;
                     if id < 0 && visited.insert(id) {
-                        match self.eligible_target(id) {
+                        match self.target_for(id, read_only) {
                             Ok(Some(target)) => result.push(target),
                             Ok(None) => {}
                             Err(e) if e.is::<protocol::Unavailable>() => continue,
@@ -170,6 +219,19 @@ impl Session {
     pub fn drive_validate_target(&mut self) -> Result<()> {
         self.check_target(self.drive_chat)?;
         Ok(())
+    }
+
+    /// Serialized background commands must never retarget the visible library.
+    pub fn with_drive_target<T>(
+        &mut self,
+        chat: i64,
+        run: impl FnOnce(&mut Self) -> Result<T>,
+    ) -> Result<T> {
+        let previous = self.drive_chat;
+        self.drive_select(chat)?;
+        let result = run(self);
+        self.drive_chat = previous;
+        result
     }
 
     /// A rejected selection leaves the current target unchanged.

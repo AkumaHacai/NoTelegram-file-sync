@@ -124,6 +124,7 @@ pub(super) fn save(
     let part = staging.path().join("download.part");
     download(&part)?;
     downloaded(&part, file.size)?;
+    tfs_telegram::transfer::check()?;
     tempfile::TempPath::try_from_path(part)?
         .persist_noclobber(&dest)
         .context("Не удалось сохранить файл без перезаписи")?;
@@ -194,6 +195,7 @@ impl Previews {
         download: impl FnOnce(&Path) -> Result<()>,
     ) -> Result<PathBuf> {
         validate_name(&file.name)?;
+        tfs_telegram::transfer::check()?;
         ensure!(
             previewable(&file.name),
             "Для этого формата используйте «Сохранить». Открывайте только доверенные файлы"
@@ -218,6 +220,7 @@ impl Previews {
         let path = folder.path().join(&file.name);
         download(&path)?;
         downloaded(&path, file.size)?;
+        tfs_telegram::transfer::check()?;
         #[cfg(windows)]
         let original = {
             let original = fs::metadata(&path)?.permissions();

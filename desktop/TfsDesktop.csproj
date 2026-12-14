@@ -4,9 +4,15 @@
     <TargetFramework>net10.0-windows10.0.26100.0</TargetFramework>
     <TargetPlatformMinVersion>10.0.22000.0</TargetPlatformMinVersion>
     <RootNamespace>TfsDesktop</RootNamespace>
-    <PlatformTarget>x64</PlatformTarget>
-    <Platforms>x64</Platforms>
-    <RuntimeIdentifier>win-x64</RuntimeIdentifier>
+    <Version>0.2.0</Version>
+    <Platforms>x64;ARM64</Platforms>
+    <PlatformTarget Condition="'$(Platform)'=='ARM64'">ARM64</PlatformTarget>
+    <PlatformTarget Condition="'$(Platform)'!='ARM64'">x64</PlatformTarget>
+    <RuntimeIdentifiers>win-x64;win-arm64</RuntimeIdentifiers>
+    <RuntimeIdentifier Condition="'$(Platform)'=='ARM64'">win-arm64</RuntimeIdentifier>
+    <RuntimeIdentifier Condition="'$(Platform)'!='ARM64'">win-x64</RuntimeIdentifier>
+    <RustTarget Condition="'$(Platform)'=='ARM64'">aarch64-pc-windows-msvc\</RustTarget>
+    <RustTarget Condition="'$(Platform)'!='ARM64' and '$(PROCESSOR_ARCHITECTURE)'=='ARM64'">x86_64-pc-windows-msvc\</RustTarget>
     <UseWinUI>true</UseWinUI>
     <DefineConstants Condition="'$(TfsPreview)'=='true'">$(DefineConstants);TFS_PREVIEW</DefineConstants>
     <WindowsPackageType>None</WindowsPackageType>
@@ -26,12 +32,12 @@
   </PropertyGroup>
   <ItemGroup>
     <EmbeddedResource Include="Translations.txt;Labels.txt;ManagerLabels.txt;StorageLabels.txt;CloudLabels.txt" />
-    <Content Include="..\brand\NotTelegramFileSync.ico;..\brand\icon-128x128.png"
+    <Content Include="..\brand\NotTelegramFileSync.ico"
              Link="Brand\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest"
              CopyToPublishDirectory="PreserveNewest" />
     <PackageReference Include="Microsoft.WindowsAppSDK.WinUI" Version="2.7.0" />
     <PackageReference Include="Microsoft.Windows.SDK.BuildTools" Version="10.0.28000.3231" />
-    <Content Include="..\target\release\tfs.exe" Link="tfs.exe" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <Content Include="..\target\$(RustTarget)release\tfs.exe" Link="tfs.exe" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
   </ItemGroup>
   <!-- This WinUI SDK emits the merged resource index into TargetDir but
        dotnet publish can omit it from the unpackaged application's output. -->

@@ -5,6 +5,8 @@ mod files;
 mod sync;
 #[cfg(test)]
 mod tests;
+#[cfg(windows)]
+mod transfers;
 
 use crate::{paths, telegram};
 use anyhow::{Context, Result, bail, ensure};
@@ -27,6 +29,20 @@ fn default_fresh() -> bool {
 enum Request {
     Login,
     Targets,
+    RestoreGroups,
+    TreePage {
+        chat: i64,
+        before: Option<i64>,
+    },
+    TreeGet {
+        chat: i64,
+        author: i64,
+        id: i64,
+        token: String,
+    },
+    TreeRelease {
+        path: PathBuf,
+    },
     CloudImport {
         chat: i64,
         folder: PathBuf,
@@ -156,6 +172,9 @@ impl<R: BufRead, W: Write> Pipe<R, W> {
     }
 
     fn error(&mut self, error: anyhow::Error) -> Result<()> {
+        if error.is::<tfs_telegram::transfer::Cancelled>() {
+            return self.send(json!({"ok":false,"cancelled":true,"error":"Передача отменена"}));
+        }
         self.send(json!({"ok":false,"error":error.to_string()}))
     }
 }
@@ -187,12 +206,37 @@ fn display(file: &DriveFile) -> Value {
 #[derive(Default)]
 struct Library {
     cloud: cloud::Workspace,
+    recovery: cloud::Workspace,
     seen: HashMap<i64, DriveFile>,
     previews: files::Previews,
     query: String,
 }
 
 impl Request {
+    fn worker_chat(&self) -> Option<i64> {
+        match self {
+            // Keep the seen-document set and preview leases bound to the
+            // confirmed chat even if the UI switches while a job is pending.
+            Self::List { chat, .. }
+            | Self::Locate { chat, .. }
+            | Self::Open { chat, .. }
+            | Self::Save { chat, .. }
+            | Self::Upload { chat, .. }
+            | Self::BackupPlan { chat, .. }
+            | Self::Backup { chat, .. }
+            | Self::RestoreBackup { chat, .. }
+            | Self::CompareFolder { chat, .. }
+            | Self::CloudImport { chat, .. }
+            | Self::CloudList { chat, .. }
+            | Self::CloudGet { chat, .. }
+            | Self::CloudStage { chat, .. }
+            | Self::CloudPut { chat, .. }
+            | Self::CloudRelease { chat, .. }
+            | Self::Sync { chat, .. } => Some(*chat),
+            _ => None,
+        }
+    }
+
     fn check_destination(&self, active: i64) -> Result<()> {
         match self {
             Self::Select { chat } => ensure!(*chat <= 0, "Личные чаты недоступны"),
@@ -258,7 +302,7 @@ impl Library {
             Request::Locate { id, .. } => {
                 let file = session.drive_info(id)?;
                 files::validate_name(&file.name)?;
-                let response = json!({"ok":true,"file":display(&file)});
+                let response = json!({"ok":true,"file":cloud::catalog_entry(&file, session.drive_target_id())});
                 self.seen.insert(file.id, file);
                 Ok(response)
             }
@@ -282,17 +326,44 @@ impl Library {
                     json!({"ok":true,"targets":targets,"recent":recent,"checked":used.checked,"partial":used.partial}),
                 )
             }
-            Request::Targets => {
-                let targets: Vec<_> = session
-                    .drive_targets()?
-                    .into_iter()
-                    .map(|t| json!({"id":t.id,"title":t.title,"kind":t.kind}))
+            Request::TreePage { chat, before } => {
+                let (documents, next) = session.restore_page(chat, before)?;
+                let files: Vec<_> = documents
+                    .iter()
+                    .filter_map(|(author, file)| cloud::recovery_item(file, *author))
                     .collect();
-                Ok(json!({"ok":true,"targets":targets}))
+                Ok(json!({"ok":true,"files":files,"next":next}))
+            }
+            Request::TreeGet {
+                chat,
+                author,
+                id,
+                token,
+            } => self
+                .recovery
+                .recover(session, profile.path(), chat, author, id, &token),
+            Request::TreeRelease { path } => self.recovery.release(&path),
+            Request::Targets | Request::RestoreGroups => {
+                let recovery = matches!(request, Request::RestoreGroups);
+                let mut targets = Vec::new();
+                let mut groups = Vec::new();
+                for (target, writable) in session.drive_directory()? {
+                    let row = json!({"id":target.id,"title":target.title,"kind":target.kind});
+                    if recovery || writable {
+                        targets.push(row.clone());
+                    }
+                    if !recovery && target.id < 0 {
+                        groups.push(row);
+                    }
+                }
+                Ok(json!({"ok":true,"targets":targets,"recovery":groups}))
             }
             Request::Select { chat } => {
                 let target = session.drive_select(chat)?;
-                *self = Self::default();
+                *self = Self {
+                    recovery: std::mem::take(&mut self.recovery),
+                    ..Self::default()
+                };
                 Ok(json!({"ok":true,"id":target.id,"title":target.title,"kind":target.kind}))
             }
             Request::BackupPlan { chat, folder } => {
@@ -404,7 +475,7 @@ impl Library {
                 let mut files = Vec::with_capacity(page.files.len());
                 for file in page.files {
                     if files::validate_name(&file.name).is_ok() {
-                        files.push(display(&file));
+                        files.push(cloud::catalog_entry(&file, session.drive_target_id()));
                         self.seen.insert(file.id, file);
                     }
                 }
@@ -413,7 +484,7 @@ impl Library {
             Request::Upload { path, .. } => {
                 let (path, _guard) = files::source(&path)?;
                 let file = session.drive_send(&path)?;
-                let response = json!({"ok":true,"file":display(&file)});
+                let response = json!({"ok":true,"file":cloud::catalog_entry(&file, session.drive_target_id())});
                 self.seen.insert(file.id, file);
                 Ok(response)
             }
@@ -454,13 +525,25 @@ fn serve(test: bool, pipe: &mut Pipe<impl BufRead, impl Write>) -> Result<()> {
     let profile = SessionDir::open(&path)?;
     let mut session = Session::connect_ui(profile.path(), test, pipe)?;
     let (premium, limit) = session.drive_plan()?;
-    pipe.send(json!({"ok":true,"account":session.user_id(),"limit":limit,"premium":premium}))?;
+    let info = session.drive_profile().ok();
+    pipe.send(json!({"ok":true,"account":session.user_id(),"limit":limit,"premium":premium,"profile":info}))?;
+    let mut workers = HashMap::<i64, Library>::new();
     let mut library = Library::default();
     while let Some(request) = pipe.read()? {
         let logout = matches!(request, Request::Logout);
-        match library.command(&mut session, &profile, request, &mut |event| {
-            pipe.send(event)
-        }) {
+        // Keep cloud leases per chat across changes of the foreground selection.
+        let mut report = |event| pipe.send(event);
+        let result = if let Some(chat) = request.worker_chat() {
+            session.with_drive_target(chat, |target| {
+                workers
+                    .entry(chat)
+                    .or_default()
+                    .command(target, &profile, request, &mut report)
+            })
+        } else {
+            library.command(&mut session, &profile, request, &mut report)
+        };
+        match result {
             Ok(response) => {
                 pipe.send(response)?;
                 if logout {
@@ -476,9 +559,13 @@ fn serve(test: bool, pipe: &mut Pipe<impl BufRead, impl Write>) -> Result<()> {
 pub(super) fn run(test: bool) -> Result<()> {
     let mut pipe = Pipe {
         input: io::stdin().lock(),
-        output: io::stdout().lock(),
+        output: io::stdout(),
     };
-    if let Err(error) = serve(test, &mut pipe) {
+    #[cfg(windows)]
+    let result = transfers::run(|| serve(test, &mut pipe));
+    #[cfg(not(windows))]
+    let result = serve(test, &mut pipe);
+    if let Err(error) = result {
         pipe.error(error)?;
     }
     Ok(())

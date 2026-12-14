@@ -45,7 +45,7 @@ impl Session {
             "Неверный формат ключа"
         );
         let chat = self.key_chat(saved)?;
-        self.send_at(chat, path, "", Some(encrypted))
+        self.send_at(chat, path, "", Some(encrypted), &mut || Ok(()))
     }
 
     pub fn drive_fetch_wrapped(

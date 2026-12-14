@@ -30,7 +30,7 @@ public sealed partial class MainWindow
         var oldTitle = TargetTitle.Text;
         var oldCount = Files.Items.Count;
         FrameworkElement[] anchors = [Manager, Sidebar, SidebarChats, SpaceButton, LocalFolderButton, DriveFolderButton,
-            FileCard, Search, Files, StatusHeading, RefreshButton, UploadButton, BackupButton, SyncFolderButton];
+            FileCard, Search, Files, StatusHeading, RefreshButton, UploadButton, BackupButton, SyncFolderButton, QueueButton];
         var baseline = anchors.ToDictionary(item => item, RootBounds);
         void Stable(string stage)
         {
@@ -49,6 +49,12 @@ public sealed partial class MainWindow
         {
             Progress.Opacity = 1;
             Stable("while loading");
+            if(!Manager.IsHitTestVisible || !Search.IsEnabled || !FilesTab.IsEnabled || !BackupsTab.IsEnabled ||
+                !ManagerSettings.IsEnabled || !QueueButton.IsEnabled || LogoutButton.IsEnabled || UploadButton.IsEnabled)
+                throw new InvalidDataException("Busy state blocked local navigation or allowed conflicting changes");
+            if(Math.Abs(RootBounds(Activity).Top+RootBounds(Activity).Height/2-
+                RootBounds(TaskLabel).Top-RootBounds(TaskLabel).Height/2)>1)
+                throw new InvalidDataException("Unbalanced transfer indicator");
             Notify(new string('W', 220), InfoBarSeverity.Warning);
             Stable("with notification");
             if (Status.Background is not Microsoft.UI.Xaml.Media.SolidColorBrush { Color.A: 255, Opacity: 1 } ||
@@ -96,13 +102,75 @@ public sealed partial class MainWindow
         App.Record($"Stable loading geometry {Locale.Codes[Locale.Current]}");
     }
 
+    // Offline probes use completed tasks to avoid nested message loops on the UI thread.
+    private void CheckQueuePanel()
+    {
+        if (!App.Smoke || _transfers.Jobs.Count != 0) throw new InvalidOperationException("Expected an idle offline queue");
+        var files = RootBounds(Files);
+        var tabs = (RootBounds(FilesTab), RootBounds(BackupsTab));
+        QueueOpening(QueueButton, EventArgs.Empty);
+        try
+        {
+            if (QueueEmpty.Visibility != Visibility.Visible || QueueCount.Text != "0" ||
+                QueuePanel.FlowDirection != Manager.FlowDirection || QueueHeading.Text != T("Очередь передач"))
+                throw new InvalidDataException("Incorrect empty queue");
+            bool running = false, cancelled = false, ranWaitingJob = false;
+            var completed = _transfers.Enqueue(0, "Test", "example.txt", job =>
+            {
+                var pending = _transfers.Enqueue(0, "Other", "next.txt", _ =>
+                {
+                    ranWaitingJob = true;
+                    return Task.CompletedTask;
+                });
+                var first = _queueRows[0];
+                var waiting = _queueRows[1];
+                job.Report("label", 50);
+                running = QueueCount.Text == "2" && ReferenceEquals(first, _queueRows[0]) &&
+                    first.Title == "example.txt" && first.Chat == "Test" && first.Detail == "label" &&
+                    first.Value == 50 && !first.Indeterminate && first.ShowCancel == Visibility.Visible &&
+                    waiting.StateLabel == T("В очереди") && QueueScroll.Visibility == Visibility.Visible;
+                waiting.Cancel();
+                cancelled = QueueCount.Text == "1" && _queueRows[1].StateLabel == T("Отменено") &&
+                    _queueRows[1].ShowCancel == Visibility.Collapsed;
+                return Task.CompletedTask;
+            });
+            if (!running || !cancelled || ranWaitingJob || completed.State != TransferState.Succeeded ||
+                QueueCount.Text != "0" || ClearQueueButton.Visibility != Visibility.Visible)
+                throw new InvalidDataException("Queue progress, cancellation or completion failed");
+            _transfers.ClearFinished();
+            var stopped=_transfers.Enqueue(0,"Test","active.txt",job=>
+            {
+                _queueRows.Single().Cancel();
+                if(!job.Token.IsCancellationRequested || job.State!=TransferState.Cancelling)
+                    throw new InvalidDataException("Active row did not signal the transfer");
+                return Task.FromCanceled(job.Token);
+            });
+            if(stopped.State!=TransferState.Cancelled || QueueCount.Text!="0")
+                throw new InvalidDataException("Active cancellation failed");
+            _transfers.ClearFinished();
+            PageRoot.UpdateLayout();
+            if (_queueRows.Count != 0 || QueueEmpty.Visibility != Visibility.Visible ||
+                !files.Equals(RootBounds(Files)) || !tabs.Equals((RootBounds(FilesTab), RootBounds(BackupsTab))))
+                throw new InvalidDataException("Clearing transfer history moved the file manager");
+        }
+        finally
+        {
+            QueueClosed(QueueButton, EventArgs.Empty);
+            _transfers.ClearFinished();
+        }
+        App.Record($"Queue panel ready {Locale.Codes[Locale.Current]}");
+    }
+
     // Smoke only. Exercise the same selection and translations as a real listing.
     private void CheckBackupActions()
     {
+        if (UploadButton.Visibility != Visibility.Visible || BackupButton.Visibility != Visibility.Collapsed)
+            throw new InvalidDataException("Both toolbar commands visible on startup");
         if (!Equals(OpenButton.Content, T("Открыть")) || SelectionPanel.Visibility != Visibility.Visible ||
             SaveButton.Visibility != Visibility.Visible || SelectedFileName.Text != Selected?.DisplayName)
             throw new InvalidDataException("Normal file action");
         double selectedHeight = Files.ActualHeight;
+        var toolbar=(RootBounds(UploadButton),RootBounds(Search),RootBounds(RefreshButton),RootBounds(Files));
         Files.SelectedIndex = -1;
         PageRoot.UpdateLayout();
         if (SelectionPanel.Visibility != Visibility.Collapsed || SelectedFileName.Text != "" ||
@@ -114,6 +182,8 @@ public sealed partial class MainWindow
         if(Files.Items.Count!=1 || BackupButton.Visibility!=Visibility.Visible || UploadButton.Visibility!=Visibility.Collapsed) throw new InvalidDataException("Backup tab");
         Files.SelectedIndex = 0;
         PageRoot.UpdateLayout();
+        if(!toolbar.Equals((RootBounds(BackupButton),RootBounds(Search),RootBounds(RefreshButton),RootBounds(Files))))
+            throw new InvalidDataException("Toolbar moved between sections");
         if (!OpenButton.IsEnabled || !Equals(OpenButton.Content, T("Восстановить…")) ||
             SaveButton.Visibility != Visibility.Collapsed || SelectionPanel.Visibility != Visibility.Visible ||
             FileSummary.Visibility != Visibility.Collapsed || SelectedFileName.Text != Selected?.DisplayName)
@@ -184,12 +254,18 @@ public sealed partial class MainWindow
                 throw new InvalidOperationException($"Status label clipped: {sample.Text}");
         }
         Match("square refresh", BoundsOf(RefreshButton).Width, BoundsOf(RefreshButton).Height);
+        Match("queue at toolbar edge", BoundsOf(QueueButton).Right, BoundsOf(RefreshButton).Right);
+        Match("queue centered on tabs", CenterY(QueueButton), CenterY(BackupsTab));
+        if (BoundsOf(QueueButton).Left < BoundsOf(BackupsTab).Right + 5 || QueueButton.ActualWidth < 1)
+            throw new InvalidOperationException("Queue overlaps file tabs");
+        CheckQueuePanel();
         Match("toolbar start", BoundsOf(UploadButton).Left, BoundsOf(FileCard).Left + 17);
         Match("toolbar end", BoundsOf(RefreshButton).Right, BoundsOf(FileCard).Right - 17);
         Match("footer", BoundsOf(RefreshButton).Right + 4, BoundsOf(ClearSelectionButton).Right);
         if (Search.ActualWidth < 150 || Files.ActualHeight < 120 || SidebarChats.ActualHeight < 96)
             throw new InvalidOperationException("Insufficient space for file manager");
-        foreach (var button in new[] { RefreshButton, SyncFolderButton, UploadButton })
+        Match("sync with title",CenterY(TargetTitle),CenterY(SyncFolderButton));
+        foreach (var button in new[] { RefreshButton, UploadButton })
         {
             Match(button.Name + " top", BoundsOf(Search).Top, BoundsOf(button).Top);
             Match(button.Name + " bottom", BoundsOf(Search).Bottom, BoundsOf(button).Bottom);

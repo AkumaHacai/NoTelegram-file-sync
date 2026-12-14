@@ -1,14 +1,15 @@
 #requires -Version 5.1
 # Install only the pinned native libraries and license. Never load a package DLL here.
 [CmdletBinding()]
-param()
+param([ValidateSet('x64','arm64')][string]$Arch = 'x64')
+$Arch = $Arch.ToLowerInvariant()
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 
-$packageName = 'tdlib.native.win-x64.1.8.71.nupkg'
-$uri = "https://api.nuget.org/v3-flatcontainer/tdlib.native.win-x64/1.8.71/$packageName"
+$packageName = "tdlib.native.win-$Arch.1.8.71.nupkg"
+$uri = "https://api.nuget.org/v3-flatcontainer/tdlib.native.win-$Arch/1.8.71/$packageName"
 $packageSha256 = '4135db43a402731a03316fcf3bec24859b6cd41a9a91ad077762e847f7ef1f9c'
 $signer = '1F4B311D9ACC115C8DC8018B5A49E00FCE6DA8E2855F9F014CA6F34570BC482D'
 $files = [ordered]@{
@@ -17,6 +18,17 @@ $files = [ordered]@{
     'libssl-3-x64.dll'    = '950c90e9989068fbf471c474dffb2ce0dd9e2b49c5adbd6218430910c04abe43'
     'libz.dll'            = '474a109ac4d001296e54b6a792d78f7b0aee11ec1b0cf5bed5411b15e6b4574b'
     'tdjson.dll'          = '468a07d3d597f602d9fadf8233d7b95058320a018672f19b4b61e863bd3c9879'
+}
+
+if ($Arch -eq 'arm64') {
+    $packageSha256 = 'b72f44bbd3b45492cd00f9cc8f77640d475fc4f58f4f050c7610df6651fc9efb'
+    $files = [ordered]@{
+        'LICENSE.txt' = $files['LICENSE.txt']
+        'libcrypto-3-arm64.dll' = '42f89ebfc7e18bf63604a002f13b1bb8184f198b97808f2c4f90b709f47f3423'
+        'libssl-3-arm64.dll' = 'f0c0a3f744e9eed76c042c21b0630aed1a7701bb886feb512e7a0714bf15e64d'
+        'libz.dll' = 'b1e4d98386ecb020cf4ba036f555be9a84ccd9b8ee2544cf17da461438f67d5a'
+        'tdjson.dll' = '7314053b83d6d14f5c1272f8f19da5052edd39ea016aa4bd686e5e265b3c7737'
+    }
 }
 
 function Assert-TfsRegularPath([string] $Path) {
@@ -33,12 +45,12 @@ function Assert-TfsDigest([string] $Path, [string] $Expected) {
 }
 
 if ($env:OS -ne 'Windows_NT' -or -not [Environment]::Is64BitOperatingSystem) {
-    throw 'This package is for Windows x64.'
+    throw 'This package is for 64-bit Windows.'
 }
 $dotnet = (Get-Command dotnet.exe -CommandType Application).Source
 $root = Split-Path -Parent $PSScriptRoot
 $target = Join-Path $root 'target'
-$output = Join-Path $target 'tdlib'
+$output = Join-Path $target $(if ($Arch -eq 'arm64') { 'tdlib-arm64' } else { 'tdlib' })
 foreach ($dir in @($target, $output)) {
     [void][IO.Directory]::CreateDirectory($dir)
     Assert-TfsRegularPath $dir
@@ -84,7 +96,7 @@ try {
     $zip = [IO.Compression.ZipFile]::OpenRead($package)
     try {
         foreach ($name in $files.Keys) {
-            $member = if ($name -eq 'LICENSE.txt') { $name } else { "runtimes/win-x64/native/$name" }
+            $member = if ($name -eq 'LICENSE.txt') { $name } else { "runtimes/win-$Arch/native/$name" }
             $entry = $zip.GetEntry($member)
             if ($null -eq $entry) { throw "Missing $member" }
             $temp = Join-Path $work $name
@@ -100,7 +112,7 @@ try {
         if (-not (Test-Path -LiteralPath $dest)) { [IO.File]::Move((Join-Path $work $name), $dest) }
         Assert-TfsDigest $dest $files[$name]
     }
-    Write-Output "Verified TDLib 1.8.71 for Windows x64: $output"
+    Write-Output "Verified TDLib 1.8.71 for Windows ${Arch}: $output"
 } finally {
     # Remove only the new, uniquely named staging directory under this checkout.
     $resolved = (Resolve-Path -LiteralPath $work).Path

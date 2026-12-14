@@ -1,4 +1,8 @@
-# TDLib для Windows x64
+# TDLib для Windows x64 и ARM64
+
+Для ARM64 используется [tdlib.native.win-arm64 1.8.71](https://www.nuget.org/packages/tdlib.native.win-arm64/1.8.71). Запустите `.\tools\prepare-tdlib.ps1 -Arch arm64`. Библиотеки попадут в `target/tdlib-arm64`. Хеши обеих архитектур закреплены в скрипте и в загрузчике Rust. Готовые пакеты NoTFS содержат библиотеки Visual C++ своей архитектуры.
+
+## Подготовка x64
 
 Для локального испытания Telegram File Sync закреплён пакет [tdlib.native.win-x64 1.8.71](https://www.nuget.org/packages/tdlib.native.win-x64/1.8.71). Это сторонняя сборка ForNeVeR из открытых исходников TDLib. Проверку можно повторить без учётной записи Telegram и запуска DLL.
 

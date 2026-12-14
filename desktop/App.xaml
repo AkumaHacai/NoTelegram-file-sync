@@ -1,4 +1,4 @@
-<Application x:Class="TfsDesktop.App" RequestedTheme="Dark"
+<Application x:Class="TfsDesktop.App"
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
     xmlns:controls="using:Microsoft.UI.Xaml.Controls">
@@ -10,41 +10,35 @@
             <ResourceDictionary.ThemeDictionaries>
                 <ResourceDictionary x:Key="Light">
                     <SolidColorBrush x:Key="NotificationSurface" Color="#FFFFFFFF" />
-                    <SolidColorBrush x:Key="NotificationBorder" Color="#FF7893AE" />
-                    <SolidColorBrush x:Key="BackupBrush" Color="#087464" />
-                    <SolidColorBrush x:Key="SelectionBrush" Color="#DFEBFC" />
-                    <SolidColorBrush x:Key="TfsPrimaryFill" Color="#205FD1" />
-                    <SolidColorBrush x:Key="TfsPrimaryText" Color="White" />
-                    <SolidColorBrush x:Key="PageBrush" Color="#F3F6FB" />
+                    <SolidColorBrush x:Key="NotificationBorder" Color="#C4C4C4" />
+                    <SolidColorBrush x:Key="BackupBrush" Color="{ThemeResource SystemAccentColorDark2}" />
+                    <SolidColorBrush x:Key="SelectionBrush" Color="#E9E9E9" />
+                    <SolidColorBrush x:Key="PageBrush" Color="#F3F3F3" />
                     <SolidColorBrush x:Key="PanelBrush" Color="#FFFFFF" />
-                    <SolidColorBrush x:Key="PanelEdge" Color="#DAE2EE" />
-                    <SolidColorBrush x:Key="HeadingBrush" Color="#122541" />
-                    <SolidColorBrush x:Key="SubtleBrush" Color="#475970" />
-                    <SolidColorBrush x:Key="BrandBrush" Color="#175ACB" />
-                    <SolidColorBrush x:Key="IconBrush" Color="#EAF2FF" />
+                    <SolidColorBrush x:Key="PanelEdge" Color="#DEDEDE" />
+                    <SolidColorBrush x:Key="HeadingBrush" Color="#1A1A1A" />
+                    <SolidColorBrush x:Key="SubtleBrush" Color="#565656" />
+                    <SolidColorBrush x:Key="BrandBrush" Color="{ThemeResource SystemAccentColorDark2}" />
+                    <SolidColorBrush x:Key="IconBrush" Color="#E8E8E8" />
                 </ResourceDictionary>
                 <ResourceDictionary x:Key="Default">
-                    <SolidColorBrush x:Key="NotificationSurface" Color="#FF253C56" />
-                    <SolidColorBrush x:Key="NotificationBorder" Color="#FF5D7A99" />
-                    <SolidColorBrush x:Key="BackupBrush" Color="#72DCCA" />
-                    <SolidColorBrush x:Key="SelectionBrush" Color="#203757" />
-                    <SolidColorBrush x:Key="TfsPrimaryFill" Color="#205FD1" />
-                    <SolidColorBrush x:Key="TfsPrimaryText" Color="White" />
-                    <SolidColorBrush x:Key="PageBrush" Color="#101A29" />
-                    <SolidColorBrush x:Key="PanelBrush" Color="#182539" />
-                    <SolidColorBrush x:Key="PanelEdge" Color="#2A3D57" />
-                    <SolidColorBrush x:Key="HeadingBrush" Color="#F4F7FF" />
-                    <SolidColorBrush x:Key="SubtleBrush" Color="#B6C7DF" />
-                    <SolidColorBrush x:Key="BrandBrush" Color="#8CBCFF" />
-                    <SolidColorBrush x:Key="IconBrush" Color="#243D60" />
+                    <SolidColorBrush x:Key="NotificationSurface" Color="#FF383838" />
+                    <SolidColorBrush x:Key="NotificationBorder" Color="#FF616161" />
+                    <SolidColorBrush x:Key="BackupBrush" Color="{ThemeResource SystemAccentColorLight2}" />
+                    <SolidColorBrush x:Key="SelectionBrush" Color="#393939" />
+                    <SolidColorBrush x:Key="PageBrush" Color="#202020" />
+                    <SolidColorBrush x:Key="PanelBrush" Color="#292929" />
+                    <SolidColorBrush x:Key="PanelEdge" Color="#404040" />
+                    <SolidColorBrush x:Key="HeadingBrush" Color="#FAFAFA" />
+                    <SolidColorBrush x:Key="SubtleBrush" Color="#C6C6C6" />
+                    <SolidColorBrush x:Key="BrandBrush" Color="{ThemeResource SystemAccentColorLight2}" />
+                    <SolidColorBrush x:Key="IconBrush" Color="#373737" />
                 </ResourceDictionary>
                 <ResourceDictionary x:Key="HighContrast">
                     <SolidColorBrush x:Key="NotificationSurface" Color="{ThemeResource SystemColorWindowColor}" />
                     <SolidColorBrush x:Key="NotificationBorder" Color="{ThemeResource SystemColorWindowTextColor}" />
                     <SolidColorBrush x:Key="BackupBrush" Color="{ThemeResource SystemColorWindowTextColor}" />
                     <SolidColorBrush x:Key="SelectionBrush" Color="{ThemeResource SystemColorWindowColor}" />
-                    <SolidColorBrush x:Key="TfsPrimaryFill" Color="{ThemeResource SystemColorHighlightColor}" />
-                    <SolidColorBrush x:Key="TfsPrimaryText" Color="{ThemeResource SystemColorHighlightTextColor}" />
                     <SolidColorBrush x:Key="PageBrush" Color="{ThemeResource SystemColorWindowColor}" />
                     <SolidColorBrush x:Key="PanelBrush" Color="{ThemeResource SystemColorWindowColor}" />
                     <SolidColorBrush x:Key="PanelEdge" Color="{ThemeResource SystemColorWindowTextColor}" />
@@ -74,8 +68,6 @@
                 <Setter Property="Foreground" Value="{ThemeResource SubtleBrush}"/>
             </Style>
             <Style x:Key="Primary" TargetType="Button" BasedOn="{StaticResource AccentButtonStyle}">
-                <Setter Property="Background" Value="{ThemeResource TfsPrimaryFill}"/>
-                <Setter Property="Foreground" Value="{ThemeResource TfsPrimaryText}"/>
                 <Setter Property="Padding" Value="16,10"/>
                 <Setter Property="CornerRadius" Value="8"/>
                 <Setter Property="FontWeight" Value="SemiBold"/>

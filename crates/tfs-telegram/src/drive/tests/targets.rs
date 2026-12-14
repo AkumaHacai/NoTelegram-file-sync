@@ -816,3 +816,219 @@ fn sync_requires_self_authored_originals_but_ordinary_search_keeps_other_documen
     assert_eq!(sent.borrow()[3]["query"], "");
     Ok(())
 }
+
+#[test]
+fn shared_download_verifies_author_and_membership_without_switching_chats() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let cache = dir.path().join("cache");
+    fs::create_dir(&cache)?;
+    let path = cache.join(NAME);
+    fs::write(&path, b"abc")?;
+    let mut doc = message(7);
+    doc["chat_id"] = json!(GROUP);
+    doc["sender_id"]["user_id"] = json!(456);
+    doc["content"]["caption"] =
+        json!({"text":format!("#TFS1 {}\nTest/{NAME}",blake3::hash(b"abc"))});
+    let mut left = member();
+    left["status"] = json!({"@type":"chatMemberStatusLeft"});
+    let (mut client, sent) = fake(vec![
+        supergroup(),
+        member(),
+        doc.clone(),
+        supergroup(),
+        member(),
+        doc.clone(),
+        supergroup(),
+        member(),
+        doc,
+        supergroup(),
+        member(),
+        complete(&path),
+        supergroup(),
+        member(),
+        json!({"@type":"ok"}),
+        supergroup(),
+        left,
+    ]);
+    client.cache = cache.canonicalize()?;
+    let info = client.restore_info(GROUP, 456, 7)?;
+    assert!(!info.mine);
+    let dest = dir.path().join("result");
+    assert_eq!(
+        client.restore_read(456, &info, &dest)?,
+        blake3::hash(b"abc")
+    );
+    assert_eq!(fs::read(dest)?, b"abc");
+    assert!(
+        client
+            .restore_read(456, &info, &dir.path().join("denied"))
+            .is_err()
+    );
+    assert_eq!(client.drive_target_id(), 0);
+    assert_eq!(
+        sent.borrow()
+            .iter()
+            .filter(|r| kind(r) == "downloadFile")
+            .count(),
+        1
+    );
+    Ok(())
+}
+
+#[test]
+fn shared_join_requires_every_chunk_to_have_the_catalog_author() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let cache = dir.path().join("cache");
+    fs::create_dir(&cache)?;
+    let hash = blake3::hash(b"abcdef");
+    let caption = format!("#TFS1 {hash}\nTest/sub/{NAME}");
+    let parts = [
+        (11, 3, blake3::hash(b"abc").to_string()),
+        (12, 3, blake3::hash(b"def").to_string()),
+    ];
+    let data = serde_json::to_vec(&(NAME, &caption, 6, parts))?;
+    let artifact = |id: i64, name: String, text: String, bytes: &[u8]| -> Result<(Value, Value)> {
+        let path = cache.join(&name);
+        fs::write(&path, bytes)?;
+        let mut m = post();
+        m["id"] = json!(id);
+        m["sender_id"]["user_id"] = json!(456);
+        m["content"]["caption"]["text"] = json!(text);
+        m["content"]["document"]["file_name"] = json!(name);
+        m["content"]["document"]["document"]["size"] = json!(bytes.len());
+        let mut downloaded = complete(&path);
+        downloaded["size"] = json!(bytes.len());
+        Ok((m, downloaded))
+    };
+    let (catalog, loaded) = artifact(
+        13,
+        format!("{}.tfsjoin", blake3::hash(&data)),
+        format!("#TFSJoin1 6\n{NAME}\n{caption}"),
+        &data,
+    )?;
+    let (a, first) = artifact(11, format!("{hash}.tfschunk"), String::new(), b"abc")?;
+    let (b, last) = artifact(
+        12,
+        format!("{}_0001.tfschunk", &hash.to_string()[..56]),
+        String::new(),
+        b"def",
+    )?;
+    for mixed in [false, true] {
+        let mut replies = vec![];
+        for _ in 0..3 {
+            replies.extend([supergroup(), member(), catalog.clone()]);
+        }
+        let mut end = b.clone();
+        if mixed {
+            end["sender_id"]["user_id"] = json!(999);
+        }
+        for (msg, file) in [(&catalog, &loaded), (&a, &first), (&end, &last)] {
+            if msg["id"] != 13 {
+                replies.extend([supergroup(), member(), msg.clone()]);
+            }
+            replies.extend([
+                supergroup(),
+                member(),
+                msg.clone(),
+                supergroup(),
+                member(),
+                file.clone(),
+                supergroup(),
+                member(),
+                json!({"@type":"ok"}),
+            ]);
+        }
+        let (mut client, _) = fake(replies);
+        client.cache = cache.canonicalize()?;
+        let info = client.restore_info(GROUP, 456, 13)?;
+        let dest = dir.path().join(if mixed { "unsafe" } else { "restored" });
+        let result = client.restore_read(456, &info, &dest);
+        if mixed {
+            assert!(result.is_err() && !dest.exists());
+        } else {
+            assert_eq!(result?, hash);
+            assert_eq!(fs::read(dest)?, b"abcdef");
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn background_target_is_scoped_even_on_failure() -> Result<()> {
+    let (mut client, _) = fake(vec![
+        supergroup(),
+        admin(),
+        supergroup(),
+        admin(),
+        supergroup(),
+        member(),
+    ]);
+    assert_eq!(
+        client.with_drive_target(GROUP, |s| Ok(s.drive_target_id()))?,
+        GROUP
+    );
+    assert_eq!(client.drive_target_id(), 0);
+    assert!(
+        client
+            .with_drive_target::<()>(GROUP, |_| anyhow::bail!("interrupted"))
+            .is_err()
+    );
+    assert_eq!(client.drive_target_id(), 0);
+    assert!(client.with_drive_target(GROUP, |_| Ok(())).is_err());
+    assert!(client.with_drive_target(55, |_| Ok(())).is_err());
+    assert_eq!(client.drive_target_id(), 0);
+    Ok(())
+}
+
+#[test]
+fn profile_photo_accepts_only_the_image_directory_or_cache() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().canonicalize()?;
+    let photos = root.join("db").join("profile_photos");
+    std::fs::create_dir_all(&photos)?;
+    for (path, allowed) in [
+        (photos.join("small.jpg"), true),
+        (root.join("db").join("data.jpg"), false),
+    ] {
+        std::fs::write(&path, [0xff, 0xd8, 0xff, 0x01])?;
+        let (mut client, _) = fake(vec![
+            json!({"@type":"user","id":ME,"first_name":"Demo","profile_photo":{"small":{"id":17}}}),
+            json!({"@type":"file","id":17,"local":{"is_downloading_completed":true,"path":path}}),
+        ]);
+        client.cache = root.join("cache");
+        let info = client.drive_profile()?;
+        assert_eq!(info["name"], "Demo");
+        assert_eq!(info["avatar"].is_string(), allowed);
+    }
+    Ok(())
+}
+
+#[test]
+fn directory_classifies_once_without_granting_write_access_to_members() -> Result<()> {
+    let (mut client, sent) = fake(vec![
+        saved(),
+        json!({"@type":"chats","total_count":4,"chat_ids":[-7,44,GROUP,-8]}),
+        chat(-7, json!({"@type":"chatTypeBasicGroup","basic_group_id":7})),
+        json!({"@type":"basicGroup","id":7,"is_active":true,"status":{"@type":"chatMemberStatusMember"}}),
+        supergroup(),
+        admin(),
+        chat(
+            -8,
+            json!({"@type":"chatTypeSupergroup","supergroup_id":8,"is_channel":true}),
+        ),
+        json!({"@type":"chats","total_count":1,"chat_ids":[-7]}),
+    ]);
+    let rows = client.drive_directory()?;
+    assert_eq!(
+        rows.iter().map(|(t, w)| (t.id, *w)).collect::<Vec<_>>(),
+        [(0, true), (-7, false), (GROUP, true)]
+    );
+    assert_eq!(
+        sent.borrow()
+            .iter()
+            .filter(|q| kind(q) == "getChat")
+            .count(),
+        4
+    );
+    Ok(())
+}

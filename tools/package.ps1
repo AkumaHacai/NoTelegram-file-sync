@@ -1,0 +1,90 @@
+#Requires -Version 7.2
+param(
+    [Parameter(Mandatory)][ValidateSet('x64','arm64')][string]$Arch,
+    [Parameter(Mandatory)][string]$Crt,
+    [string]$Wix = 'wix'
+)
+$ErrorActionPreference='Stop'
+$Arch=$Arch.ToLowerInvariant()
+$repo=Split-Path -Parent $PSScriptRoot
+$version=([xml](Get-Content "$repo/desktop/TfsDesktop.csproj" -Raw)).Project.PropertyGroup.Version
+$name="NoTFS-$version-win-$Arch"
+$work=New-Item -ItemType Directory -Path "$repo/target/$name-$([guid]::NewGuid())"
+$stage="$work/app"
+$dist=New-Item -ItemType Directory -Force -Path "$repo/target/dist"
+$flags=$env:CARGO_ENCODED_RUSTFLAGS
+try {
+    $remap="--remap-path-prefix=$env:USERPROFILE=/build"
+    $env:CARGO_ENCODED_RUSTFLAGS=if ($flags) { "$flags$([char]31)$remap" } else { $remap }
+    & "$repo/desktop/build.ps1" -Arch $Arch -OutputPath $stage
+} finally { $env:CARGO_ENCODED_RUSTFLAGS=$flags }
+if (Test-Path "$stage/startup-test.log") { Remove-Item -LiteralPath "$stage/startup-test.log" }
+Copy-Item -LiteralPath "$repo/LICENSE" -Destination $stage
+if ((Split-Path -Leaf (Split-Path -Parent (Resolve-Path $Crt))) -ne $Arch) { throw 'Wrong CRT architecture directory' }
+foreach ($dll in 'msvcp140','msvcp140_1','msvcp140_2','msvcp140_atomic_wait','msvcp140_codecvt_ids','vcruntime140','vcruntime140_1','concrt140') {
+    $source=Join-Path $Crt "$dll.dll"
+    $sig=Get-AuthenticodeSignature -LiteralPath $source
+    if ($sig.Status -ne 'Valid' -or $sig.SignerCertificate.Subject -notmatch 'O=Microsoft Corporation,') { throw "Unverified CRT: $source" }
+    Copy-Item -LiteralPath $source -Destination $stage
+}
+
+# One component per directory, with a stable HKCU key path for per-user installs.
+function Write-TfsDirectory([string]$dir) {
+    $relative=[IO.Path]::GetRelativePath($stage,$dir)
+    $guid=[guid]::new([byte[]][Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes("NoTFS/$relative"))[0..15])
+    $id='D'+$guid.ToString('N')
+    if ($dir -eq $stage) { $id='INSTALLFOLDER' }
+    $leaf=[Security.SecurityElement]::Escape((Split-Path -Leaf $dir))
+    if ($dir -eq $stage) { $leaf='NoTFS' }
+    "<Directory Id='$id' Name='$leaf'>"
+    foreach ($sub in Get-ChildItem -LiteralPath $dir -Directory) { Write-TfsDirectory $sub.FullName }
+    "<Component Id='C$id' Guid='$guid'>"
+    "<RegistryValue Root='HKCU' Key='Software\NoTFS\Installer' Name='$id' Type='string' Value='[ProductVersion]' KeyPath='yes' />"
+    "<RemoveFolder Id='R$id' On='uninstall' />"
+    foreach ($file in Get-ChildItem -LiteralPath $dir -File) {
+        $script:count++
+        $source=[Security.SecurityElement]::Escape($file.FullName)
+        "<File Id='F$count' Source='$source' />"
+    }
+    '</Component></Directory>'
+    $refs.Add("<ComponentRef Id='C$id' />")
+}
+
+$script:count=0
+$refs=[Collections.Generic.List[string]]::new()
+$directories=Write-TfsDirectory $stage
+$xml=@"
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <Package Name="NotTelegram File Sync" Manufacturer="NoTFS" Version="$version"
+           Scope="perUser" UpgradeCode="65A320AF-50EC-49CA-9F52-E6EE7E07BC91" InstallerVersion="500">
+    <MajorUpgrade DowngradeErrorMessage="A newer version of NoTFS is already installed." />
+    <MediaTemplate EmbedCab="yes" />
+    <StandardDirectory Id="LocalAppDataFolder">
+      <Directory Id="Programs" Name="Programs">$directories</Directory>
+    </StandardDirectory>
+    <StandardDirectory Id="ProgramMenuFolder">
+      <Component Id="StartMenu" Guid="*">
+        <Shortcut Id="Launch" Name="NotTelegram File Sync" Target="[INSTALLFOLDER]TfsDesktop.exe" WorkingDirectory="INSTALLFOLDER" />
+        <RegistryValue Root="HKCU" Key="Software\NoTFS\Installer" Name="StartMenu" Type="integer" Value="1" KeyPath="yes" />
+      </Component>
+    </StandardDirectory>
+    <Feature Id="Application"><ComponentRef Id="StartMenu" />$refs</Feature>
+  </Package>
+</Wix>
+"@
+$xml | Set-Content "$work/app.wxs" -Encoding utf8NoBOM
+& $Wix build "$work/app.wxs" -arch $Arch -o "$work/$name.msi"
+if ($LASTEXITCODE) { throw 'Installer build failed' }
+& $Wix msi decompile "$work/$name.msi" -x "$work/check" -o "$work/check.wxs"
+if ($LASTEXITCODE) { throw 'Cannot extract installer' }
+foreach ($entry in ([xml]$xml).SelectNodes("//*[local-name()='File']")) {
+    if ((Get-FileHash -LiteralPath $entry.Source).Hash -ne (Get-FileHash -LiteralPath "$work/check/File/$($entry.Id)").Hash) {
+        throw "Installer payload mismatch: $($entry.Id)"
+    }
+}
+[IO.Compression.ZipFile]::CreateFromDirectory($stage,"$work/$name.zip")
+Copy-Item -LiteralPath "$work/$name.msi","$work/$name.zip" -Destination $dist -Force
+Get-ChildItem -LiteralPath $dist -File | Where-Object Name -in @("NoTFS-$version-win-x64.msi","NoTFS-$version-win-x64.zip","NoTFS-$version-win-arm64.msi","NoTFS-$version-win-arm64.zip") |
+    Sort-Object Name | ForEach-Object { "$((Get-FileHash $_.FullName).Hash)  $($_.Name)" } |
+    Set-Content "$dist/SHA256SUMS.txt" -Encoding ascii
+Write-Output "Packaged $count files from $stage"

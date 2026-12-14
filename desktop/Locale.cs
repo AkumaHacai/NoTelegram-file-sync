@@ -112,9 +112,19 @@ public sealed partial class MainWindow
         PageRoot.Language=Locale.Codes[index];
         BackIcon.Glyph=index==2 ? "\uE72A" : "\uE72B";
         // Keep the native title bar and window buttons in their OS positions.
+        if(Manager.FlowDirection!=dir)
+        {
+            // Discard recycled row presenters carrying the previous RTL transform.
+            Files.ItemsSource=null;
+            var template=Files.ItemTemplate;
+            Files.ItemTemplate=null;
+            Files.ItemTemplate=template;
+        }
         Viewport.FlowDirection=Manager.FlowDirection=Status.FlowDirection=Progress.FlowDirection=dir;
+        Files.FlowDirection=NameHeading.FlowDirection=SizeHeading.FlowDirection=dir;
         StatusHeading.FlowDirection=DateHeading.FlowDirection=dir;
         foreach(var label in _labels) label();
+        RenderQueue();
         Status.IsOpen=false;
         if (!App.Smoke && !App.Preview) UpdateSettings();
         if (save && !failed) RepairExplorer();

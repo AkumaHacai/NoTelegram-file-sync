@@ -1,8 +1,6 @@
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using System.Text.Json;
-using Windows.Storage;
-using Windows.System;
 
 namespace TfsDesktop;
 
@@ -14,7 +12,7 @@ public sealed partial class MainWindow
     private string HistoryFile => Path.Combine(PreferencesDirectory,$"pinned-{Profile}.json");
 
     private IReadOnlyList<Target> UsedTargets() => _targets
-        .Where(t => t.Id == 0 || _used.Contains(t.Id) || t.Id == _destination.Id).ToList();
+        .Where(t => t.Id == 0 || _used.Contains(t.Id) || _spaces.ContainsKey(t.Id) || _pendingSpaces.ContainsKey(t.Id) || _folders.ContainsKey(t.Id) || t.Id == _destination.Id).ToList();
 
     private void ReadHistory()
     {
@@ -54,13 +52,13 @@ public sealed partial class MainWindow
         var menu=new MenuFlyout();
         AddMenu(menu,"Скрыть чат",async ()=>
         {
-            if(_destination.Id==id)
-            {
-                if(_folder!=null || _space!=null)
+            if(_spaces.ContainsKey(id) || _folders.ContainsKey(id) || _pendingSpaces.ContainsKey(id))
                 {
                     Notify("Сначала отключите синхронизацию или экономию места.",InfoBarSeverity.Warning);
                     return;
                 }
+            if(_destination.Id==id)
+            {
                 await ChangeTargetAsync(Saved);
                 if(_destination.Id==id) return;
             }
@@ -73,21 +71,64 @@ public sealed partial class MainWindow
         else menu.ShowAt(row);
     }
 
-    private async Task IndexFiles(Target target, IReadOnlyList<DriveFile> files)
+    // Explorer catalogs expose only the account's own documents. Only explicitly
+    // connected sync folders have a watcher or permission to send changes.
+    private readonly Dictionary<long,Task<CloudFolder>> _catalogs=[];
+    private bool _stopping;
+    private const string CatalogError="Не удалось подключить файлы чата в Проводнике.";
+
+    private async Task IndexFiles(Target target,IReadOnlyList<DriveFile>? files)
     {
-        if (_session == null || App.Preview || App.Smoke || !target.Allowed || !ExplorerIntegration.Installed) return;
-        string scope = Profile;
-        string title = target.Id == 0 ? T("Избранное") : target.Title;
-        string open = T("Все файлы в TFS");
+        if (_session==null || _stopping || App.Preview || App.Smoke || !target.Allowed || !ExplorerIntegration.Installed) return;
+        var owner=Client;
+        string profile=Profile;
+        long chat=target.Id;
+        bool connecting=!_catalogs.TryGetValue(chat,out var opening);
+        if(opening==null)
+        {
+            if(files==null)
+            {
+                string index=Path.Combine(PreferencesDirectory,$"cloud-{DriveLink.CatalogScope(profile,chat)}.json");
+                if(!File.Exists(index) && !File.Exists(index+".recovery")) return;
+            }
+            string title=chat==0 ? T("Избранное") : target.Title;
+            var store=new DriveClient.CloudStore(owner,chat,Test);
+            var dispatcher=DispatcherQueue;
+            opening=Task.Run(()=>DriveLink.Connect(ExplorerIntegration.Root,PreferencesDirectory,profile,chat,title,store,
+                _=>dispatcher.TryEnqueue(()=>
+                {
+                    if(_client==owner && !_stopping) Notify("Не удалось скачать файл. Проверьте сеть и доступ к исходному сообщению.",InfoBarSeverity.Warning);
+                })));
+            _catalogs.Add(chat,opening);
+        }
         try
         {
-            await Task.Run(()=>DriveLink.Publish(ExplorerIntegration.Root,scope,target,title,open,files));
+            var folder=await opening;
+            if(files==null || _stopping || owner!=_client || !_catalogs.ContainsKey(chat)) return;
+            await Task.Run(async ()=>
+            {
+                var previous=folder.Count;
+                await folder.Refresh(pageFiles:files);
+                bool migrated=DriveLink.HideLegacy(ExplorerIntegration.Root,folder,profile,chat);
+                if(connecting || migrated || previous!=folder.Count) ExplorerIntegration.RefreshFolder(folder.Root);
+                if(migrated) ExplorerIntegration.RefreshFolder(ExplorerIntegration.Root);
+            });
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
+        catch(Exception)
         {
-            if (!_linkError) Notify("Не удалось обновить ярлыки Проводника.",InfoBarSeverity.Warning);
-            _linkError = true;
+            if(owner!=_client || _stopping) return;
+            if(opening.IsFaulted) _catalogs.Remove(chat);
+            if(!_linkError) Notify(CatalogError,InfoBarSeverity.Warning);
+            _linkError=true;
         }
+    }
+
+    private static async Task StopCatalog(Task<CloudFolder> opening)
+    {
+        CloudFolder folder;
+        try { folder=await opening; }
+        catch { return; } // Failed before a provider was connected.
+        await folder.StopAsync();
     }
 
     private async void OpenDriveFolder(object sender, RoutedEventArgs args) => await Run("Открыть папку TFS",async ()=>
@@ -102,16 +143,15 @@ public sealed partial class MainWindow
         {
             Progress.Visibility = Visibility.Collapsed;
             var panel = new StackPanel();
-            panel.Children.Add(Note(T("В Проводнике появятся меню TFS и ярлыки с названиями чатов и файлов.")));
+            panel.Children.Add(Note(T("Проводник покажет мои документы из Telegram. Файлы скачаются при открытии. Правки останутся на ПК.")));
             var dialog = FolderDialog("Добавить в Проводник",panel,"Добавить в Проводник");
             if (await dialog.ShowAsync() != ContentDialogResult.Primary) return;
             ExplorerIntegration.Set(true,T("Синхронизировать с NoTFS"),T("Синхронизировать с NoTFS"));
             UpdateSettings();
         }
-        foreach(var target in UsedTargets())
-            await IndexFiles(target, target.Id == _destination.Id ? _files.ToArray() : []);
-        if (!await Launcher.LaunchFolderAsync(await StorageFolder.GetFolderFromPathAsync(ExplorerIntegration.Root)))
-            throw new IOException();
+        await IndexFiles(_destination,_files.ToArray());
+        if(_catalogs.TryGetValue(_destination.Id,out var folder)) await OpenSpace(await folder);
+        else throw new InvalidOperationException(CatalogError);
     });
 
     private async Task FollowLink(string path)
@@ -120,11 +160,12 @@ public sealed partial class MainWindow
         if (link == new DriveLink("",0,0)) return;
         if (_session == null || !link.Allowed(_session.Account,Test))
             throw new InvalidOperationException("Ссылка относится к другому аккаунту или сети.");
+        if(link.Chat<0 && !Client.DirectoryLoaded) await WarmDirectory(Client);
         var target = _targets.FirstOrDefault(t=>t.Allowed && link.Chat == t.Id)
             ?? throw new InvalidOperationException(AccessChanged);
         if (target.Id != _destination.Id)
         {
-            if (_folder != null) throw new InvalidOperationException("Сначала остановите синхронизацию текущей папки.");
+
             await SwitchChatAsync(target);
         }
         else
