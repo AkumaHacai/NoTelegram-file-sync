@@ -58,7 +58,8 @@ public sealed partial class MainWindow
         var panel = new StackPanel { Spacing = 12 };
         panel.Children.Add(PathText(path));
         panel.Children.Add(Note(T("Копия — один зашифрованный архив. Для восстановления нужен ключ.")));
-        panel.Children.Add(Note(T("Синхронизация отправляет файлы и изменения каждую минуту, пока открыто окно. Участники чата видят содержимое.")));
+        panel.Children.Add(Note(T("TFS отправит файлы из этой папки и подпапок. Участники чата увидят их содержимое и пути.")));
+        panel.Children.Add(Note(SyncFrequency()));
         var dialog = FolderDialog("Что сделать с папкой?", panel, "Создать копию");
         dialog.SecondaryButtonText = T("Синхронизация");
         return await dialog.ShowAsync();
@@ -157,12 +158,12 @@ public sealed partial class MainWindow
 
     private async Task CreateBackup(string source)
     {
-        if(App.Preview) { await PrepareBackup(source,_destination,Destination(),null); return; }
+        if(App.Preview) { await PrepareBackup(source,_destination,Destination(_destination),null); return; }
         FolderSafety.Require(source);
         if(CloudRoots().Any(root=>Overlap(root,source))) throw new InvalidOperationException(CloudFolder.LocalOnly);
-        if(!await ChooseStorage(source,backup:true)) return;
-        var target=_destination;
-        var description=Destination();
+        if(await ChooseStorage(source,backup:true) is not {} target) return;
+        UseStorage(target);
+        var description=Destination(target);
         Schedule(target,WithName("Проверка папки",DriveClient.Display(Path.GetFileName(source))),
             job=>PrepareBackup(source,target,description,job));
     }
@@ -170,15 +171,21 @@ public sealed partial class MainWindow
     private static Expander ExclusionList(BackupExclusion[] items)
     {
         int folders=items.Count(e=>e.Directory);
+        var title=T("Пропущено файлов {0}, целых папок {1}",items.Length-folders,folders);
+        var details=new Expander{Header=Note(title),
+            HorizontalAlignment=HorizontalAlignment.Stretch,HorizontalContentAlignment=HorizontalAlignment.Stretch};
+        details.Expanding+=(_,_)=>details.Content??=ExclusionPaths(items,title);
+        return details;
+    }
+
+    private static ListView ExclusionPaths(IEnumerable<BackupExclusion> items,string title)
+    {
         var list=new ListView {SelectionMode=ListViewSelectionMode.None,MaxHeight=156,
             FlowDirection=FlowDirection.LeftToRight};
         ScrollViewer.SetHorizontalScrollMode(list,ScrollMode.Enabled);
         ScrollViewer.SetHorizontalScrollBarVisibility(list,ScrollBarVisibility.Auto);
-        var title=T("Пропущено файлов {0}, целых папок {1}",items.Length-folders,folders);
         AutomationProperties.SetName(list,title);
-        var details=new Expander{Header=Note(title),Content=list,
-            HorizontalAlignment=HorizontalAlignment.Stretch,HorizontalContentAlignment=HorizontalAlignment.Stretch};
-        details.Expanding+=(_,_)=>list.ItemsSource??=items.Select(e=>
+        list.ItemsSource=items.Select(e=>
         {
             string reason=T(e.Reason switch
             {
@@ -186,11 +193,24 @@ public sealed partial class MainWindow
                 "service"=>"Служебное имя",
                 "attributes"=>"Скрытый или системный объект",
                 "depth"=>"Более 64 уровней вложенности",
+                "busy"=>"Файл занят другой программой",
+                "database"=>"Обнаружен журнал базы данных",
                 _=>"Имя или тип исключён правилами копирования"
             });
             return e.Path.Replace('/','\\')+(e.Directory?"\\":"")+Environment.NewLine+reason;
         }).ToArray();
-        return details;
+        return list;
+    }
+
+    private Button SkippedFiles(BackupExclusion[] excluded,string[] busy)
+    {
+        var title=T("Показать пропуски");
+        var panel=new StackPanel {Spacing=8,MaxWidth=340,FlowDirection=Manager.FlowDirection};
+        if(busy.Length>0)
+            panel.Children.Add(Note(T("Закройте программы, которые используют эти файлы, и создайте копию заново.")));
+        var items=busy.Select(path=>new BackupExclusion(path,false,"busy")).Concat(excluded);
+        panel.Children.Add(ExclusionPaths(items,title));
+        return new Button {Content=title,Flyout=new Flyout {Content=panel}};
     }
 
     private StackPanel BackupLimits(BackupPlan plan)
@@ -203,7 +223,7 @@ public sealed partial class MainWindow
         }
         var account=plan.Premium ? "Telegram Premium" : T("Обычный аккаунт Telegram");
         panel.Children.Add(Note(T("{0}. До {1} на часть.",account,DriveFile.Bytes(plan.Limit))));
-        if(plan.MaxParts==1) return panel;
+        if(plan.MaxParts==1 || plan.Sqlite is {Length:>0}) return panel;
         panel.Children.Add(Note(T("NoTFS автоматически разделит архив на части. Их будет не больше {0}.",plan.MaxParts)));
         if(!plan.ComparePremium || !_showTips) return panel;
 
@@ -273,8 +293,9 @@ public sealed partial class MainWindow
             if(CloudRoots().Any(root=>Overlap(root,source))) throw new InvalidOperationException(CloudFolder.LocalOnly);
             await Task.Run(()=>CloudFolder.RequireLocalSource(source));
         }
+        var liveSqlite=_automation.LiveSqlite;
         var plan = App.Preview ? new BackupPlan(2,8_594_128_935,0,_session.Limit,"",MaxParts:5,PremiumParts:3,PremiumLimit:3_990_000_000)
-            : await Client.PlanBackupAsync(source, chat);
+            : await Client.PlanBackupAsync(source, chat,liveSqlite);
         if(!App.Preview && (_session.Limit!=plan.Limit || _session.Premium!=plan.Premium))
         {
             _session=_session with {Limit=plan.Limit,Premium=plan.Premium};
@@ -286,8 +307,18 @@ public sealed partial class MainWindow
         panel.Children.Add(Note(description,true));
         panel.Children.Add(PathText(source));
         panel.Children.Add(Note(T("Файлов в копии — {0} ({1})",plan.Files, DriveFile.Bytes(plan.Bytes)),true));
+        if(plan.Sqlite is {Length:>0} databases)
+        {
+            panel.Children.Add(new Expander {Header=Note(T("Снимки SQLite ({0})",databases.Length)),
+                Content=new ListView {ItemsSource=databases,MaxHeight=138,SelectionMode=ListViewSelectionMode.None,FlowDirection=FlowDirection.LeftToRight}});
+            panel.Children.Add(Note(T("Размер снимков и число частей могут измениться во время копирования.")));
+        }
         if(plan.Exclusions is {Length:>0} excluded)
+        {
+            if(excluded.Any(e=>e.Reason=="database"))
+                panel.Children.Add(Note(T("База данных пропущена. Закройте программу и повторите попытку или экспортируйте данные."),true));
             panel.Children.Add(ExclusionList(excluded));
+        }
         else if(plan.Skipped>0)
             panel.Children.Add(Note(T("Часть файлов не попадёт в копию. Проверьте число пропусков."),true));
         panel.Children.Add(BackupLimits(plan));
@@ -315,7 +346,7 @@ public sealed partial class MainWindow
             {
                 if(CloudRoots().Any(root=>Overlap(root,source))) throw new InvalidOperationException(CloudFolder.LocalOnly);
                 await Task.Run(()=>CloudFolder.RequireLocalSource(source));
-                var result=await Client.BackupAsync(source,key,chat,plan.Token,p=>ShowBackupProgress(job,p,plan.Bytes),mode,password);
+                var result=await Client.BackupAsync(source,key,chat,plan.Token,p=>ShowBackupProgress(job,p,plan.Bytes),mode,password,liveSqlite);
                 if(result.File is {} catalog) Published(target,catalog);
                 Notify(T("Всего файлов {0}, пропущено {1}.",result.Files,result.Skipped)+" "+
                     T("Частей отправлено {0}. Каталог опубликован последним.",result.Parts)+" "+
@@ -323,6 +354,8 @@ public sealed partial class MainWindow
                     " "+T("Ключ ({0})",mode=="local"?key:ModeText(mode)),
                     result.Skipped>0?InfoBarSeverity.Warning:InfoBarSeverity.Success,
                     T(result.Skipped>0?"Копия с пропусками":"Копия отправлена")+$" ({TargetLabel(target)})");
+                if(result.Busy is {Length:>0} || plan.Exclusions is {Length:>0})
+                    Status.ActionButton=SkippedFiles(plan.Exclusions??[],result.Busy??[]);
             }
             finally
             {

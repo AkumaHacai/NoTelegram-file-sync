@@ -6,6 +6,7 @@ use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
+    collections::BTreeSet,
     fs::{self, File},
     io::{BufReader, Read, Write},
     path::{Path, PathBuf},
@@ -18,6 +19,7 @@ pub(super) mod key;
 #[cfg(test)]
 mod large;
 mod restore;
+mod sqlite;
 #[cfg(test)]
 mod tests;
 
@@ -140,6 +142,7 @@ impl Counts {
 type Report<'a> = dyn FnMut(Value) -> Result<()> + 'a;
 
 pub(super) struct Job<'a> {
+    pub live_sqlite: bool,
     pub profile: &'a Path,
     pub account: i64,
     pub chat: i64,
@@ -147,11 +150,26 @@ pub(super) struct Job<'a> {
 }
 
 struct Plan {
+    sqlite: BTreeSet<String>,
     root: PathBuf,
     items: Vec<Item>,
     counts: Counts,
     token: String,
     exclusions: Vec<sync::Exclusion>,
+}
+
+fn open_backup_file<'a>(
+    plan: &Plan,
+    item: &'a Item,
+    tmp: &Path,
+) -> Result<Option<(&'a Item, File)>> {
+    checkpoint()?;
+    if plan.sqlite.contains(&item.path) {
+        return sqlite::snapshot(&plan.root, &item.path, tmp)
+            .map(|snapshot| snapshot.map(|file| (item, file)));
+    }
+    files::available(tfs_agent::open_source(&plan.root, item).map(|file| (item, file)))
+        .context(CHANGED)
 }
 
 // Compression can only shrink records. Use the same whole-block boundaries as create.
@@ -182,7 +200,9 @@ impl Job<'_> {
         );
         let root = sync::checked_root(folder, self.profile, self.account)?;
         let _pin = sync::pin(&root)?;
-        let (items, exclusions) = sync::backup_items(&root)?;
+        let mut sqlite = BTreeSet::new();
+        let (items, exclusions) =
+            sync::backup_items(&root, self.live_sqlite.then_some(&mut sqlite))?;
         let skipped = exclusions.len() as u64;
         ensure!(
             !items.is_empty(),
@@ -199,14 +219,16 @@ impl Job<'_> {
             self.limit,
             &root,
             &exclusions,
+            &sqlite,
         ))?);
         let mut estimate: u64 = 1024;
         for item in &items {
+            let live = sqlite.contains(&item.path);
             digest.update(&serde_json::to_vec(&(
                 &item.path,
                 item.directory,
-                item.size,
-                item.modified_ns,
+                if live { 0 } else { item.size },
+                if live { None } else { item.modified_ns },
             ))?);
             if !item.directory {
                 counts.files += 1;
@@ -216,6 +238,7 @@ impl Job<'_> {
             ensure!(estimate < MAX_CATALOG as u64, "{TOO_LARGE}");
         }
         Ok(Plan {
+            sqlite,
             root,
             items,
             counts,
@@ -235,6 +258,7 @@ impl Job<'_> {
         };
         Ok(
             json!({"ok":true,"files":plan.counts.files,"bytes":plan.counts.bytes,
+            "sqlite":plan.sqlite,
             "premium":premium,"maxParts":parts,"premiumParts":premium_parts,
             "skipped":plan.counts.skipped,"exclusions":plan.exclusions,"limit":self.limit,"token":plan.token}),
         )
@@ -251,11 +275,29 @@ impl Job<'_> {
         let plan = self.scan(folder)?;
         ensure!(token == plan.token, "{CHANGED}");
         let _pin = sync::pin(&plan.root)?;
+        let mut busy = BTreeSet::new();
+        let tmp = tempfile::tempdir_in(self.profile)?;
+        let mut sources = plan
+            .items
+            .iter()
+            .filter(|item| !item.directory)
+            .filter_map(|item| match open_backup_file(&plan, item, tmp.path()) {
+                Ok(None) => {
+                    busy.insert(item.path.as_str());
+                    None
+                }
+                Ok(Some(source)) => Some(Ok(source)),
+                Err(e) => Some(Err(e)),
+            });
+        let first = sources.next().transpose()?;
+        ensure!(
+            first.is_some() || plan.counts.files == 0,
+            "Все файлы заняты. Закройте программы, которые их используют, и повторите попытку."
+        );
         let reserve = plan.counts.bytes.saturating_add(
             (plan.counts.bytes / BLOCK_SIZE as u64 + plan.counts.files) * BACKUP_OVERHEAD as u64,
         );
         tfs_agent::check_space(self.profile, reserve.min(self.limit)).context(SPACE)?;
-        let tmp = tempfile::tempdir_in(self.profile)?;
         checkpoint()?;
         let (codec, tag, publication) = key.prepare(&plan.root)?;
         let mut catalog = Catalog {
@@ -276,69 +318,90 @@ impl Job<'_> {
         let mut buffer = vec![0u8; BLOCK_SIZE];
         let mut record = Vec::new();
         counts.emit(report, "pack")?;
-        for item in &plan.items {
-            checkpoint()?;
-            let mut entry = Entry {
-                path: item.path.clone(),
-                directory: item.directory,
-                size: item.size,
-                blocks: Vec::new(),
-            };
-            if !item.directory {
-                let mut src = tfs_agent::open_source(&plan.root, item).context(CHANGED)?;
-                let mut left = item.size;
-                while left > 0 {
-                    checkpoint()?;
-                    let n = left.min(BLOCK_SIZE as u64) as usize;
-                    src.read_exact(&mut buffer[..n]).context(CHANGED)?;
-                    if left == item.size {
-                        ensure!(
-                            !buffer[..n].starts_with(b"TFSKEY01"),
-                            "В папке обнаружен ключ восстановления. Уберите его из папки."
-                        );
-                    }
-                    let data = &buffer[..n];
-                    codec.encode_into(data, &mut record)?;
-                    let stored = record.len() as u64;
-                    ensure!(
-                        stored <= self.limit && stored <= (n + BACKUP_OVERHEAD) as u64,
-                        "{INVALID}"
-                    );
-                    if used + stored > self.limit {
-                        drop(volume.take());
-                        catalog.flush(transport, tmp.path(), used, &mut counts, report)?;
-                        used = 0;
-                    }
-                    if volume.is_none() {
-                        volume = Some(File::create_new(tmp.path().join(catalog.next_name()))?);
-                    }
-                    volume
-                        .as_mut()
-                        .context(INVALID)?
-                        .write_all(&record)
-                        .context(SPACE)?;
-                    entry.blocks.push(Block {
-                        stored: stored as u32,
-                        hash: blake3::hash(data).to_hex().to_string(),
-                    });
-                    used += stored;
-                    left -= n as u64;
-                    counts.bytes += n as u64;
-                    if counts.bytes % (32 * 1024 * 1024) < n as u64 {
-                        counts.emit(report, "pack")?;
-                    }
-                }
-                counts.files += 1;
+        let entry_for = |item: &Item| Entry {
+            path: item.path.clone(),
+            directory: item.directory,
+            size: item.size,
+            blocks: Vec::new(),
+        };
+        catalog
+            .entries
+            .extend(plan.items.iter().filter(|i| i.directory).map(entry_for));
+        for source in first.map(Ok).into_iter().chain(sources) {
+            let (item, mut src) = source?;
+            let mut entry = entry_for(item);
+            if plan.sqlite.contains(&item.path) {
+                entry.size = src.metadata()?.len();
             }
+            let mut left = entry.size;
+            while left > 0 {
+                checkpoint()?;
+                let n = left.min(BLOCK_SIZE as u64) as usize;
+                src.read_exact(&mut buffer[..n]).context(CHANGED)?;
+                if left == entry.size {
+                    ensure!(
+                        !buffer[..n].starts_with(b"TFSKEY01"),
+                        "В папке обнаружен ключ восстановления. Уберите его из папки."
+                    );
+                }
+                let data = &buffer[..n];
+                codec.encode_into(data, &mut record)?;
+                let stored = record.len() as u64;
+                ensure!(
+                    stored <= self.limit && stored <= (n + BACKUP_OVERHEAD) as u64,
+                    "{INVALID}"
+                );
+                if used + stored > self.limit {
+                    drop(volume.take());
+                    catalog.flush(transport, tmp.path(), used, &mut counts, report)?;
+                    used = 0;
+                }
+                if volume.is_none() {
+                    volume = Some(File::create_new(tmp.path().join(catalog.next_name()))?);
+                }
+                volume
+                    .as_mut()
+                    .context(INVALID)?
+                    .write_all(&record)
+                    .context(SPACE)?;
+                entry.blocks.push(Block {
+                    stored: stored as u32,
+                    hash: blake3::hash(data).to_hex().to_string(),
+                });
+                used += stored;
+                left -= n as u64;
+                counts.bytes += n as u64;
+                if counts.bytes % (32 * 1024 * 1024) < n as u64 {
+                    counts.emit(report, "pack")?;
+                }
+            }
+            counts.files += 1;
             catalog.entries.push(entry);
         }
+        counts.skipped += busy.len() as u64;
+        catalog.skipped = counts.skipped;
         if volume.is_some() {
             drop(volume);
             catalog.flush(transport, tmp.path(), used, &mut counts, report)?;
         }
-        // A changed selection or a lost/replaced key must not produce a
-        // seemingly complete snapshot. Only the small catalog is re-opened.
-        ensure!(self.scan(folder)?.token == token, "{CHANGED}");
+        // A live SQLite snapshot is bound to a read transaction, not a timestamp.
+        let current = sync::checked_root(folder, self.profile, self.account)?;
+        ensure!(current == plan.root, "{CHANGED}");
+        let mut sqlite = BTreeSet::new();
+        let (items, exclusions) =
+            sync::backup_items(&current, self.live_sqlite.then_some(&mut sqlite))?;
+        ensure!(
+            sqlite == plan.sqlite
+                && exclusions == plan.exclusions
+                && items.len() == plan.items.len()
+                && items.iter().zip(&plan.items).all(|(now, before)| {
+                    now == before
+                        || (!now.directory
+                            && now.path == before.path
+                            && (busy.contains(now.path.as_str()) || sqlite.contains(&now.path)))
+                }),
+            "{CHANGED}"
+        );
         ensure!(catalog.validate()? == counts.bytes, "{INVALID}");
         let bytes = serde_json::to_vec(&catalog)?;
         ensure!(bytes.len() <= MAX_CATALOG, "{TOO_LARGE}");
@@ -365,6 +428,9 @@ impl Job<'_> {
         );
         let mut result = counts.result(&catalog, root.size);
         result["catalog"] = json!(root.name);
+        if !busy.is_empty() {
+            result["busy"] = json!(busy);
+        }
         Ok((result, root))
     }
 }

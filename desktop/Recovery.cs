@@ -10,7 +10,7 @@ public sealed partial class MainWindow
     private readonly Dictionary<string,RecoveryTree> _trees=[];
     private string TreeAutoStart=>Path.Combine(PreferencesDirectory,Test?"trees-test.active":"trees.active");
     private const string TreeHint="Файлы скачаются при открытии. Правки в этой копии останутся на ПК.";
-    private const string TreeTitle="Папки из Telegram";
+    private const string TreeTitle="Восстановить папки";
 
     private async Task StopProviders()
     {

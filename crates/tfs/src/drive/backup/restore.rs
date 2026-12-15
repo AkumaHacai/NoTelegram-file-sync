@@ -25,9 +25,11 @@ impl Catalog {
         let mut remaining = 0;
         for entry in &self.entries {
             tfs_agent::validate_path(&entry.path).context(INVALID)?;
+            // Each parent must already have passed the stricter directory rules.
+            let name = entry.path.rsplit('/').next().context(INVALID)?;
             ensure!(
                 entry.path.split('/').count() <= 64
-                    && entry.path.split('/').all(sync::allowed)
+                    && sync::backup_allowed(name, entry.directory)
                     && paths.insert(entry.path.to_uppercase()),
                 "{INVALID}"
             );
@@ -109,7 +111,12 @@ impl Job<'_> {
         let restricted = catalog
             .entries
             .iter()
-            .filter(|e| super::super::cloud::restricted_path(&e.path))
+            .filter(|e| {
+                super::super::cloud::restricted_path(&e.path)
+                    || e.path
+                        .rsplit_once('.')
+                        .is_some_and(|(_, ext)| sync::script_extension(&ext.to_ascii_lowercase()))
+            })
             .map(|e| e.path.as_str())
             .collect::<HashSet<_>>();
         let skip = if restricted.is_empty() {

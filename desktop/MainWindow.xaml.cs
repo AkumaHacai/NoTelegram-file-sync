@@ -96,6 +96,7 @@ public sealed partial class MainWindow : Window
         Status.VerticalAlignment = manager ? VerticalAlignment.Bottom : VerticalAlignment.Top;
         Status.Margin = manager ? new Thickness(0, 0, 0, 96) : new Thickness(0, 6, 0, 0);
         Status.Severity = severity;
+        Status.ActionButton = null;
         Status.Title = title == null ? "" : DriveClient.Display(title,120);
         Status.Message = DriveClient.Display(T(message));
         Status.IsOpen = true;
@@ -220,7 +221,7 @@ public sealed partial class MainWindow : Window
                 if(!dispatcher.TryEnqueue(()=>
                 {
                     var target=_targets.FirstOrDefault(t=>t.Id==chat);
-                    ready.SetResult(_transfers.Observe(chat,target==null?$"{T("Папки из Telegram")} (ID {chat})":TargetLabel(target),
+                    ready.SetResult(_transfers.Observe(chat,target==null?$"{T(TreeTitle)} (ID {chat})":TargetLabel(target),
                         WithName(sending?"Отправляется":"Скачать",DriveClient.Display(name))));
                 })) ready.SetCanceled();
                 return ready.Task;
@@ -366,9 +367,7 @@ public sealed partial class MainWindow : Window
             _destination = selected;
             if(_space!=null) TrackCloud();
             if(_folder!=null) _comparisonFolder=_folder;
-            int position=_targets.FindIndex(t=>t.Id==selected.Id);
-            if(position<0) _targets.Add(selected);
-            else _targets[position]=selected;
+            UpdateTarget(selected);
             RebuildPicker();
             UpdateAccount();
             if (page == null)
@@ -649,7 +648,7 @@ public sealed partial class MainWindow : Window
         var names = new ListView { MaxHeight = 170, SelectionMode = ListViewSelectionMode.None,
             ItemsSource = paths.Select(p => DriveClient.Display(p, 500)).ToArray() };
         var detail = new TextBlock { TextWrapping = TextWrapping.Wrap, Text =
-            Destination() + "\n" + T("Имена и файлы будут доступны Telegram и участникам чата.") };
+            Destination(_destination) + "\n" + T("Имена и файлы будут доступны Telegram и участникам чата.") };
         var box = new StackPanel { Spacing = 14 };
         box.Children.Add(detail);
         box.Children.Add(names);

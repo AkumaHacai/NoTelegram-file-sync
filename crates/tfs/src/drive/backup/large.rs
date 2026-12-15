@@ -103,6 +103,7 @@ fn backup_over_8_gib() -> Result<()> {
     let expected = digest(&source)?;
 
     let job = Job {
+        live_sqlite: false,
         profile: &profile,
         account: 42,
         chat: 0,
@@ -198,6 +199,7 @@ fn local_snapshot_round_trip() -> Result<()> {
     let profile = root.join("profile");
     fs::create_dir(&profile)?;
     let job = Job {
+        live_sqlite: false,
         profile: &profile,
         account: 42,
         chat: 0,

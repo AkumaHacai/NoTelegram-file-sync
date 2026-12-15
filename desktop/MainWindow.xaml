@@ -175,7 +175,7 @@
                     <TextBlock x:Name="FilesHeading" Text="Чаты" FontSize="17" FontWeight="SemiBold" VerticalAlignment="Center"/>
                     <Button Grid.Column="1" x:Name="TargetPicker" Width="36" Height="36" Padding="0" CornerRadius="7"
                             Style="{StaticResource Secondary}" AutomationProperties.Name="Добавить чат"
-                            ToolTipService.ToolTip="Добавить чат" Loaded="TargetPickerLoaded">
+                            ToolTipService.ToolTip="Добавить чат в список или создать приватный чат" Loaded="TargetPickerLoaded">
                         <FontIcon Glyph="&#xE710;" FontSize="16"/>
                         <Button.Flyout>
                             <Flyout x:Name="TargetPopup" Placement="Bottom" ShouldConstrainToRootBounds="True"
@@ -266,11 +266,18 @@
                     </ListView.ItemTemplate>
                 </ListView>
                 <StackPanel Grid.Row="2" Spacing="2" Padding="0,10,0,0" BorderBrush="{ThemeResource PanelEdge}" BorderThickness="0,1,0,0">
+                    <Button x:Name="SyncFolderButton" Style="{StaticResource SidebarCommand}"
+                            AutomationProperties.Name="Подключить папку" ToolTipService.ToolTip="Выбрать папку на ПК, затем чат для синхронизации">
+                        <StackPanel Orientation="Horizontal" Spacing="12">
+                            <FontIcon Glyph="&#xE895;" FontSize="17" Foreground="{ThemeResource SubtleBrush}"/>
+                            <TextBlock Text="Подключить папку"/>
+                        </StackPanel>
+                    </Button>
                     <Button x:Name="TreeButton" Style="{StaticResource SidebarCommand}" Click="ShowTrees"
-                            AutomationProperties.Name="Папки из Telegram" ToolTipService.ToolTip="Найти папки в Telegram или открыть восстановленную копию">
+                            AutomationProperties.Name="Восстановить папки" ToolTipService.ToolTip="Найти папки в Telegram или открыть восстановленную копию">
                         <StackPanel Orientation="Horizontal" Spacing="12">
                             <FontIcon Glyph="&#xE896;" FontSize="17" Foreground="{ThemeResource SubtleBrush}"/>
-                            <TextBlock Text="Папки из Telegram" MaxWidth="154" TextTrimming="CharacterEllipsis"/>
+                            <TextBlock Text="Восстановить папки" MaxWidth="154" TextTrimming="CharacterEllipsis"/>
                         </StackPanel>
                     </Button>
                     <Button x:Name="SpaceButton" Style="{StaticResource SidebarCommand}" Click="SpaceClick"
@@ -280,18 +287,11 @@
                             <TextBlock x:Name="SpaceLabel" Text="Экономия места" MaxWidth="154" TextTrimming="CharacterEllipsis"/>
                         </StackPanel>
                     </Button>
-                    <Button x:Name="LocalFolderButton" Style="{StaticResource SidebarCommand}" Click="ChooseLocalFolder"
-                            AutomationProperties.Name="Сравнить папку" ToolTipService.ToolTip="Сравнить с папкой на ПК без отправки файлов">
-                        <StackPanel Orientation="Horizontal" Spacing="12">
-                            <FontIcon Glyph="&#xE770;" FontSize="17" Foreground="{ThemeResource SubtleBrush}"/>
-                            <TextBlock x:Name="LocalFolderLabel" Text="Сравнить папку" MaxWidth="150" TextTrimming="CharacterEllipsis"/>
-                        </StackPanel>
-                    </Button>
                     <Button x:Name="DriveFolderButton" Style="{StaticResource SidebarCommand}" Click="OpenDriveFolder"
-                            AutomationProperties.Name="Открыть папку TFS" ToolTipService.ToolTip="Файлы чата скачиваются при открытии. Правки остаются на ПК.">
+                            AutomationProperties.Name="Открыть папку NoTFS" ToolTipService.ToolTip="Открыть общий каталог NoTFS в Проводнике">
                         <StackPanel Orientation="Horizontal" Spacing="12">
                             <FontIcon Glyph="&#xE8B7;" FontSize="17" Foreground="{ThemeResource SubtleBrush}"/>
-                            <TextBlock Text="Открыть папку TFS"/>
+                            <TextBlock Text="Открыть папку NoTFS"/>
                         </StackPanel>
                     </Button>
                     <Button x:Name="ManagerSettings" Style="{StaticResource SidebarCommand}" Click="KeySettings" AutomationProperties.Name="Настройки"
@@ -330,11 +330,11 @@
                             <TextBlock x:Name="TargetTitle" Grid.Column="1" FontSize="23" FontWeight="SemiBold" VerticalAlignment="Center"
                                        TextTrimming="CharacterEllipsis" Foreground="{ThemeResource HeadingBrush}"/>
                         </Grid>
-                        <Button Grid.Column="1" x:Name="SyncFolderButton" Style="{StaticResource SubtleButtonStyle}" Height="36" AutomationProperties.Name="Синхронизация папки"
-                                ToolTipService.ToolTip="Настроить синхронизацию папки с этим чатом">
+                        <Button Grid.Column="1" x:Name="LocalFolderButton" Click="ChooseLocalFolder" Style="{StaticResource SubtleButtonStyle}" Height="36"
+                                AutomationProperties.Name="Сравнить с ПК" ToolTipService.ToolTip="Сравнить с папкой на ПК без отправки файлов">
                             <StackPanel Orientation="Horizontal" Spacing="7">
-                                <FontIcon Glyph="&#xE895;" FontSize="16"/>
-                                <TextBlock x:Name="SyncLabel" Text="Синхронизация"/>
+                                <FontIcon Glyph="&#xE770;" FontSize="16"/>
+                                <TextBlock x:Name="LocalFolderLabel" Text="Сравнить с ПК"/>
                                 <FontIcon x:Name="SyncChevron" Glyph="&#xE70D;" FontSize="10" Visibility="Collapsed"/>
                             </StackPanel>
                         </Button>

@@ -230,8 +230,23 @@ internal static class CloudNative
     internal static State Inspect(string path)
     {
         using var h=CreateFileW(path,0x80,7,0,3,0x00200000,0);
-        if(h.IsInvalid) throw new IOException();
+        if(h.IsInvalid) throw new IOException("Cannot inspect file",Marshal.GetHRForLastWin32Error());
         return Inspect(h);
+    }
+
+    internal static bool Busy(IOException error) =>
+        error.HResult is unchecked((int)0x80070020) or unchecked((int)0x80070021);
+
+    // Probe without reading bytes or hydrating an offline placeholder.
+    internal static bool InUse(string path,bool exclusive)
+    {
+        using var h=CreateFileW(path,0x80000000,exclusive?0:1,0,3,0x00200000,0);
+        if(h.IsInvalid) return Marshal.GetLastWin32Error() is 32 or 33;
+        if(exclusive) return false;
+        using var stream=new FileStream(h,FileAccess.Read);
+        try { stream.Lock(0,long.MaxValue); }
+        catch(IOException e) when(Busy(e)) { return true; }
+        return false;
     }
 
     // Writing Zone.Identifier also updates the main stream's timestamp.

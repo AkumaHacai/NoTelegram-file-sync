@@ -41,7 +41,8 @@ public sealed partial class MainWindow
         var current = new TargetOption(_destination, true);
         TargetGlyph.Glyph = current.Glyph;
         bool active = DestinationActive;
-        BackupButton.IsEnabled = SyncFolderButton.IsEnabled = UploadButton.IsEnabled = active && !_busy;
+        LocalFolderButton.IsEnabled = UploadButton.IsEnabled = active && !_busy;
+        BackupButton.IsEnabled = SyncFolderButton.IsEnabled = !_busy;
         Manager.AllowDrop = Search.IsEnabled = active;
         TargetTitle.Text = active ? current.Name : T("Выберите чат");
         ToolTipService.SetToolTip(TargetTitle, active ? current.FullName : TargetTitle.Text);

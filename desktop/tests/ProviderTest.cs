@@ -17,6 +17,7 @@ internal sealed class ProviderTest(string temp) : ICloudStore
         return Task.FromResult(new CloudImports([new(paths[0],head)],0));
     }
     private Action? duringSave;
+    private Action? duringRead;
     private Func<Task>? afterSend;
     public Task<CloudPage> List(long? before)
     {
@@ -30,6 +31,7 @@ internal sealed class ProviderTest(string temp) : ICloudStore
     {
         if(head!=doc && doc.Root!=1) throw new InvalidDataException($"Expected {head}, received {doc}");
         downloads++;
+        duringRead?.Invoke();
         if(unavailable) throw new IOException("test connection interrupted");
         var path=Path.Combine(temp,Guid.NewGuid().ToString("N"));
         File.WriteAllBytes(path,corrupt?new byte[content.Length]:content);
@@ -263,10 +265,10 @@ internal sealed class ProviderTest(string temp) : ICloudStore
             await saved.Activate(second);
             if(await saved.Load(account)!=binding || await saved.Load(other)!=second) throw new Exception("profile switch");
             await saved.Activate(binding);
-            var sibling=binding with {Chat=0,Root=Path.Combine(dir,"sibling")};
+            var sibling=binding with {Chat=0,Root=Path.Combine(dir,"sibling"),FreeMinutes=15};
             await saved.Put(sibling);
             await saved.Pause();
-            if(saved.AutoStart || (await saved.Load(account))!.All().Count()!=2) throw new Exception("multi-chat pause");
+            if(saved.AutoStart || !(await saved.Load(account))!.All().ToHashSet().SetEquals([binding,sibling])) throw new Exception("multi-chat pause");
             await saved.Put(binding);
             await saved.Remove(account,0);
             if(await saved.Load(account)!=binding) throw new Exception("lost sibling after detach");
@@ -563,9 +565,64 @@ internal sealed class ProviderTest(string temp) : ICloudStore
         finally { CloudNative.Check(CloudNative.CfUnregisterSyncRoot(root)); temp.Delete(true); }
     }
 
+    private static async Task AutomaticEviction()
+    {
+        var temp=Directory.CreateTempSubdirectory("tfs-timer-");
+        var root=Directory.CreateDirectory(Path.Combine(temp.FullName,"root")).FullName;
+        var fake=new ProviderTest(temp.FullName);
+        var file=Path.Combine(Directory.CreateDirectory(Path.Combine(root,fake.parent)).FullName,fake.head.Name);
+        File.WriteAllBytes(file,fake.content);
+        try
+        {
+            using var provider=new CloudFolder(root,temp.FullName,"timer",fake,1000,Console.WriteLine,true);
+            var busy=new List<string>();
+            CloudFolder.Schedule? oldSchedule=null;
+            provider.FileBusy+=(name,_,schedule)=>{ busy.Add(name); oldSchedule=schedule; };
+            using(var held=File.Open(file,FileMode.Open,FileAccess.ReadWrite,FileShare.None))
+                if(await provider.Scan()!=0 || fake.imports!=0 || busy.Count!=1) throw new Exception("busy import");
+            if(await provider.Scan()!=1 || fake.imports!=1 || await File.ReadAllTextAsync(file)!="hello")
+                throw new Exception("retry after close");
+            long now=Environment.TickCount64;
+            if(await provider.FreeIfDue(now+900000)!=0 || CloudNative.Inspect(file).Offline) throw new Exception("timer enabled by default");
+            provider.SetFreeInterval(1);
+            var reads=fake.downloads;
+            if(await provider.FreeIfDue(now)!=0 || fake.downloads!=reads) throw new Exception("early eviction");
+            using(var held=File.Open(file,FileMode.Open,FileAccess.Read,FileShare.Read))
+                if(await provider.FreeIfDue(now+61000)!=0 || fake.downloads!=reads || busy.Count!=2) throw new Exception("busy eviction");
+            fake.corrupt=true;
+            try { await provider.FreeIfDue(now+122000); throw new Exception("corrupt eviction"); }
+            catch(InvalidDataException) {}
+            fake.corrupt=false;
+            if(CloudNative.Inspect(file).Offline || await provider.FreeIfDue(now+183000)!=1 ||
+                !CloudNative.Inspect(file).Offline || await File.ReadAllTextAsync(file)!="hello") throw new Exception("timed eviction roundtrip");
+            File.WriteAllText(file,"edited");
+            if(await provider.FreeIfDue(now+244000)!=0 || File.ReadAllText(file)!="edited") throw new Exception("evicted dirty file");
+            await provider.Scan();
+            fake.duringRead=()=>provider.SetFreeInterval(0);
+            if(await provider.FreeIfDue(now+305000)!=0 || CloudNative.Inspect(file).Offline) throw new Exception("disabled during read");
+            fake.duringRead=null;
+            if(await provider.FreeIfDue(now+366000)!=0 || CloudNative.Inspect(file).Offline) throw new Exception("disabled timer");
+            if(oldSchedule==null || await provider.Scan(true,await provider.PreviewEviction(),true,oldSchedule)!=0 ||
+               CloudNative.Inspect(file).Offline) throw new Exception("queued eviction survived disabled timer");
+            provider.SetFreeInterval(1);
+            provider.Start();
+            using var timeout=new CancellationTokenSource(85000);
+            while(!CloudNative.Inspect(file).Offline) await Task.Delay(250,timeout.Token);
+            if(await File.ReadAllTextAsync(file)!="edited") throw new Exception("timer restore");
+            await provider.StopAsync();
+            Console.WriteLine("Passed: timed eviction, busy file, read-back failure, edit, disable and hydration.");
+        }
+        finally
+        {
+            if(CloudNative.IsCloudPath(root)) CloudNative.Check(CloudNative.CfUnregisterSyncRoot(root));
+            temp.Delete(true);
+        }
+    }
+
     public static async Task Run()
     {
 #if WINDOWS
+        var timerTest=AutomaticEviction();
         await RestoreHistory();
         await LockedIndex();
         await RenameAndDetach();
@@ -716,6 +773,9 @@ internal sealed class ProviderTest(string temp) : ICloudStore
                 if(!fake.content.SequenceEqual("automatic"u8.ToArray())) throw new Exception("watcher mismatch");
                 Console.WriteLine("Passed: editor change auto-upload via filesystem notifications.");
                 Console.WriteLine("Passed: cloud folder roundtrip, duplicate names, concurrent edits, corrupt download, restart, no duplicate upload.");
+#if WINDOWS
+                await timerTest;
+#endif
             }
         }
         finally

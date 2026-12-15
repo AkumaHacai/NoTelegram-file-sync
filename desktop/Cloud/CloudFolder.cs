@@ -21,6 +21,7 @@ internal sealed partial class CloudFolder : IDisposable
     private readonly Action<Exception?> status;
     internal event Action<Entry>? VersionVerified;
     internal event Action<string,bool>? Transferring;
+    internal event Action<string,Entry?,Schedule?>? FileBusy;
     private readonly long limit;
     internal bool SelectedFolder {get;}
     private readonly bool catalog;
@@ -28,6 +29,29 @@ internal sealed partial class CloudFolder : IDisposable
     private FileSystemWatcher? watcher;
     private int changed=1;
     private long lastWrite;
+    internal sealed class Schedule(int minutes)
+    {
+        internal int Minutes=>minutes;
+        internal long Due=Environment.TickCount64+minutes*60000L;
+    }
+    private volatile Schedule? freeing;
+    internal int FreeMinutes=>freeing?.Minutes ?? 0;
+    internal void SetFreeInterval(int minutes)
+    {
+        if(catalog || !FileAutomation.ValidInterval(minutes)) throw new InvalidDataException();
+        freeing=minutes==0 ? null : new(minutes);
+    }
+
+    internal async Task<int> FreeIfDue(long now)
+    {
+        var plan=freeing;
+        if(plan==null || now<plan.Due) return 0;
+        try { return await Scan(true,null,true,plan); }
+        finally
+        {
+            plan.Due=Math.Max(now,Environment.TickCount64)+plan.Minutes*60000L;
+        }
+    }
     private readonly HashSet<long> pagination=[];
     internal string Root {get;}
     internal int Count => files.Count;
@@ -231,9 +255,21 @@ internal sealed partial class CloudFolder : IDisposable
     // A watcher is only a wakeup. Re-enumeration also handles directory moves,
     // missed events and files copied while the application was closed.
     private readonly Dictionary<string,(long Size,long Write,long Retry)> attempts=new(StringComparer.OrdinalIgnoreCase);
-    private static bool Candidate(string name) => CloudDoc.ValidName(name) &&
+    internal static bool Candidate(string name) => DriveLink.SafeDocument(name) &&
         !name.StartsWith('~') && !name.StartsWith('$') && !name.EndsWith('~') &&
-        Path.GetExtension(name).ToLowerInvariant() is not (".tmp" or ".crdownload" or ".part" or ".partial" or ".swp" or ".download" or ".bak");
+        Path.GetExtension(name).ToLowerInvariant() is not (".tmp" or ".crdownload" or ".part" or ".partial" or ".swp" or ".download" or ".bak"
+            or ".lock" or ".lck" or ".laccdb" or ".ldb" or ".dwl" or ".dwl2" or ".db" or ".sqlite" or ".db3" or ".sqlite3"
+            or ".mdb" or ".accdb" or ".mdf" or ".ndf" or ".ldf" or ".ibd" or ".pst" or ".ost"
+            or ".vhd" or ".vhdx" or ".avhdx" or ".vmdk" or ".vdi" or ".qcow2" or ".vmem" or ".vmsn")
+        && !DatabaseJournal(name);
+
+    private static bool DatabaseJournal(string name)
+    {
+        var extension=Path.GetExtension(name);
+        int dash=extension.IndexOf('-');
+        return dash>0 && extension[..dash].ToLowerInvariant() is ".db" or ".sqlite" or ".sqlite3" or ".db3"
+            && extension[(dash+1)..].ToLowerInvariant() is "wal" or "shm" or "journal";
+    }
 
     private IEnumerable<(string Path,long Size)> NewPaths()
     {
@@ -259,7 +295,7 @@ internal sealed partial class CloudFolder : IDisposable
             }
             catch(Exception e) when(e is IOException or UnauthorizedAccessException)
             {
-                Interlocked.Exchange(ref changed,1);
+                if(e is IOException io && CloudNative.Busy(io)) FileBusy?.Invoke(relative,null,null);
                 continue;
             }
             yield return (relative,attempts[relative].Size);
@@ -300,6 +336,12 @@ internal sealed partial class CloudFolder : IDisposable
             {
                 if(update.Stage=="sending") Transferring?.Invoke(update.Relative,true);
             });
+            foreach(var name in response.Busy??[])
+                if(paths.Contains(name,StringComparer.Ordinal))
+                {
+                    attempts.Remove(name);
+                    FileBusy?.Invoke(name,null,null);
+                }
             if(response.Conflicts>0) status(new InvalidOperationException("Конфликт имён. Локальные файлы сохранены."));
             foreach(var item in response.Files)
             {
@@ -314,6 +356,11 @@ internal sealed partial class CloudFolder : IDisposable
                     attempts.Remove(entry.Name);
                     VersionVerified?.Invoke(entry);
                     added++;
+                }
+                catch(IOException ex) when(CloudNative.Busy(ex) && !files.ContainsKey(entry.Name))
+                {
+                    attempts.Remove(entry.Name);
+                    FileBusy?.Invoke(entry.Name,null,null);
                 }
                 catch(Exception ex) when(ex is IOException or UnauthorizedAccessException or InvalidOperationException or InvalidDataException)
                 {
@@ -512,10 +559,16 @@ internal sealed partial class CloudFolder : IDisposable
                 long now=Environment.TickCount64;
                 // Wait for a quiet interval after an editor's rename/write burst.
                 // A periodic sweep also recovers missed events and offline edits.
-                if(now-Interlocked.Read(ref lastWrite)<1200) continue;
-                if(Interlocked.Exchange(ref changed,0)==0 && now<nextScan) continue;
-                nextScan=now+(watcher==null ? 5000 : 60000);
-                try { await Scan(automatic:true); }
+                try
+                {
+                    if(now>=nextScan || now-Interlocked.Read(ref lastWrite)>=1200 && Volatile.Read(ref changed)!=0)
+                    {
+                        Interlocked.Exchange(ref changed,0);
+                        nextScan=now+(watcher==null ? 5000 : 60000);
+                        await Scan(automatic:true);
+                    }
+                    await FreeIfDue(Environment.TickCount64);
+                }
                 catch(Exception e) when(!stop.IsCancellationRequested)
                 {
                     status(e);
@@ -566,7 +619,7 @@ internal sealed partial class CloudFolder : IDisposable
         return false;
     }
 
-    internal async Task<int> Scan(bool free=false,Entry[]? confirmed=null,bool automatic=false)
+    internal async Task<int> Scan(bool free=false,Entry[]? confirmed=null,bool automatic=false,Schedule? schedule=null)
     {
         if(catalog) throw new InvalidOperationException();
         await operations.WaitAsync(stop.Token);
@@ -584,6 +637,8 @@ internal sealed partial class CloudFolder : IDisposable
             Exception? failure=null;
             foreach(var entry in confirmed ?? files.Values.ToArray())
             {
+                if(schedule!=null && !ReferenceEquals(schedule,freeing)) break;
+                if(schedule!=null && !Candidate(entry.Doc.Name)) continue;
                 TransferJob.Current.Value?.Token.ThrowIfCancellationRequested();
                 if(confirmed!=null && files.GetValueOrDefault(entry.Name)!=entry) continue;
                 stop.Token.ThrowIfCancellationRequested();
@@ -610,21 +665,24 @@ internal sealed partial class CloudFolder : IDisposable
                             await ReadMovedFile(path,state.Identity);
                         else if(state.Offline || state.Size<1 || state.Size>limit)
                             throw new InvalidOperationException("Правки остались на диске. Проверьте размер и доступность файла.");
+                        if(CloudNative.InUse(path,true))
+                        {
+                            FileBusy?.Invoke(entry.Name,null,null);
+                            continue;
+                        }
                         Transferring?.Invoke(entry.Name,entry.Pending==null);
                         await Upload(entry,path);
                         if(!free) completed++;
                     }
-                    else if(free && !state.Offline && !state.Pinned)
+                    else if(free && !state.Offline && !state.Pinned && state.Size==entry.Doc.Size && state.Identity==Key(entry.Doc))
                     {
                         Transferring?.Invoke(entry.Name,false);
-                        await Evict(entry,path);
-                        completed++;
+                        if(await Evict(entry,path,schedule)) completed++;
                     }
                 }
-                catch(IOException e) when(!free && e.HResult==unchecked((int)0x80070020))
+                catch(IOException e) when(CloudNative.Busy(e) && !unsaved)
                 {
-                    // Editor still owns the file. Retry quietly after release.
-                    Interlocked.Exchange(ref changed,1);
+                    FileBusy?.Invoke(entry.Name,free?entry:null,schedule);
                 }
                 catch(Exception e) when(!stop.IsCancellationRequested && e is not OperationCanceledException)
                 {
@@ -709,16 +767,23 @@ internal sealed partial class CloudFolder : IDisposable
         status(null);
     }
 
-    private async Task Evict(Entry entry,string path)
+    private async Task<bool> Evict(Entry entry,string path,Schedule? schedule)
     {
-        // Only a user action can dehydrate. Compare a fresh download byte-for-
-        // byte (SHA-256) while holding exclusive access for the final check.
+        // Avoid downloading gigabytes for a file still open in an editor.
+        if(CloudNative.InUse(path,true))
+        {
+            FileBusy?.Invoke(entry.Name,entry,schedule);
+            return false;
+        }
         string hash=await HashRemote(store,entry.Doc,stop.Token);
         stop.Token.ThrowIfCancellationRequested();
         using var local=CloudNative.Exclusive(path);
         if(Hash(local)!=hash) throw new InvalidDataException();
         TransferJob.Current.Value?.Token.ThrowIfCancellationRequested();
+        if(schedule!=null && !ReferenceEquals(schedule,freeing)) return false;
+        stop.Token.ThrowIfCancellationRequested();
         CloudNative.Evict(local.SafeFileHandle,Key(entry.Doc));
+        return true;
     }
 
     // Do not tear down the TDLib session until the last acknowledged write

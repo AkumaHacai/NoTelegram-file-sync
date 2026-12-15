@@ -12,7 +12,7 @@ public sealed partial class MainWindow
     private string HistoryFile => Path.Combine(PreferencesDirectory,$"pinned-{Profile}.json");
 
     private IReadOnlyList<Target> UsedTargets() => _targets
-        .Where(t => t.Id == 0 || _used.Contains(t.Id) || _spaces.ContainsKey(t.Id) || _pendingSpaces.ContainsKey(t.Id) || _folders.ContainsKey(t.Id) || t.Id == _destination.Id).ToList();
+        .Where(t => t.Id == 0 || _used.Contains(t.Id) || Connected(t.Id) || t.Id == _destination.Id).ToList();
 
     private void ReadHistory()
     {
@@ -52,7 +52,7 @@ public sealed partial class MainWindow
         var menu=new MenuFlyout();
         AddMenu(menu,"Скрыть чат",async ()=>
         {
-            if(_spaces.ContainsKey(id) || _folders.ContainsKey(id) || _pendingSpaces.ContainsKey(id))
+            if(Connected(id))
                 {
                     Notify("Сначала отключите синхронизацию или экономию места.",InfoBarSeverity.Warning);
                     return;
@@ -131,14 +131,9 @@ public sealed partial class MainWindow
         await folder.StopAsync();
     }
 
-    private async void OpenDriveFolder(object sender, RoutedEventArgs args) => await Run("Открыть папку TFS",async ()=>
+    private async void OpenDriveFolder(object sender, RoutedEventArgs args) => await Run("Открыть папку NoTFS",async ()=>
     {
         if (App.Preview || App.Smoke) return;
-        if (_space is {} cloud)
-        {
-            await OpenSpace(cloud);
-            return;
-        }
         if (!ExplorerIntegration.Installed)
         {
             Progress.Visibility = Visibility.Collapsed;
@@ -149,9 +144,9 @@ public sealed partial class MainWindow
             ExplorerIntegration.Set(true,T("Синхронизировать с NoTFS"),T("Синхронизировать с NoTFS"));
             UpdateSettings();
         }
-        await IndexFiles(_destination,_files.ToArray());
-        if(_catalogs.TryGetValue(_destination.Id,out var folder)) await OpenSpace(await folder);
-        else throw new InvalidOperationException(CatalogError);
+        if(DestinationActive) await IndexFiles(_destination,_files.ToArray());
+        var root=await Windows.Storage.StorageFolder.GetFolderFromPathAsync(ExplorerIntegration.Root);
+        if(!await Windows.System.Launcher.LaunchFolderAsync(root)) throw new IOException();
     });
 
     private async Task FollowLink(string path)

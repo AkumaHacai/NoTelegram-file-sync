@@ -98,12 +98,13 @@ internal sealed record TelegramProfile(string Name, string Username, string? Ava
 internal sealed record Session(long Account, long Limit, bool Premium = false, TelegramProfile? Profile = null);
 internal sealed record BackupExclusion(string Path,bool Directory,string Reason);
 internal sealed record BackupPlan(long Files,long Bytes,long Skipped,long Limit,string Token,BackupExclusion[]? Exclusions=null,
-    bool Premium=false,long MaxParts=0,long PremiumParts=0,long PremiumLimit=0)
+    bool Premium=false,long MaxParts=0,long PremiumParts=0,long PremiumLimit=0,string[]? Sqlite=null)
 {
     internal bool ComparePremium => !Premium && PremiumLimit>Limit && PremiumParts>0 && PremiumParts<MaxParts;
 }
 internal sealed record BackupProgress(string Stage, long Files, long Bytes, long Parts);
-internal sealed record BackupResult(long Files, long Bytes, long Parts, long Skipped, string Catalog, DriveFile? File = null, long Stored = 0,long Declined=0);
+internal sealed record BackupResult(long Files, long Bytes, long Parts, long Skipped, string Catalog, DriveFile? File = null,
+    long Stored = 0,long Declined=0,string[]? Busy=null);
 internal sealed record RecentFiles(long Chat, List<DriveFile> Files);
 internal sealed record UsedChats(List<Target> Targets, long[] Checked, bool Partial, List<RecentFiles> Recent);
 internal sealed record Target(long Id, string Title, string Kind)
@@ -119,7 +120,7 @@ internal sealed record Target(long Id, string Title, string Kind)
 internal sealed record Comparison(List<LocalEntry> Entries,long Skipped);
 internal sealed record LocalEntry(string Relative,long Size,long Date,long Message,string State);
 internal sealed record SyncUpdate(string Relative,string Stage);
-internal sealed record SyncResult(int Uploaded, int Downloaded, int Conflicts, int Skipped,string[]? Restricted=null,string? Token=null);
+internal sealed record SyncResult(int Uploaded, int Downloaded, int Conflicts, int Skipped,string[]? Restricted=null,string? Token=null,string[]? Busy=null);
 internal sealed record Listing(List<DriveFile> Files, long? Next);
 
 /// Each session has a single reader. Never echo requests, raw protocol lines,
@@ -328,9 +329,10 @@ internal sealed partial class DriveClient : IDisposable
     private Target[]? _readGroups;
     internal bool DirectoryLoaded=>_readGroups!=null;
     private Task<List<Target>>? _directoryRequest;
-    internal Task<List<Target>> TargetsAsync()
+    internal Task<List<Target>> TargetsAsync(bool refresh=true)
     {
-        if(_directoryRequest is {IsCompleted:false}) return _directoryRequest;
+        if(_directoryRequest is {} pending && (!pending.IsCompleted || !refresh && pending.IsCompletedSuccessfully))
+            return pending;
         return _directoryRequest=ReadDirectory();
     }
 
@@ -421,6 +423,8 @@ internal sealed partial class DriveClient : IDisposable
         var target=(await RequestAsync(new {op="createchat",title,channel})).Deserialize<Target>(Json);
         if(target?.Allowed!=true || target.Id>=0 || target.Kind!=(channel?"private_channel":"group") || target.Title!=title)
             throw new InvalidDataException();
+        if(_directoryRequest is {IsCompletedSuccessfully:true} directory)
+            _directoryRequest=Task.FromResult<List<Target>>([..directory.Result.Where(t=>t.Id!=target.Id),target]);
         if(_readGroups!=null) _readGroups=[target,.._readGroups.Where(t=>t.Id!=target.Id)];
         return target;
     }
@@ -436,24 +440,30 @@ internal sealed partial class DriveClient : IDisposable
         (await RequestAsync(new { op="comparefolder",folder,chat })).Deserialize<Comparison>(Json)
             ?? throw new InvalidDataException();
 
-    internal async Task<SyncResult> SyncAsync(string folder,long chat,Action<SyncUpdate>? progress=null,bool repair=false,string? approval=null) =>
-        (await RequestAsync(new {op="sync",folder,chat,repair,approval},progress:progress ?? (_=>{})))
+    internal async Task<SyncResult> SyncAsync(string folder,long chat,Action<SyncUpdate>? progress=null,bool repair=false,string? approval=null,string[]? retry=null)
+    {
+        var result=(await RequestAsync(new {op="sync",folder,chat,repair,approval,retry},progress:progress ?? (_=>{})))
             .Deserialize<SyncResult>(Json) ?? throw new InvalidDataException();
+        if(result.Busy!=null && (result.Busy.Length>result.Skipped || result.Busy.Any(string.IsNullOrEmpty)))
+            throw new InvalidDataException();
+        return result;
+    }
 
-    internal async Task<BackupPlan> PlanBackupAsync(string folder, long chat)
+    internal async Task<BackupPlan> PlanBackupAsync(string folder, long chat,bool liveSqlite=false)
     {
         if (chat > 0) throw new InvalidDataException();
-        var plan = (await RequestAsync(new { op = "backupplan", folder, chat })).Deserialize<BackupPlan>(Json);
+        var plan = (await RequestAsync(new { op = "backupplan", folder, chat,live_sqlite=liveSqlite })).Deserialize<BackupPlan>(Json);
         return plan is { Files: >= 0, Bytes: >= 0, Skipped: >= 0, Limit: > 0, Token.Length: 64 }
             && (plan.Bytes==0 ? plan.MaxParts==0 : plan.MaxParts>0 && plan.MaxParts<=plan.Bytes)
+            && (plan.Sqlite is not {Length:>0} || liveSqlite && plan.Sqlite.Length<=plan.Files && plan.Sqlite.All(p=>p is {Length:>0}))
             && (plan.Exclusions==null || plan.Exclusions.Length==plan.Skipped &&
                 plan.Exclusions.All(e=>e is {Path.Length:>0,Reason.Length:>0}))
             ? plan : throw new InvalidDataException();
     }
 
     internal Task<BackupResult> BackupAsync(string folder, string key, long chat, string token, Action<BackupProgress> progress,
-        string mode = "local", string password = "") =>
-        BackupOperation(KeyRequest(new { op = "backup", folder, key, chat, token },key,mode,password), chat, progress);
+        string mode = "local", string password = "",bool liveSqlite=false) =>
+        BackupOperation(KeyRequest(new { op = "backup", folder, key, chat, token,live_sqlite=liveSqlite },key,mode,password), chat, progress);
 
     internal async Task<BackupResult> RestoreBackupAsync(long id,string key,string dest,long chat,Action<BackupProgress> progress,
         string mode="local",string password="",Func<string[],Task<bool>>? confirm=null)
@@ -494,6 +504,7 @@ internal sealed partial class DriveClient : IDisposable
     {
         var result=reply.Deserialize<BackupResult>(Json);
         return result is { Files: >= 0, Bytes: >= 0, Parts: >= 0, Skipped: >= 0, Declined:>=0, Catalog.Length: > 0 }
+            && (result.Busy==null || result.Busy.Length<=result.Skipped && result.Busy.All(p=>p is {Length:>0}))
             ? result : throw new InvalidDataException();
     }
 

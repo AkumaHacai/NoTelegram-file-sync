@@ -37,6 +37,27 @@ if(OperatingSystem.IsWindows())
         FolderSafety.Require(chosen.FullName);
         var nested=chosen.CreateSubdirectory("nested").FullName;
         var sibling=chosen.CreateSubdirectory("nested2").FullName;
+        var db=Path.Combine(nested,"busy.db");
+        using(var locked=File.Open(db,FileMode.CreateNew,FileAccess.ReadWrite,FileShare.None))
+        {
+            CloudFolder.RequireLocalSource(chosen.FullName);
+            Check(CloudNative.InUse(db,false) && CloudNative.InUse(db,true));
+        }
+        Check(!CloudNative.InUse(db,false) && !CloudNative.InUse(db,true));
+        var preferences=Path.Combine(nested,"automation.json");
+        Check(FileAutomation.Load(preferences)==new FileAutomation(1,BusyAction.Ask));
+        foreach(var action in Enum.GetValues<BusyAction>())
+        {
+            var value=new FileAutomation(0,action,true);
+            value.Save(preferences);
+            Check(FileAutomation.Load(preferences)==value);
+        }
+        File.WriteAllText(preferences,"{\"SyncMinutes\":-2,\"Busy\":999}");
+        Check(FileAutomation.Load(preferences)==new FileAutomation(0,BusyAction.Ask));
+        foreach(var name in new[]{"mail.pst","base.db-wal","changes.sqlite3","model.vhdx","lock.laccdb","editor.swp","draft.partial","x.ps1"})
+            Check(!CloudFolder.Candidate(name));
+        foreach(var name in new[]{"draft.docx","photos.zip","records.csv","movie.mkv","export.sql","work.psd","my-journal"})
+            Check(CloudFolder.Candidate(name));
         Check(FolderSafety.OtherChat(nested,0,[])==null);
         Check(FolderSafety.OtherChat(nested,0,[(-7,chosen.FullName)])==-7);
         Check(FolderSafety.OtherChat(nested,-7,[(-7,chosen.FullName)])==null);
@@ -45,7 +66,7 @@ if(OperatingSystem.IsWindows())
     }
     finally { chosen.Delete(true); }
     Console.WriteLine("Passed: export into a linked folder identifies the other chat, including queued binding changes and Saved Messages.");
-    Console.WriteLine("Passed: system folders, profile roots, drive roots, aliases and normal user folders.");
+    Console.WriteLine("Passed: system folders, profile roots, drive roots, aliases and local folders with locked files.");
 }
 
 // Pure JSONL fixture. No process, user profile, TDLib or network access.
@@ -160,6 +181,7 @@ using var targetClient=new DriveClient(new StringReader("""
 Check(!targetClient.DirectoryLoaded);
 var targets=await targetClient.TargetsAsync();
 Check(targetClient.DirectoryLoaded && targets.Count==2 && targets[1].Id==-5);
+Check((await targetClient.TargetsAsync(refresh:false)).Select(t=>t.Id).SequenceEqual([0L,-5L]));
 Check((await targetClient.RecoveryGroups()).Select(t=>t.Id).SequenceEqual([-5L,-6L]));
 Check((await targetClient.RecoveryGroups()).Length==2 && actions.ToString().Trim().Split('\n').Length==1);
 try { await targetClient.SelectAsync(16); throw new Exception("Private destination accepted"); }
@@ -169,6 +191,16 @@ Check(group.Kind=="group" && group.Title=="Group");
 Check((await targetClient.UploadAsync(path,group.Id)).Name=="doc.txt");
 var syncEvents=new List<SyncUpdate>();
 Check(await targetClient.SyncAsync(@"C:\Тест",group.Id,syncEvents.Add,true)==new SyncResult(3,0,1,2));
+using(var retryPipe=new StringWriter())
+using(var retryClient=new DriveClient(new StringReader("""
+    {"ok":true,"uploaded":0,"downloaded":0,"conflicts":0,"skipped":1,"busy":["docs/book.xlsx"]}
+    """),retryPipe))
+{
+    var pending=await retryClient.SyncAsync(@"C:\Test",group.Id,retry:["docs/book.xlsx"]);
+    Check(pending.Busy is ["docs/book.xlsx"]);
+    var request=JsonSerializer.Deserialize<JsonElement>(retryPipe.ToString());
+    Check(request.GetProperty("retry")[0].GetString()=="docs/book.xlsx" && !request.GetProperty("repair").GetBoolean());
+}
 Check(syncEvents.SequenceEqual(new SyncUpdate[]{new("док/一.txt","sending"),new("док/一.txt","sent")}));
 using var compareOut=new StringWriter();
 using var comparer=new DriveClient(new StringReader("""
@@ -197,6 +229,7 @@ Check((await targetClient.CreateChatAsync(" Photos ",false)).Id==-8);
 var channel=await targetClient.CreateChatAsync("Photos",true);
 Check(channel.Id==-9 && channel.Kind=="private_channel" && await targetClient.SelectAsync(-9)==channel);
 Check((await targetClient.RecoveryGroups()).First()==channel);
+Check((await targetClient.TargetsAsync(refresh:false)).Select(t=>t.Id).SequenceEqual([0L,-5L,-8L,-9L]));
 try { await targetClient.CreateChatAsync("Wrong type",true); throw new Exception("Wrong destination created"); }
 catch(InvalidDataException) { }
 Check(await targetClient.FolderStatusAsync(@"C:\Work\Photos",-9)=="conflict");
@@ -229,10 +262,11 @@ Check(plan.Exclusions is [{Path:".notes",Directory:true,Reason:"service"}]);
 Check(plan.Bytes == 8594128935 && plan.Limit == premium.Limit);
 Check(plan.Premium && plan.MaxParts==3 && !plan.ComparePremium);
 using(var ordinary=new DriveClient(new StringReader("""
-    {"ok":true,"files":2,"bytes":8594128935,"skipped":0,"limit":1990000000,"premium":false,"maxParts":5,"premiumParts":3,"premiumLimit":3990000000,"token":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"}
+    {"ok":true,"files":2,"bytes":8594128935,"skipped":0,"sqlite":["active.db"],"limit":1990000000,"premium":false,"maxParts":5,"premiumParts":3,"premiumLimit":3990000000,"token":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"}
     """),new StringWriter()))
 {
-    var free=await ordinary.PlanBackupAsync(folderPath,0);
+    var free=await ordinary.PlanBackupAsync(folderPath,0,true);
+    Check(free.Sqlite is ["active.db"]);
     Check(free.ComparePremium && free.MaxParts==5 && free.PremiumParts==3);
     Check(!(free with {PremiumLimit=0}).ComparePremium);
     Check(!(free with {MaxParts=1,PremiumParts=1}).ComparePremium);
@@ -257,6 +291,16 @@ foreach(bool approve in new[]{false,true})
     Check(decision.GetProperty("token").GetString()==receipt && decision.GetProperty("allow").GetBoolean()==approve);
 }
 Check(snapshot == restored && snapshot.Stored==8200000300 && restored.Parts == 3 && restored.Bytes == plan.Bytes);
+using(var partial=new DriveClient(new StringReader("""
+    {"ok":true,"files":1,"bytes":42,"parts":1,"skipped":2,"busy":["data/test.db"],"catalog":"Backup-demo.tfsbackup"}
+    {"ok":true,"files":1,"bytes":42,"parts":1,"skipped":0,"busy":["data/test.db"],"catalog":"Backup-demo.tfsbackup"}
+    """),new StringWriter()))
+{
+    var report=await partial.BackupAsync(folderPath,keyPath,-9,plan.Token,_=>{});
+    Check(report is {Skipped:2,Busy:["data/test.db"]});
+    try { await partial.BackupAsync(folderPath,keyPath,-9,plan.Token,_=>{}); throw new Exception(); }
+    catch(InvalidDataException) {}
+}
 Check(updates.Select(p=>p.Stage).SequenceEqual(["pack","upload","download","restore"]));
 Check(updates.Last().Bytes == 8589934592);
 try { await backups.RestoreBackupAsync(101,keyPath,@"C:\New",-9,updates.Add); throw new Exception(); }

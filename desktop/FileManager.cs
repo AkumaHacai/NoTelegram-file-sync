@@ -58,9 +58,9 @@ public sealed partial class MainWindow
         // Both commands share one fixed-width slot. Hide the old command first.
         (_backupsOnly ? UploadButton : BackupButton).Visibility = Visibility.Collapsed;
         (_backupsOnly ? BackupButton : UploadButton).Visibility = Visibility.Visible;
-        SyncFolderButton.Visibility=VisibleIf(_space==null && !_resumePending);
         SectionHint.Visibility=VisibleIf(_showTips);
         SectionHint.Text=T(_backupsOnly ? "Выберите копию и нажмите «Восстановить»." :
+            _comparisonFolder!=null && _folder==null ? "Сравнение с открытым чатом. Файлы не отправляются." :
             _space!=null ? "Файлы скачиваются при открытии." : "Синхронизация оставляет файлы на ПК.");
     }
 

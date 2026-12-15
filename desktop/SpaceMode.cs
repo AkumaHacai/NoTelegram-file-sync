@@ -133,6 +133,7 @@ public sealed partial class MainWindow
             });
         });
 
+        AddMenu(menu,"Работа с файлами…",OpenFileSettings);
         Add("Отключить папку",DisconnectSpace);
         menu.ShowAt(SpaceButton);
     }
@@ -183,6 +184,7 @@ public sealed partial class MainWindow
                 }
                 if(_space==folder) ResetCloudView();
                 _spaces.Remove(chat);
+                ForgetBusy(chat);
                 await folder.StopAsync();
             }
             else
@@ -202,7 +204,7 @@ public sealed partial class MainWindow
     {
         Progress.Visibility=Visibility.Collapsed;
         var panel=new StackPanel{Spacing=10};
-        panel.Children.Add(Note(TargetLabel(_destination),true));
+        panel.Children.Add(Note(Destination(_destination),true));
         panel.Children.Add(PathText(path));
         panel.Children.Add(Note(T("TFS отправит файлы из этой папки и подпапок. Участники чата увидят их содержимое и пути.")));
         if(!reconnect)
@@ -263,7 +265,8 @@ public sealed partial class MainWindow
         {
             FolderSafety.Require(selected);
             CheckFolder(selected,convert:true);
-            if(!await ChooseStorage(selected)) return;
+            if(await ChooseStorage(selected) is not {} storage) return;
+            UseStorage(storage);
         }
         Progress.Visibility=Visibility.Collapsed;
         string scope=Profile+"-"+_destination.Id.ToString(System.Globalization.CultureInfo.InvariantCulture).TrimStart('-');
@@ -291,7 +294,7 @@ public sealed partial class MainWindow
         else if(!resume)
         {
             var panel=new StackPanel{Spacing=12};
-            panel.Children.Add(Note(Destination(),true));
+            panel.Children.Add(Note(Destination(_destination),true));
             panel.Children.Add(Note(T("Освобождает место только в облачной папке TFS. Исходная папка на ПК не изменится.")));
             panel.Children.Add(Note(T("В Проводнике появятся ваши документы из этого чата. При открытии TFS скачает файл целиком.")));
             panel.Children.Add(Note(T("Правки автоматически отправляются в этот чат новой версией. Участники видят содержимое."),true));
@@ -331,7 +334,8 @@ public sealed partial class MainWindow
                 current=new CloudFolder(path,PreferencesDirectory,scope,store,limit,StatusChanged,false,resume);
                 await current.Refresh();
             });
-            await SettingsStore.Folders(Test).Put(new(Profile,_destination.Id,path,selected!=null));
+            current!.SetFreeInterval(saved?.FreeMinutes??0);
+            await SettingsStore.Folders(Test).Put(new(Profile,_destination.Id,path,selected!=null,FreeMinutes:current.FreeMinutes));
         }
         catch
         {
@@ -377,6 +381,8 @@ public sealed partial class MainWindow
                 : CloudSummary(current!);
             ToolTipService.SetToolTip(SyncStatus,name.Length>0?DriveClient.Display(name,1024):null);
         });
+        var target=_destination;
+        current.FileBusy+=(name,entry,schedule)=>queue.TryEnqueue(()=>ReportBusy(target,path,name,current,entry,schedule));
         current.Start();
         TrackCloud();
         await PrimeStates(current);

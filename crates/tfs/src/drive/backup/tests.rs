@@ -77,6 +77,7 @@ impl Transport for Store {
 fn job(root: &Path) -> Result<Job<'_>> {
     fs::create_dir(root)?;
     Ok(Job {
+        live_sqlite: false,
         profile: root,
         chat: -15,
         account: 42,
@@ -557,6 +558,243 @@ fn missing_volume_never_publishes_partial_restore() -> Result<()> {
 }
 
 #[test]
+#[cfg(windows)]
+fn busy_files_do_not_abort_or_leave_partial_entries() -> Result<()> {
+    use std::os::windows::fs::OpenOptionsExt;
+    let dir = tempdir()?;
+    let profile = dir.path().join("profile");
+    let job = job(&profile)?;
+    let folder = dir.path().join("work");
+    fs::create_dir_all(folder.join("data"))?;
+    fs::write(folder.join("readable.txt"), b"keep")?;
+    fs::write(folder.join("data/exclusive.txt"), b"locked")?;
+    fs::write(folder.join("range.bin"), vec![1; BLOCK_SIZE + 1])?;
+    fs::write(folder.join("writer.txt"), b"writing")?;
+    fs::write(folder.join("skip.tmp"), b"excluded")?;
+    let _reader = File::open(folder.join("readable.txt"))?;
+    let _exclusive = File::options()
+        .read(true)
+        .share_mode(0)
+        .open(folder.join("data/exclusive.txt"))?;
+    let preview = job.preview(&folder)?;
+    let range = File::open(folder.join("range.bin"))?;
+    range.lock()?;
+    let mut writer = File::options()
+        .append(true)
+        .open(folder.join("writer.txt"))?;
+    let mut store = Store::default();
+    let key = || key::Key::Local(dir.path().join("test.tfskey"));
+    let (result, root) = job.create(
+        &mut store,
+        &folder,
+        key(),
+        preview["token"].as_str().unwrap(),
+        &mut |event| {
+            if event["stage"] == "upload" {
+                writer.write_all(b"more")?;
+            }
+            Ok(())
+        },
+    )?;
+    assert_eq!(
+        result["busy"],
+        json!(["data/exclusive.txt", "range.bin", "writer.txt"])
+    );
+    assert_eq!(result["skipped"], 4);
+    assert_eq!(result["files"], 1);
+    assert_eq!(result["bytes"], 4);
+    let dest = dir.path().join("restore");
+    let restored = job.restore(&mut store, &root, key(), &dest, None, &mut |_| Ok(()))?;
+    assert_eq!(restored["skipped"], 4);
+    assert_eq!(fs::read(dest.join("readable.txt"))?, b"keep");
+    for path in ["data/exclusive.txt", "range.bin", "writer.txt", "skip.tmp"] {
+        assert!(!dest.join(path).exists());
+    }
+    Ok(())
+}
+
+#[test]
+#[cfg(windows)]
+fn busy_only_does_not_create_a_key_or_publish_an_empty_backup() -> Result<()> {
+    let dir = tempdir()?;
+    let profile = dir.path().join("profile");
+    let job = job(&profile)?;
+    let folder = dir.path().join("work");
+    fs::create_dir_all(folder.join("empty"))?;
+    let writer = File::create(folder.join("busy.txt"))?;
+    let preview = job.preview(&folder)?;
+    let key = dir.path().join("test.tfskey");
+    let mut store = Store::default();
+    let result = job.create(
+        &mut store,
+        &folder,
+        key::Key::Local(key.clone()),
+        preview["token"].as_str().unwrap(),
+        &mut |_| Ok(()),
+    );
+    assert!(
+        result
+            .unwrap_err()
+            .to_string()
+            .starts_with("Все файлы заняты")
+    );
+    assert!(store.files.is_empty() && !key.exists());
+    drop(writer);
+    let plan = job.preview(&folder)?;
+    let (result, _) = job.create(
+        &mut store,
+        &folder,
+        key::Key::Local(key),
+        plan["token"].as_str().unwrap(),
+        &mut |_| Ok(()),
+    )?;
+    assert_eq!(result["files"], 1);
+    assert_eq!(result["skipped"], 0);
+    Ok(())
+}
+
+#[test]
+#[cfg(windows)]
+fn busy_file_does_not_hide_changes_to_a_packed_file() -> Result<()> {
+    let dir = tempdir()?;
+    let profile = dir.path().join("profile");
+    let job = job(&profile)?;
+    let folder = dir.path().join("work");
+    fs::create_dir(&folder)?;
+    let _writer = File::create(folder.join("busy.txt"))?;
+    let path = folder.join("saved.txt");
+    fs::write(&path, b"one")?;
+    let preview = job.preview(&folder)?;
+    let mut store = Store::default();
+    let result = job.create(
+        &mut store,
+        &folder,
+        key::Key::Local(dir.path().join("test.tfskey")),
+        preview["token"].as_str().unwrap(),
+        &mut |event| {
+            if event["stage"] == "upload" {
+                fs::write(&path, b"changed")?;
+            }
+            Ok(())
+        },
+    );
+    assert_eq!(result.unwrap_err().to_string(), CHANGED);
+    assert!(
+        store
+            .files
+            .iter()
+            .all(|(file, _)| file.name.ends_with(".tfspart"))
+    );
+    Ok(())
+}
+
+#[test]
+fn live_wal_backup_restores_commits_without_the_uncommitted_transaction() -> Result<()> {
+    let dir = tempdir()?;
+    let profile = dir.path().join("profile");
+    let mut job = job(&profile)?;
+    let folder = dir.path().join("documents");
+    fs::create_dir_all(folder.join("data"))?;
+    let path = folder.join("data/work.db");
+    let db = rusqlite::Connection::open(&path)?;
+    db.execute_batch("PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0; CREATE TABLE items(value); INSERT INTO items VALUES(1);")?;
+    assert!(job.preview(&folder).is_err());
+    job.live_sqlite = true;
+    let plan = job.preview(&folder)?;
+    assert_eq!(plan["sqlite"], json!(["data/work.db"]));
+    assert_eq!(plan["skipped"], 0);
+    db.execute_batch(
+        "INSERT INTO items VALUES(2); BEGIN IMMEDIATE; INSERT INTO items VALUES(99);",
+    )?;
+    let mut store = Store::default();
+    let key = || key::Key::Local(dir.path().join("test.tfskey"));
+    let (result, root) = job.create(
+        &mut store,
+        &folder,
+        key(),
+        plan["token"].as_str().unwrap(),
+        &mut |event| {
+            if event["stage"] == "upload" && !db.is_autocommit() {
+                db.execute_batch("COMMIT;")?;
+            }
+            Ok(())
+        },
+    )?;
+    assert_eq!(result["files"], 1);
+    let dest = dir.path().join("restore");
+    job.restore(&mut store, &root, key(), &dest, None, &mut |_| Ok(()))?;
+    assert_eq!(fs::read_dir(dest.join("data"))?.count(), 1);
+    let restored = rusqlite::Connection::open(dest.join("data/work.db"))?;
+    assert_eq!(
+        restored.query_row("PRAGMA integrity_check", [], |row| row.get::<_, String>(0))?,
+        "ok"
+    );
+    assert_eq!(
+        restored.query_row("SELECT sum(value) FROM items", [], |row| row
+            .get::<_, i64>(0))?,
+        3
+    );
+    assert_eq!(
+        db.query_row("SELECT sum(value) FROM items", [], |row| row
+            .get::<_, i64>(0))?,
+        102
+    );
+    assert_eq!(fs::read_dir(profile)?.count(), 0);
+    Ok(())
+}
+
+#[test]
+fn backup_excludes_sqlite_with_journals_but_keeps_closed_databases() -> Result<()> {
+    let dir = tempdir()?;
+    let profile = dir.path().join("profile");
+    let job = job(&profile)?;
+    let folder = dir.path().join("work");
+    fs::create_dir_all(folder.join("nested"))?;
+    for path in [
+        "main.db",
+        "main.db-wal",
+        "main.db-shm",
+        "nested/log.sqlite",
+        "nested/log.sqlite-journal",
+        "main.sqlite3",
+        "nested/main.db",
+        "thumbs.db",
+        "cookies.sqlite",
+        "key4.db",
+        "private.tfskey",
+        "app.exe",
+    ] {
+        fs::write(folder.join(path), b"fixture")?;
+    }
+    let preview = job.preview(&folder)?;
+    assert_eq!(preview["files"], 2);
+    assert_eq!(preview["skipped"], 10);
+    let excluded = preview["exclusions"].as_array().unwrap();
+    for path in [
+        "main.db",
+        "main.db-wal",
+        "main.db-shm",
+        "nested/log.sqlite",
+        "nested/log.sqlite-journal",
+    ] {
+        assert!(
+            excluded
+                .iter()
+                .any(|e| e["path"] == path && e["reason"] == "database")
+        );
+    }
+    let nested = folder.join("nested");
+    fs::remove_file(nested.join("main.db"))?;
+    assert!(
+        job.preview(&nested)
+            .unwrap_err()
+            .to_string()
+            .contains("База данных пропущена")
+    );
+    Ok(())
+}
+
+#[test]
 fn backup_review_skip_and_consent_preserve_other_entries() -> Result<()> {
     let dir = tempdir()?;
     let profile = dir.path().join("profile");
@@ -565,24 +803,35 @@ fn backup_review_skip_and_consent_preserve_other_entries() -> Result<()> {
     fs::create_dir(&folder)?;
     fs::write(folder.join("plain.txt"), b"normal file")?;
     fs::write(folder.join("sample.xll"), b"test fixture")?;
-    fs::write(folder.join("journal.db"), b"test fixture")?;
+    fs::write(folder.join("journal.tmp"), b"test fixture")?;
+    for name in [
+        "notes.db",
+        "cache.SQLITE",
+        "tools.js",
+        "build.PS1",
+        "run.cmd",
+        "test.bat",
+    ] {
+        assert!(!sync::allowed(name));
+        fs::write(folder.join(name), name)?;
+    }
     fs::create_dir(folder.join(".notes"))?;
     for i in 0..10 {
         fs::write(folder.join(".notes").join(format!("{i}.txt")), b"fixture")?;
     }
     let preview = job.preview(&folder)?;
-    assert_eq!(preview["files"], 2);
+    assert_eq!(preview["files"], 8);
     assert_eq!(preview["skipped"], 2);
     assert_eq!(
         preview["exclusions"],
         json!([
             {"path":".notes","directory":true,"reason":"service"},
-            {"path":"journal.db","directory":false,"reason":"excluded"}
+            {"path":"journal.tmp","directory":false,"reason":"excluded"}
         ])
     );
-    fs::rename(folder.join("journal.db"), folder.join("other.db"))?;
+    fs::rename(folder.join("journal.tmp"), folder.join("other.tmp"))?;
     assert_ne!(preview["token"], job.preview(&folder)?["token"]);
-    fs::rename(folder.join("other.db"), folder.join("journal.db"))?;
+    fs::rename(folder.join("other.tmp"), folder.join("journal.tmp"))?;
     let mut store = Store::default();
     let key = dir.path().join("temp.tfskey");
     let key = || key::Key::Local(key.clone());
@@ -595,7 +844,19 @@ fn backup_review_skip_and_consent_preserve_other_entries() -> Result<()> {
     )?;
     let dest = dir.path().join("restore");
     let question = job.restore(&mut store, &root, key(), &dest, None, &mut |_| Ok(()))?;
-    assert_eq!(question["restricted"], json!(["sample.xll"]));
+    let restricted = ["sample.xll", "tools.js", "build.PS1", "run.cmd", "test.bat"];
+    assert_eq!(
+        question["restricted"].as_array().unwrap().len(),
+        restricted.len()
+    );
+    for name in restricted {
+        assert!(
+            question["restricted"]
+                .as_array()
+                .unwrap()
+                .contains(&json!(name))
+        );
+    }
     assert!(!dest.exists());
     for allow in [false, true] {
         let dest = dir.path().join(format!("restore-{allow}"));
@@ -606,10 +867,18 @@ fn backup_review_skip_and_consent_preserve_other_entries() -> Result<()> {
         let result = job.restore(&mut store, &root, key(), &dest, Some(answer), &mut |_| {
             Ok(())
         })?;
-        assert_eq!(dest.join("sample.xll").exists(), allow);
+        for name in restricted {
+            assert_eq!(dest.join(name).exists(), allow);
+            if allow {
+                assert_eq!(fs::read(dest.join(name))?, fs::read(folder.join(name))?);
+            }
+        }
+        for name in ["notes.db", "cache.SQLITE"] {
+            assert_eq!(fs::read(dest.join(name))?, name.as_bytes());
+        }
         assert_eq!(fs::read(dest.join("plain.txt"))?, b"normal file");
-        assert_eq!(result["files"], if allow { 2 } else { 1 });
-        assert_eq!(result["bytes"], if allow { 23 } else { 11 });
+        assert_eq!(result["files"], if allow { 8 } else { 3 });
+        assert_eq!(result["bytes"], if allow { 75 } else { 31 });
     }
     Ok(())
 }

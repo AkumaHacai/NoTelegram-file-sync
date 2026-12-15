@@ -282,6 +282,7 @@ fn bulk_edits_pause_before_any_automatic_upload() -> Result<()> {
         0,
         &root,
         Policy {
+            retry: None,
             limit: 100,
             repair: true,
             approval: None,
@@ -503,6 +504,88 @@ fn cached_pass_does_not_open_an_unchanged_file() -> Result<()> {
 }
 
 #[test]
+fn temporary_files_and_live_database_parts_are_not_plain_chat_documents() {
+    assert!(backup_allowed("legacy.lock", true));
+    assert!(!backup_allowed("private.db", true));
+    for name in [
+        "lock.lck",
+        "book.laccdb",
+        "movie.partial",
+        "main.sqlite3",
+        "main.db-WAL",
+        "main.sqlite3-shm",
+        "main.db3-journal",
+        "main.mdf",
+        "main.ldf",
+        "main.ibd",
+        "text.swp",
+    ] {
+        assert!(!allowed(name), "{name}");
+    }
+    for name in [
+        "text.docx",
+        "photos.zip",
+        "records.csv",
+        "movie.mkv",
+        "export.sql",
+        "work.psd",
+        "my-journal",
+    ] {
+        assert!(allowed(name), "{name}");
+    }
+}
+
+#[test]
+#[cfg(windows)]
+fn busy_files_are_reported_and_retried_without_duplicate_uploads() -> Result<()> {
+    let (_temp, profile, root) = folder()?;
+    let mut drive = Fake::default();
+    let busy = root.join("editing.docx");
+    let range = root.join("locked.txt");
+    fs::write(&busy, b"saved")?;
+    fs::write(&range, b"lock")?;
+    fs::write(root.join("other.txt"), b"keep")?;
+    fs::write(root.join("temp.part"), b"skip")?;
+    let writer = File::options().write(true).open(busy)?;
+    let reader = File::open(range)?;
+    reader.lock()?;
+    let first = run(&mut drive, &profile, 41, 0, &root, 100)?;
+    assert_eq!(first["uploaded"], 1);
+    assert_eq!(first["skipped"], 3);
+    let paths = first["busy"].as_array().unwrap();
+    assert_eq!(paths.len(), 2);
+    assert!(paths.contains(&json!("editing.docx")) && paths.contains(&json!("locked.txt")));
+    drop((writer, reader));
+    drive.add("incoming.txt", b"remote");
+    let one = run_progress(
+        &mut drive,
+        &profile,
+        41,
+        0,
+        &root,
+        Policy {
+            retry: Some(&["editing.docx".into()]),
+            limit: 100,
+            repair: false,
+            approval: None,
+            imports: None,
+        },
+        &mut |_| Ok(()),
+    )?;
+    assert_eq!(one["uploaded"], 1);
+    assert_eq!(one["downloaded"], 0);
+    assert!(!root.join("incoming.txt").exists());
+    assert_eq!(drive.messages.last().unwrap().0.name, "editing.docx");
+    let next = run(&mut drive, &profile, 41, 0, &root, 100)?;
+    assert_eq!(next["uploaded"], 1);
+    assert_eq!(next["downloaded"], 1);
+    assert!(next.get("busy").is_none());
+    assert_eq!(run(&mut drive, &profile, 41, 0, &root, 100)?["uploaded"], 0);
+    assert_eq!(drive.messages.len(), 4);
+    Ok(())
+}
+
+#[test]
 fn group_repairs_only_confirmed_missing_messages_and_skips_manual_copies() -> Result<()> {
     let (_temp, profile, root) = folder()?;
     let mut fake = Fake {
@@ -520,6 +603,7 @@ fn group_repairs_only_confirmed_missing_messages_and_skips_manual_copies() -> Re
             -7,
             &root,
             Policy {
+                retry: None,
                 limit: 100,
                 repair: true,
                 approval: None,
@@ -655,6 +739,7 @@ fn cloud_batch_reuses_journal_and_never_pulls_unrelated_messages() -> Result<()>
                 chat,
                 &root,
                 Policy {
+                    retry: None,
                     limit: 100,
                     repair: true,
                     approval: None,
@@ -695,6 +780,7 @@ fn cloud_recovers_nested_ambiguous_receipts_and_distinguishes_same_basename() ->
             -7,
             &root,
             Policy {
+                retry: None,
                 limit: 1000,
                 repair: true,
                 approval: None,
@@ -732,6 +818,7 @@ fn saved_restricted_requires_the_same_revision_and_explicit_consent() -> Result<
             0,
             &root,
             Policy {
+                retry: None,
                 limit: 100,
                 repair: true,
                 imports: None,
@@ -787,6 +874,7 @@ fn manual_recheck_hashes_equal_size_and_timestamp() -> Result<()> {
         -7,
         &root,
         Policy {
+            retry: None,
             limit: 100,
             repair: true,
             approval: None,
@@ -814,6 +902,7 @@ fn background_group_edit_refuses_newer_message() -> Result<()> {
         -7,
         &root,
         Policy {
+            retry: None,
             limit: 100,
             repair: true,
             approval: None,

@@ -12,6 +12,32 @@ pub(super) fn validate_name(name: &str) -> Result<()> {
     tfs_agent::validate_path(name).context("Недопустимое имя файла Windows")
 }
 
+// A byte-range lock may first surface megabytes into a read. Check the
+// entire file before streaming a single block or recording a pending send.
+pub(super) fn available<T>(source: Result<(T, File)>) -> Result<Option<(T, File)>> {
+    #[cfg(windows)]
+    {
+        use std::fs::TryLockError;
+        use windows_sys::Win32::Foundation::{ERROR_LOCK_VIOLATION, ERROR_SHARING_VIOLATION};
+        if let Err(error) = &source
+            && let Some(code) = error
+                .downcast_ref::<std::io::Error>()
+                .and_then(|e| e.raw_os_error())
+            && matches!(code as u32, ERROR_SHARING_VIOLATION | ERROR_LOCK_VIOLATION)
+        {
+            return Ok(None);
+        }
+        if let Ok((_, file)) = &source {
+            match file.try_lock_shared() {
+                Ok(()) => {}
+                Err(TryLockError::WouldBlock) => return Ok(None),
+                Err(TryLockError::Error(e)) => return Err(e.into()),
+            }
+        }
+    }
+    source.map(Some)
+}
+
 pub(super) fn selection(path: &Path) -> Result<PathBuf> {
     ensure!(path.is_absolute(), "Выберите локальный путь");
     validate_selection(paths::resolve(path)?)

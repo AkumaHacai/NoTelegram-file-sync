@@ -93,6 +93,7 @@ pub(super) fn import(
         &root,
         Policy {
             limit,
+            retry: None,
             repair: true,
             approval: None,
             imports: Some(&mut batch),
@@ -113,25 +114,51 @@ pub(super) fn import(
             seen.insert(id, remote.file);
         }
     }
-    Ok(json!({"ok":true,"files":files,"conflicts":result["conflicts"]}))
+    Ok(json!({"ok":true,"files":files,"conflicts":result["conflicts"],"busy":result["busy"]}))
 }
 
 struct Policy<'a> {
+    retry: Option<&'a [String]>,
     imports: Option<&'a mut BTreeMap<String, i64>>,
     approval: Option<&'a str>,
     limit: u64,
     repair: bool,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Request {
+    pub chat: i64,
+    folder: PathBuf,
+    #[serde(default)]
+    repair: bool,
+    approval: Option<String>,
+    retry: Option<Vec<String>>,
+}
+
 pub(super) fn reconcile(
     session: &mut Session,
     profile: &Path,
-    chat: i64,
-    folder: &Path,
-    repair: bool,
-    approval: Option<&str>,
+    Request {
+        chat,
+        folder,
+        repair,
+        approval,
+        retry,
+    }: Request,
     report: &mut dyn FnMut(Value) -> Result<()>,
 ) -> Result<Value> {
+    let folder = files::selection(&folder)?;
+    ensure!(
+        folder.is_dir() && folder.parent().is_some(),
+        "Выберите папку"
+    );
+    if let Some(paths) = &retry {
+        ensure!(
+            !repair && approval.is_none() && (1..=64).contains(&paths.len()),
+            "Проверьте папку и чат"
+        );
+    }
     ensure!(
         session.drive_target_id() == chat,
         "Изменился получатель синхронизации"
@@ -143,11 +170,12 @@ pub(super) fn reconcile(
         profile,
         account,
         chat,
-        folder,
+        &folder,
         Policy {
             limit,
             repair,
-            approval,
+            approval: approval.as_deref(),
+            retry: retry.as_deref(),
             imports: None,
         },
         report,
@@ -299,23 +327,65 @@ fn unsafe_meta(meta: &Metadata) -> bool {
 }
 
 pub(super) fn allowed(name: &str) -> bool {
-    exclusion(name).is_none()
+    exclusion(name, NamePolicy::Sync).is_none()
 }
 
-fn exclusion(name: &str) -> Option<&'static str> {
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum NamePolicy {
+    Sync,
+    BackupFile,
+    BackupDirectory,
+}
+
+pub(super) fn backup_allowed(name: &str, directory: bool) -> bool {
+    exclusion(
+        name,
+        if directory {
+            NamePolicy::BackupDirectory
+        } else {
+            NamePolicy::BackupFile
+        },
+    )
+    .is_none()
+}
+
+pub(super) fn script_extension(ext: &str) -> bool {
+    matches!(
+        ext,
+        "bat" | "cmd" | "vbs" | "ps1" | "wsf" | "wsh" | "jse" | "vbe" | "psm1" | "sct" | "js"
+    )
+}
+
+fn database_journal(name: &str) -> Option<&str> {
+    let (base, suffix) = name.rsplit_once('-')?;
+    let (_, ext) = base.rsplit_once('.')?;
+    (matches!(
+        suffix.to_ascii_lowercase().as_str(),
+        "wal" | "shm" | "journal"
+    ) && matches!(
+        ext.to_ascii_lowercase().as_str(),
+        "db" | "sqlite" | "db3" | "sqlite3"
+    ))
+    .then_some(base)
+}
+
+fn exclusion(name: &str, policy: NamePolicy) -> Option<&'static str> {
     if files::validate_name(name).is_err() {
         Some("name")
     } else if name.starts_with(['.', '~', '$']) {
         Some("service")
-    } else if !allowed_name(name) {
+    } else if !allowed_name(name, policy) {
         Some("excluded")
     } else {
         None
     }
 }
 
-fn allowed_name(name: &str) -> bool {
+fn allowed_name(name: &str, policy: NamePolicy) -> bool {
     let lower = name.to_ascii_lowercase();
+    if policy == NamePolicy::Sync && database_journal(&lower).is_some() {
+        return false;
+    }
     !matches!(
         lower.as_str(),
         "appdata"
@@ -343,11 +413,38 @@ fn allowed_name(name: &str) -> bool {
             | "login data-journal"
             | "cookies"
             | "cookies-journal"
+            | "cookies.sqlite"
+            | "signons.sqlite"
+            | "key3.db"
+            | "key4.db"
             | "web data"
             | "logins.json"
             | "secrets.json"
             | "credentials.json"
     ) && !lower.rsplit_once('.').is_some_and(|(_, ext)| {
+        if matches!(ext, "sqlite" | "db") || script_extension(ext) {
+            return policy != NamePolicy::BackupFile;
+        }
+        if matches!(
+            ext,
+            "sqlite3"
+                | "db3"
+                | "partial"
+                | "swp"
+                | "download"
+                | "lock"
+                | "lck"
+                | "laccdb"
+                | "ldb"
+                | "dwl"
+                | "dwl2"
+                | "mdf"
+                | "ldf"
+                | "ndf"
+                | "ibd"
+        ) {
+            return policy == NamePolicy::Sync;
+        }
         matches!(
             ext,
             "key"
@@ -356,10 +453,8 @@ fn allowed_name(name: &str) -> bool {
                 | "p12"
                 | "kdbx"
                 | "session"
-                | "sqlite"
                 | "sqlite-wal"
                 | "sqlite-shm"
-                | "db"
                 | "rdp"
                 | "ovpn"
                 | "ppk"
@@ -381,29 +476,18 @@ fn allowed_name(name: &str) -> bool {
                 | "url"
                 | "exe"
                 | "com"
-                | "bat"
-                | "cmd"
-                | "vbs"
-                | "ps1"
                 | "scr"
                 | "msi"
                 | "dll"
-                | "wsf"
-                | "wsh"
-                | "jse"
-                | "vbe"
                 | "msc"
                 | "msix"
                 | "appinstaller"
-                | "psm1"
-                | "sct"
                 | "gadget"
                 | "application"
                 | "chm"
                 | "scf"
                 | "hta"
                 | "reg"
-                | "js"
                 | "library-ms"
                 | "search-ms"
                 | "website"
@@ -468,7 +552,11 @@ fn pin_directory(dir: &Path, allow_cloud: bool) -> Result<File> {
     Ok(handle)
 }
 
-fn destination(root: &Path, relative: &str, create: bool) -> Result<(PathBuf, Vec<File>)> {
+pub(super) fn destination(
+    root: &Path,
+    relative: &str,
+    create: bool,
+) -> Result<(PathBuf, Vec<File>)> {
     let mut path = root.to_path_buf();
     let mut pins = Vec::new();
     if let Some((parent, _)) = relative.rsplit_once('/') {
@@ -858,7 +946,7 @@ struct Stats {
     skipped: u64,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, PartialEq, Eq)]
 pub(super) struct Exclusion {
     path: String,
     directory: bool,
@@ -887,6 +975,7 @@ struct Local {
 fn scan(
     root: &Path,
     stats: &mut Stats,
+    backup: bool,
     mut directory: impl FnMut(&str),
 ) -> Result<BTreeMap<String, Local>> {
     let mut found = BTreeMap::new();
@@ -916,10 +1005,21 @@ fn scan(
             let name = leaf.to_string_lossy();
             let reason = if leaf.to_str().is_none() {
                 Some("name")
+            } else if backup && meta.is_file() && database_journal(&name).is_some() {
+                Some("database")
             } else if unsafe_meta(&meta) {
                 Some("attributes")
             } else {
-                exclusion(&name)
+                exclusion(
+                    &name,
+                    if !backup {
+                        NamePolicy::Sync
+                    } else if meta.is_file() {
+                        NamePolicy::BackupFile
+                    } else {
+                        NamePolicy::BackupDirectory
+                    },
+                )
             };
             let relative = if parent.is_empty() {
                 name.into_owned()
@@ -984,13 +1084,16 @@ fn check_root(root: PathBuf, profile: &Path, account: i64) -> Result<PathBuf> {
     Ok(root)
 }
 
-pub(super) fn backup_items(root: &Path) -> Result<(Vec<tfs_agent::Item>, Vec<Exclusion>)> {
+pub(super) fn backup_items(
+    root: &Path,
+    online: Option<&mut BTreeSet<String>>,
+) -> Result<(Vec<tfs_agent::Item>, Vec<Exclusion>)> {
     let mut stats = Stats {
         exclusions: Some(Vec::new()),
         ..Stats::default()
     };
     let mut items = Vec::new();
-    let files = scan(root, &mut stats, |path| {
+    let mut files = scan(root, &mut stats, true, |path| {
         items.push(tfs_agent::Item {
             path: path.into(),
             directory: true,
@@ -1002,8 +1105,50 @@ pub(super) fn backup_items(root: &Path) -> Result<(Vec<tfs_agent::Item>, Vec<Exc
         !stats.unresolved_cloud,
         "Копия остановлена. Подключите облачную папку в TFS или выберите папку без ссылок."
     );
+    let mut exclusions = stats.exclusions.unwrap_or_default();
+    if let Some(online) = online {
+        let journals: BTreeSet<_> = exclusions
+            .iter()
+            .filter(|e| e.reason == "database")
+            .map(|e| e.path.as_str())
+            .collect();
+        for path in &journals {
+            if let Some(base) = path.strip_suffix("-wal")
+                && journals.contains(format!("{base}-shm").as_str())
+                && !journals.contains(format!("{base}-journal").as_str())
+                && let Some(file) = files.get_mut(&key(base))
+                && file.relative == base
+            {
+                file.size = file
+                    .size
+                    .saturating_add(fs::symlink_metadata(root.join(path))?.len());
+                online.insert(base.to_owned());
+            }
+        }
+        exclusions.retain(|e| {
+            e.reason != "database" || !database_journal(&e.path).is_some_and(|p| online.contains(p))
+        });
+    }
+    // A SQLite journal may contain committed data missing from the main file.
+    for i in 0..exclusions.len() {
+        if exclusions[i].reason == "database"
+            && let Some(base) = database_journal(&exclusions[i].path)
+            && let Some(file) = files.remove(&key(base))
+        {
+            exclusions.push(Exclusion {
+                path: file.relative,
+                directory: false,
+                reason: "database",
+            });
+        }
+    }
+    if files.is_empty() && exclusions.iter().any(|e| e.reason == "database") {
+        anyhow::bail!(
+            "База данных пропущена. Закройте программу и повторите попытку или экспортируйте данные."
+        );
+    }
     ensure!(
-        !files.is_empty() || stats.skipped == 0,
+        !files.is_empty() || exclusions.is_empty(),
         "В папке нет доступных данных для Backup."
     );
     items.extend(files.into_values().map(|f| tfs_agent::Item {
@@ -1013,7 +1158,6 @@ pub(super) fn backup_items(root: &Path) -> Result<(Vec<tfs_agent::Item>, Vec<Exc
         modified_ns: f.modified,
     }));
     items.sort_unstable_by(|a, b| a.path.cmp(&b.path));
-    let mut exclusions = stats.exclusions.unwrap_or_default();
     exclusions.sort_unstable_by(|a, b| a.path.cmp(&b.path));
     Ok((items, exclusions))
 }
@@ -1036,7 +1180,7 @@ pub(super) fn compare<'a>(
         .context("Выберите папку")?;
     let index = Index::load(&index_path(profile, account, chat, &root)?)?;
     let mut stats = Stats::default();
-    let local = scan(&root, &mut stats, |_| {})?;
+    let local = scan(&root, &mut stats, false, |_| {})?;
     let mut remote = BTreeMap::new();
     for file in seen.filter(|f| f.mine && f.chat_id == chat && f.id > 0 && allowed(&f.name)) {
         let mut hash = receipt(file);
@@ -1135,6 +1279,7 @@ fn run(
         Policy {
             limit,
             repair: false,
+            retry: None,
             approval: None,
             imports: None,
         },
@@ -1245,6 +1390,7 @@ fn run_progress(
     chat: i64,
     folder: &Path,
     Policy {
+        retry,
         limit,
         repair,
         approval,
@@ -1268,7 +1414,7 @@ fn run_progress(
     let mut journal = Journal::recover(&path, &mut index)?;
     let mut stats = Stats::default();
     // Enumerate and check the whole selection before any upload, including the first one.
-    let local = if let Some(batch) = imports.as_deref() {
+    let mut local = if let Some(batch) = imports.as_deref() {
         let mut found = BTreeMap::new();
         for relative in batch.keys() {
             if relative.split('/').count() > 64 || !relative.split('/').all(allowed) {
@@ -1293,8 +1439,12 @@ fn run_progress(
         }
         found
     } else {
-        scan(&root, &mut stats, |_| {})?
+        scan(&root, &mut stats, false, |_| {})?
     };
+    if let Some(paths) = retry {
+        let wanted: BTreeSet<_> = paths.iter().collect();
+        local.retain(|_, item| wanted.contains(&item.relative));
+    }
     let mut oldest_edit = None;
     let mut full = repair;
     if !repair && imports.is_none() {
@@ -1347,7 +1497,8 @@ fn run_progress(
         "{TAKEN}"
     );
     let mut dirty = false;
-    let mut retry_page = false;
+    let mut retry_page = retry.is_some();
+    let mut busy = Vec::new();
     let mut published = BTreeMap::new();
     for (id, item) in local {
         tfs_telegram::transfer::check()?;
@@ -1410,10 +1561,16 @@ fn run_progress(
         } else {
             files::source(&file)
         };
-        let Ok((file, guard)) = source else {
-            stats.skipped += 1;
-            retry_page |= newer.is_some();
-            continue;
+        let (file, guard) = match files::available(source) {
+            Ok(Some(source)) => source,
+            other => {
+                if matches!(other, Ok(None)) {
+                    busy.push(relative);
+                }
+                stats.skipped += 1;
+                retry_page |= newer.is_some();
+                continue;
+            }
         };
         ensure!(
             file.starts_with(&root),
@@ -1506,6 +1663,10 @@ fn run_progress(
                 }
             }
         }
+    }
+    // A delayed send must neither download unrelated files nor consume their cursor.
+    if retry.is_some() {
+        remote.clear();
     }
     let restricted: Vec<_> = remote
         .iter()
@@ -1601,5 +1762,8 @@ fn run_progress(
     result["downloaded"] = json!(stats.downloaded);
     result["conflicts"] = json!(stats.conflicts);
     result["skipped"] = json!(stats.skipped);
+    if !busy.is_empty() {
+        result["busy"] = json!(busy);
+    }
     Ok(result)
 }

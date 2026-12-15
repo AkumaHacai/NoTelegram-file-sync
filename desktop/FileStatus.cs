@@ -102,20 +102,36 @@ public sealed partial class MainWindow
     private async void ChooseLocalFolder(object sender,RoutedEventArgs args)
     {
         if(_session==null || _busy) return;
-        if(_comparisonFolder==null)
+        if(_comparisonFolder is not {} path)
         {
-            await Run("Папка на ПК",PickComparison);
+            await Run("Сравнить с ПК",PickComparison);
             return;
         }
         var menu=new MenuFlyout();
+        menu.Items.Add(new MenuFlyoutItem{Text=DriveClient.Display(path,56),IsEnabled=false});
         AddMenu(menu,"Открыть папку",()=>Run("Открыть папку",async ()=>
-            await Launcher.LaunchFolderAsync(await StorageFolder.GetFolderFromPathAsync(_comparisonFolder!))));
-        AddMenu(menu,"Проверить изменения",()=>Run("Проверить изменения",UpdateComparison));
+            await Launcher.LaunchFolderAsync(await StorageFolder.GetFolderFromPathAsync(path))));
+        AddMenu(menu,"Сравнить ещё раз",()=>Run("Сравнить с ПК",UpdateComparison),
+            hint:T("Сравнить с папкой на ПК без отправки файлов"));
         if(_folder==null)
         {
-            if(_space==null) AddMenu(menu,"Начать синхронизацию",()=>Run("Синхронизация папки",()=>ConfirmFolder(_comparisonFolder!,direct:true)));
-            AddMenu(menu,"Выбрать папку…",()=>Run("Папка на ПК",PickComparison));
+            AddMenu(menu,"Начать синхронизацию",()=>Run("Синхронизация папки",()=>ConfirmFolder(path,direct:true)));
+            AddMenu(menu,"Выбрать папку…",()=>Run("Сравнить с ПК",PickComparison));
             AddMenu(menu,"Скрыть папку ПК",()=>{ ResetComparison(); UpdateAccount(); Filter(); return Task.CompletedTask; });
+        }
+        else
+        {
+            menu.Items.Add(new MenuFlyoutSeparator());
+            menu.Items.Add(new MenuFlyoutItem{Text=SyncFrequency(),IsEnabled=false});
+            AddMenu(menu,"Синхронизировать сейчас",()=>Run("Проверить изменения",()=>Reconcile(true)));
+            AddMenu(menu,"Работа с файлами…",OpenFileSettings);
+            AddMenu(menu,"Остановить синхронизацию",()=>
+            {
+                StopSync();
+                Filter();
+                Notify("Синхронизация остановлена.");
+                return Task.CompletedTask;
+            });
         }
         menu.ShowAt(LocalFolderButton);
     }
@@ -123,12 +139,15 @@ public sealed partial class MainWindow
     private async Task PickComparison()
     {
         if(App.Preview || App.Smoke || await PickFolderAsync() is not {} path) return;
-        if(!ExplorerIntegration.LocalPath(path) || Inside(SpaceRoot,path) || Inside(path,SpaceRoot))
+        if(!ExplorerIntegration.LocalPath(path) || Overlap(SpaceRoot,path) || CloudRoots().Any(root=>Overlap(root,path)))
             throw new InvalidOperationException("Выберите папку вне TFS Cloud.");
         var previous=_comparisonFolder;
         _comparisonFolder=path;
         try { await UpdateComparison(); }
         catch { _comparisonFolder=previous; throw; }
+        _backupsOnly=false;
+        Files.SelectedIndex=-1;
+        Filter();
         if(_comparison?.Skipped>0)
             Notify(T("Пропущено — {0}",_comparison.Skipped),InfoBarSeverity.Informational);
     }
@@ -172,12 +191,12 @@ public sealed partial class MainWindow
         {
             AddMenu(menu,"Показать в папке",()=>RevealLocal(file));
             if(_session!=null && file.Size>_session.Limit)
-                AddMenu(menu,"Начать синхронизацию",()=>Run("Синхронизация папки",()=>ConfirmFolder(_comparisonFolder!,direct:true)),_folder==null && _space==null);
+                AddMenu(menu,"Начать синхронизацию",()=>Run("Синхронизация папки",()=>ConfirmFolder(_comparisonFolder!,direct:true)),_folder==null);
             else AddMenu(menu,"Синхронизировать с NoTFS",()=>Run("Загрузить",async ()=>
                 await ConfirmUpload([await StorageFile.GetFileFromPathAsync(path)])),!file.VerifiedMatch);
         }
-        else if(!file.IsBackup && _space==null)
-            AddMenu(menu,"Папка на ПК",()=>Run("Папка на ПК",_comparisonFolder==null?PickComparison:UpdateComparison));
+        else if(!file.IsBackup)
+            AddMenu(menu,"Сравнить с ПК",()=>Run("Сравнить с ПК",_comparisonFolder==null?PickComparison:UpdateComparison));
         if(e.TryGetPosition(row,out var point)) menu.ShowAt(row,new FlyoutShowOptions{Position=point});
         else menu.ShowAt(row);
     }

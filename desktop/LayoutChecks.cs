@@ -212,10 +212,29 @@ public sealed partial class MainWindow
             throw new InvalidOperationException("Restore label clipped");
         if (!Inside(@"C:\Data", @"c:\DATA\Key.tfskey") || Inside(@"C:\Data", @"C:\Data2\Key.tfskey"))
             throw new InvalidDataException("Backup folder boundary");
-        var excluded=ExclusionList([new(".notes",true,"service"),new("journal.db",false,"excluded")]);
+        var excluded=ExclusionList([new(".notes",true,"service"),new("journal.tmp",false,"excluded")]);
+        var remember=new CheckBox();
+        var locked=BusyDialog(new(Saved,@"C:\Data","notes/report.docx",null,null),remember);
+        if(locked.PrimaryButtonText!=T("Повторить") || locked.SecondaryButtonText!=T("Ждать") ||
+           locked.CloseButtonText!=T("Пропустить") || remember.IsChecked!=false || !Locale.Known("Запомнить мой выбор"))
+            throw new InvalidDataException("Busy file dialog actions");
+        var options=new StackPanel();
+        var timer=Minutes(options,"Освобождать место в этой папке по таймеру",0,15);
+        if(timer.IsEnabled || SelectedMinutes(timer)!=0 || timer.Items.Count!=FileAutomation.Intervals.Length)
+            throw new InvalidDataException("Unexpected automatic cleanup");
+        timer.IsEnabled=true;
+        if(SelectedMinutes(timer)!=15) throw new InvalidDataException("Cleanup interval");
+        options.Measure(new Size(312,double.PositiveInfinity));
+        if(options.DesiredSize.Width>312) throw new InvalidDataException("Timer layout overflow");
         excluded.IsExpanded=true;
         if(excluded.Header is not TextBlock label || label.Text!=T("Пропущено файлов {0}, целых папок {1}",1,1))
             throw new InvalidDataException("Excluded backup items");
+        var skipped=SkippedFiles([new("work.db",false,"database")],["data/file.bin"]);
+        if(skipped.Flyout is not Flyout {Content:StackPanel summary}
+            || summary.Children.Last() is not ListView {ItemsSource:string[] paths}
+            || paths.Length!=2 || paths[0]!=@"data\file.bin"+Environment.NewLine+T("Файл занят другой программой")
+            || paths[1]!="work.db"+Environment.NewLine+T("Обнаружен журнал базы данных"))
+            throw new InvalidDataException("Skipped backup paths and reasons");
         var free=new BackupPlan(2,8_594_128_935,0,1_990_000_000,"",MaxParts:5,PremiumParts:3,PremiumLimit:3_990_000_000);
         var limits=BackupLimits(free);
         if(limits.Children.Last() is not Button {Flyout:Flyout {Content:ScrollViewer {Content:StackPanel details}}}
@@ -241,34 +260,88 @@ public sealed partial class MainWindow
         versions.SelectedIndex=1;
         if(!history.IsPrimaryButtonEnabled || history.DefaultButton!=ContentDialogButton.None)
             throw new InvalidDataException("Version selection");
-        var picker=new ComboBox();
-        var title=new TextBox();
-        var storage=StorageDialog(@"C:\Work\Фото","conflict",picker,title,new CheckBox());
-        if(picker.Items.Count!=2 || title.Text!="Фото (NoTFS)" || !storage.IsPrimaryButtonEnabled ||
-           storage.DefaultButton!=ContentDialogButton.None) throw new InvalidDataException("Folder conflict");
-        picker.SelectedIndex=1;
-        title.Text=" ";
-        if(storage.IsPrimaryButtonEnabled) throw new InvalidDataException("Empty channel name");
-        picker=new ComboBox();
-        var link=new CheckBox();
-        storage=StorageDialog(@"C:\Work\Фото","existing",picker,new TextBox(),link);
-        if(picker.SelectedIndex!=0) throw new InvalidDataException("Default storage");
-        picker.SelectedIndex=2;
-        if(storage.IsPrimaryButtonEnabled || link.Visibility!=Visibility.Visible)
-            throw new InvalidDataException("Missing folder history confirmation");
-        link.IsChecked=true;
-        if(!storage.IsPrimaryButtonEnabled) throw new InvalidDataException("Folder history confirmation");
-        picker=new ComboBox();
-        storage=StorageDialog(@"C:\Work\Фото","busy",picker,new TextBox(),new CheckBox());
-        if(picker.Items.Count!=2 || picker.SelectedIndex!=0 || storage.PrimaryButtonText!=T("Создать чат"))
-            throw new InvalidDataException("Active chat reused");
-        picker=new ComboBox();
-        storage=StorageDialog(null,"new",picker,new TextBox(),new CheckBox());
-        if(picker.Items.Count!=2 || storage.IsPrimaryButtonEnabled) throw new InvalidDataException("Create from picker");
+        CheckFolderCommands();
         _backupsOnly=false;
         Filter();
         Files.SelectedIndex = 0;
         PageRoot.UpdateLayout();
+    }
+
+    private void CheckFolderCommands()
+    {
+        const string path=@"C:\Work\Фото";
+        Target[] choices=[Saved,new(-7,"Work","group"),new(-9,"Work","private_channel"),new(10,"Invalid","group")];
+        var picker=new ComboBox();
+        var title=new TextBox();
+        var storage=StorageDialog(path,choices,picker,title,new CheckBox());
+        if(picker.Items.Count!=5 || picker.SelectedIndex!=-1 || storage.IsPrimaryButtonEnabled ||
+           title.Text!="Фото (NoTFS)" || storage.DefaultButton!=ContentDialogButton.None)
+            throw new InvalidDataException("A folder needs an explicit destination");
+        picker.SelectedIndex=1;
+        if(!storage.IsPrimaryButtonEnabled || storage.PrimaryButtonText!=T("Создать чат")) throw new InvalidDataException("Create private channel");
+        title.Text=" ";
+        if(storage.IsPrimaryButtonEnabled) throw new InvalidDataException("Empty channel name");
+        picker=new ComboBox();
+        var link=new CheckBox();
+        storage=StorageDialog(path,choices,picker,new TextBox(),link,reviewed:choices[2],state:"existing");
+        if(picker.SelectedItem is not ComboBoxItem {Tag:Target {Id:-9}} || storage.IsPrimaryButtonEnabled || link.Visibility!=Visibility.Visible)
+            throw new InvalidDataException("Missing folder history confirmation");
+        link.IsChecked=true;
+        if(!storage.IsPrimaryButtonEnabled) throw new InvalidDataException("Folder history confirmation");
+        picker.SelectedIndex=3;
+        if(!storage.IsPrimaryButtonEnabled || link.Visibility!=Visibility.Collapsed || link.IsChecked==true)
+            throw new InvalidDataException("A folder history approval leaked to another chat");
+        picker.SelectedIndex=4;
+        if(storage.IsPrimaryButtonEnabled) throw new InvalidDataException("History consent reused");
+        picker=new ComboBox();
+        storage=StorageDialog(path,choices,picker,new TextBox(),new CheckBox(),reviewed:choices[1],state:"conflict");
+        if(storage.IsPrimaryButtonEnabled) throw new InvalidDataException("Conflicting folder allowed");
+        picker.SelectedIndex=2;
+        if(!storage.IsPrimaryButtonEnabled) throw new InvalidDataException("Unrelated chat blocked");
+        _folders.Add(-7,@"C:\Existing");
+        _pendingSpaces.Add(0,new("test",0,@"C:\Cloud",true));
+        UpdateAccount();
+        UpdateSection();
+        picker=new ComboBox();
+        StorageDialog(path,choices,picker,new TextBox(),new CheckBox());
+        if(picker.Items.Count!=3 || picker.Items[2] is not ComboBoxItem {Tag:Target {Id:-9}} ||
+           new[]{SyncFolderButton,LocalFolderButton,DriveFolderButton,TreeButton,SpaceButton}.Any(b=>b.Visibility!=Visibility.Visible))
+            throw new InvalidDataException("Occupied chat offered or sidebar commands hidden");
+        picker=new ComboBox();
+        storage=StorageDialog(path,choices,picker,new TextBox(),new CheckBox(),backup:true);
+        if(picker.Items.Count!=5 || picker.SelectedItem is not ComboBoxItem {Tag:Target {Id:0}} || !storage.IsPrimaryButtonEnabled)
+            throw new InvalidDataException("Independent backups lost access to a connected chat");
+        _pendingSpaces.Clear();
+        _folders.Clear();
+        _comparisonFolder=path;
+        _backupsOnly=false;
+        UpdateAccount();
+        UpdateSection();
+        if(LocalFolderLabel.Text!=T("Сравнение") || SyncChevron.Visibility!=Visibility.Visible ||
+           SectionHint.Text!=T("Сравнение с открытым чатом. Файлы не отправляются."))
+            throw new InvalidDataException("Comparison presented as an upload");
+        _folders.Add(0,path);
+        UpdateAccount();
+        if(LocalFolderLabel.Text!=T("Синхронизация") || SyncFolderButton.Visibility!=Visibility.Visible)
+            throw new InvalidDataException("Cannot connect another folder during sync");
+        _folders.Clear();
+        ResetComparison();
+        UpdateAccount();
+        UpdateSection();
+        picker=new ComboBox();
+        storage=StorageDialog(null,[],picker,new TextBox(),new CheckBox());
+        if(picker.Items.Count!=2 || storage.IsPrimaryButtonEnabled) throw new InvalidDataException("Create from picker");
+        if(SettingsFlyout().Content is not StackPanel settings || settings.Children.Last() is not Grid {Children.Count:2})
+            throw new InvalidDataException("Settings need visible actions without scrolling");
+        var mode=settings.Children.OfType<ComboBox>().Last();
+        foreach(var index in Enumerable.Range(0,Modes.Length))
+        {
+            mode.SelectedIndex=index;
+            settings.Measure(new Size(368,double.PositiveInfinity));
+            if(settings.DesiredSize.Height>460 || !settings.Children.OfType<TextBlock>().Any(t=>t.Text.Contains(ModeDescription(Modes[index]))))
+                throw new InvalidDataException($"Settings overflow or missing description {settings.DesiredSize}");
+        }
+        App.Record($"Folder commands and settings ready {Locale.Codes[Locale.Current]} {settings.DesiredSize.Height}");
     }
 
     // Measure rendered template content, including the native ListViewItem insets.
@@ -295,11 +368,17 @@ public sealed partial class MainWindow
         Match("chat title", CenterY(FilesHeading), CenterY(TargetPicker));
         Match("chat icon", CenterY(TargetGlyph), CenterY(TargetTitle));
         Match("left rail", BoundsOf(Sidebar).Left, BoundsOf(SidebarChats).Left);
-        Match("local folder", BoundsOf(LocalFolderButton).Left, BoundsOf(DriveFolderButton).Left);
-        Match("local folder width", BoundsOf(LocalFolderButton).Width, BoundsOf(DriveFolderButton).Width);
-        if (BoundsOf(LocalFolderButton).Top < BoundsOf(SpaceButton).Bottom ||
-            BoundsOf(LocalFolderButton).Bottom > BoundsOf(DriveFolderButton).Top)
-            throw new InvalidOperationException("Local folder command overlaps another sidebar action");
+        var previous=BoundsOf(SidebarChats);
+        foreach(var button in new[]{SyncFolderButton,TreeButton,SpaceButton,DriveFolderButton,ManagerSettings})
+        {
+            var bounds=BoundsOf(button);
+            Match(button.Name+" left",bounds.Left,BoundsOf(SidebarChats).Left);
+            Match(button.Name+" width",bounds.Width,BoundsOf(SidebarChats).Width);
+            if(bounds.Top<previous.Bottom || bounds.Height<1 ||
+               button.Content is not StackPanel rowContent || rowContent.Children.OfType<TextBlock>().Any(t=>t.IsTextTrimmed))
+                throw new InvalidOperationException($"Sidebar command hidden or clipped: {button.Name}");
+            previous=bounds;
+        }
         Match("action buttons", CenterY(SaveButton), CenterY(OpenButton));
         Match("selection", BoundsOf(SelectionPanel).Right, BoundsOf(Files).Right + 8);
         var date = BoundsOf(DateHeading);
@@ -331,7 +410,7 @@ public sealed partial class MainWindow
         Match("footer", BoundsOf(RefreshButton).Right + 4, BoundsOf(ClearSelectionButton).Right);
         if (Search.ActualWidth < 150 || Files.ActualHeight < 120 || SidebarChats.ActualHeight < 96)
             throw new InvalidOperationException("Insufficient space for file manager");
-        Match("sync with title",CenterY(TargetTitle),CenterY(SyncFolderButton));
+        Match("local folder with title",CenterY(TargetTitle),CenterY(LocalFolderButton));
         foreach (var button in new[] { RefreshButton, UploadButton })
         {
             Match(button.Name + " top", BoundsOf(Search).Top, BoundsOf(button).Top);

@@ -123,20 +123,18 @@ enum Request {
         chat: i64,
         folder: PathBuf,
     },
-    Sync {
-        chat: i64,
-        folder: PathBuf,
-        #[serde(default)]
-        repair: bool,
-        approval: Option<String>,
-    },
+    Sync(sync::Request),
     BackupPlan {
         chat: i64,
         folder: PathBuf,
+        #[serde(default)]
+        live_sqlite: bool,
     },
     Backup {
         chat: i64,
         folder: PathBuf,
+        #[serde(default)]
+        live_sqlite: bool,
         key: PathBuf,
         #[serde(default)]
         key_mode: backup::key::KeyMode,
@@ -273,7 +271,7 @@ impl Request {
             | Self::CloudStage { chat, .. }
             | Self::CloudPut { chat, .. }
             | Self::CloudRelease { chat, .. }
-            | Self::Sync { chat, .. } => Some(*chat),
+            | Self::Sync(sync::Request { chat, .. }) => Some(*chat),
             _ => None,
         }
     }
@@ -299,7 +297,7 @@ impl Request {
             | Self::RestoreBackup { chat, .. }
             | Self::CompareFolder { chat, .. }
             | Self::FolderStatus { chat, .. }
-            | Self::Sync { chat, .. } => {
+            | Self::Sync(sync::Request { chat, .. }) => {
                 ensure!(*chat <= 0 && *chat == active, "Выберите чат заново");
             }
             _ => {}
@@ -448,9 +446,14 @@ impl Library {
                 };
                 Ok(json!({"ok":true,"id":target.id,"title":target.title,"kind":target.kind}))
             }
-            Request::BackupPlan { chat, folder } => {
+            Request::BackupPlan {
+                chat,
+                folder,
+                live_sqlite,
+            } => {
                 session.drive_validate_target()?;
                 let job = backup::Job {
+                    live_sqlite,
                     profile: profile.path(),
                     account: session.user_id(),
                     chat,
@@ -468,6 +471,7 @@ impl Library {
             Request::Backup {
                 chat,
                 folder,
+                live_sqlite,
                 key,
                 key_mode,
                 passphrase,
@@ -476,6 +480,7 @@ impl Library {
                 let key = key_mode.select(key, passphrase)?;
                 session.drive_validate_target()?;
                 let job = backup::Job {
+                    live_sqlite,
                     profile: profile.path(),
                     account: session.user_id(),
                     chat,
@@ -503,6 +508,7 @@ impl Library {
                 let root = session.drive_info(id)?;
                 self.check(&root)?;
                 let job = backup::Job {
+                    live_sqlite: false,
                     profile: profile.path(),
                     account: session.user_id(),
                     chat,
@@ -541,27 +547,9 @@ impl Library {
                     report,
                 )
             }
-            Request::Sync {
-                approval,
-                chat,
-                folder,
-                repair,
-            } => {
+            Request::Sync(request) => {
                 session.drive_validate_target()?;
-                let folder = files::selection(&folder)?;
-                ensure!(
-                    folder.is_dir() && folder.parent().is_some(),
-                    "Выберите папку"
-                );
-                sync::reconcile(
-                    session,
-                    profile.path(),
-                    chat,
-                    &folder,
-                    repair,
-                    approval.as_deref(),
-                    report,
-                )
+                sync::reconcile(session, profile.path(), request, report)
             }
             Request::List { before, query, .. } => {
                 let query = query.trim();

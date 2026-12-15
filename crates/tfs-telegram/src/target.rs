@@ -22,8 +22,7 @@ fn saved_target() -> DriveTarget {
     }
 }
 
-// Administrators and current owners can post documents in ordinary groups.
-// Default member permissions don't prove this user's role or posting identity.
+// Channel administrators need a separate posting right.
 fn manages_group(group: &Value) -> bool {
     let status = &group["status"];
     match kind(status) {
@@ -31,6 +30,7 @@ fn manages_group(group: &Value) -> bool {
         "chatMemberStatusAdministrator" => {
             kind(&status["rights"]) == "chatAdministratorRights"
                 && status["rights"]["is_anonymous"] == false
+                && (group["is_channel"] != true || status["rights"]["can_post_messages"] == true)
         }
         _ => false,
     }
@@ -48,16 +48,20 @@ fn allowed(group: &Value, read_only: bool) -> bool {
             }
 }
 
-fn private_owner(group: &Value) -> bool {
+fn is_private(group: &Value) -> bool {
     let names = &group["usernames"];
-    kind(&group["status"]) == "chatMemberStatusCreator"
-        && group["status"]["is_member"] == true
-        && group["has_location"] == false
+    group["has_location"] == false
         && group["has_linked_chat"] == false
         && (names.is_null()
             || names["active_usernames"]
                 .as_array()
                 .is_some_and(Vec::is_empty))
+}
+
+fn private_owner(group: &Value) -> bool {
+    kind(&group["status"]) == "chatMemberStatusCreator"
+        && group["status"]["is_member"] == true
+        && is_private(group)
 }
 
 impl Session {
@@ -128,12 +132,11 @@ impl Session {
                     "{SETUP}"
                 );
             }
-        } else {
-            std::fs::File::create_new(self.private_marker(id))
-                .context(SETUP)?
-                .sync_all()
-                .context(SETUP)?;
         }
+        std::fs::File::create_new(self.private_marker(id))
+            .context(SETUP)?
+            .sync_all()
+            .context(SETUP)?;
         let target = self.check_target(id).context(SETUP)?;
         ensure!(
             target.title == title
@@ -228,12 +231,15 @@ impl Session {
                     || !group["restriction_info"].is_null()
                     || !channel && !allowed(&group, read_only)
                     || channel
-                        && (group["sign_messages"] != true || group["show_message_sender"] != true)
-                    || (channel || self.private_marker(id).try_exists()?) && !private_owner(&group)
+                        && (!is_private(&group)
+                            || !manages_group(&group)
+                            || group["sign_messages"] != true
+                            || group["show_message_sender"] != true)
+                    || self.private_marker(id).try_exists()? && !private_owner(&group)
                 {
                     return Ok(None);
                 }
-                channel || manages_group(&group)
+                manages_group(&group)
             }
             _ => return Ok(None),
         };

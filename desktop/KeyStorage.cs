@@ -36,30 +36,43 @@ public sealed partial class MainWindow
 
     private void KeySettings(object sender, RoutedEventArgs e)
     {
-        if(sender is not FrameworkElement anchor) return;
-        var panel = new StackPanel { Spacing = 12,Width=368,FlowDirection=Manager.FlowDirection };
+        if(sender is FrameworkElement anchor) SettingsFlyout().ShowAt(anchor);
+    }
+
+    private Flyout SettingsFlyout()
+    {
+        var panel = new StackPanel { Spacing = 8,Width=368,FlowDirection=Manager.FlowDirection };
         panel.Children.Add(new TextBlock{Text=T("Настройки"),FontSize=20,FontWeight=Microsoft.UI.Text.FontWeights.SemiBold});
-        var language=new ComboBox { Header=T("Язык"),ItemsSource=LanguagePicker.ItemsSource,SelectedIndex=Locale.Current,
+        var language=new ComboBox { ItemsSource=LanguagePicker.ItemsSource,SelectedIndex=Locale.Current,
             HorizontalAlignment=HorizontalAlignment.Stretch,HorizontalContentAlignment=HorizontalAlignment.Stretch };
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(language,T("Язык"));
+        ToolTipService.SetToolTip(language,T("Язык"));
         var tips=new CheckBox { Content=T("Показывать подсказки"),IsChecked=_showTips };
-        panel.Children.Add(language);
-        panel.Children.Add(tips);
-        panel.Children.Add(Note(T("Где хранить ключи новых копий?"),true));
-        var buttons = new List<RadioButton>();
-        foreach (string mode in Modes)
+        var general=new Grid{ColumnSpacing=12};
+        general.ColumnDefinitions.Add(new ColumnDefinition());
+        general.ColumnDefinitions.Add(new ColumnDefinition{Width=GridLength.Auto});
+        Grid.SetColumn(tips,1);
+        general.Children.Add(language);
+        general.Children.Add(tips);
+        panel.Children.Add(general);
+        var files=new Button {Content=T("Работа с файлами…"),HorizontalAlignment=HorizontalAlignment.Stretch};
+        var mode=new ComboBox {Header=T("Где хранить ключи новых копий?"),ItemsSource=Modes.Select(ModeText).ToArray(),
+            SelectedIndex=Array.IndexOf(Modes,_keyMode),HorizontalAlignment=HorizontalAlignment.Stretch};
+        panel.Children.Add(mode);
+        var detail=Note("");
+        detail.FontSize=13;
+        panel.Children.Add(detail);
+        void ExplainKey()
         {
-            var body = new StackPanel { Spacing = 3, MaxWidth = 390 };
-            body.Children.Add(Note(ModeText(mode),true));
-            var detail = Note(ModeDescription(mode));
-            detail.FontSize = 13;
-            detail.Opacity = .82;
-            body.Children.Add(detail);
-            var button = new RadioButton { GroupName="BackupKeyMode", Content = body, IsChecked = mode == _keyMode };
-            Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(button,ModeText(mode));
-            panel.Children.Add(button);
-            buttons.Add(button);
+            if(mode.SelectedIndex<0) return;
+            detail.Text=ModeDescription(Modes[mode.SelectedIndex])+(mode.SelectedIndex==0 ? "" :
+                " "+T("Для ключей в Telegram нужен отдельный пароль. TFS его не хранит."));
         }
-        panel.Children.Add(Note(T("Для ключей в Telegram нужен отдельный пароль. TFS его не хранит.")));
+        mode.SelectionChanged+=(_,_)=>ExplainKey();
+        ExplainKey();
+        var popup=new Flyout{Content=panel};
+        panel.Children.Add(files);
+        panel.Children.Add(UpdateSettingsControl(popup));
         var actionStyle=(Style)Application.Current.Resources["ManagerCommand"];
         var apply=new Button{Content=T("Применить"),Style=actionStyle,FontWeight=Microsoft.UI.Text.FontWeights.SemiBold};
         var cancel=new Button{Content=T("Отмена"),Style=actionStyle};
@@ -72,15 +85,14 @@ public sealed partial class MainWindow
         actions.Children.Add(apply);
         actions.Children.Add(cancel);
         panel.Children.Add(actions);
-        var popup=new Flyout{Content=new ScrollViewer{MaxHeight=Math.Min(510,PageRoot.XamlRoot.Size.Height-80),Content=panel,
-            HorizontalScrollBarVisibility=ScrollBarVisibility.Disabled,Padding=new Thickness(0,0,10,0)}};
-        panel.Children.Add(UpdateSettingsControl(popup));
+        files.IsEnabled=!_busy;
+        files.Click+=async (_,_)=>{ popup.Hide(); await OpenFileSettings(); };
         cancel.Click+=(_,_)=>popup.Hide();
         apply.Click+=(_,_)=>
         {
             try
             {
-                var choice = Modes[buttons.FindIndex(b=>b.IsChecked == true)];
+                var choice = Modes[mode.SelectedIndex];
                 if (!App.Preview && !App.Smoke)
                 {
                     Directory.CreateDirectory(PreferencesDirectory);
@@ -96,7 +108,7 @@ public sealed partial class MainWindow
             }
             catch(Exception ex) { popup.Hide(); Notify(ErrorMessage(ex),InfoBarSeverity.Error); }
         };
-        popup.ShowAt(anchor);
+        return popup;
     }
 
     // Only the storage mode is a preference. Passwords live in the active dialog.

@@ -319,6 +319,9 @@ fn create_private_then_select_and_send_as_account_only() -> Result<()> {
         }
         let mut public = owner.clone();
         public["usernames"] = json!({"active_usernames":["published"]});
+        let mut transferred = owner.clone();
+        transferred["status"] = admin()["status"].clone();
+        transferred["status"]["rights"]["can_post_messages"] = json!(true);
         let mut sent_post = post();
         sent_post["is_channel_post"] = json!(channel);
         replies.extend([
@@ -334,8 +337,10 @@ fn create_private_then_select_and_send_as_account_only() -> Result<()> {
             chat.clone(),
             owner,
             sent_post,
-            chat,
+            chat.clone(),
             public,
+            chat,
+            transferred,
         ]);
         let (mut client, sent) = fake(replies);
         client.cache = dir.path().join("cache");
@@ -367,11 +372,47 @@ fn create_private_then_select_and_send_as_account_only() -> Result<()> {
         assert!(file.mine);
         assert_eq!(client.drive_info(77)?, file);
         assert!(client.drive_validate_target().is_err());
+        assert!(client.drive_validate_target().is_err());
         let requests = sent.borrow();
         let mut writes = requests.iter().filter(|q| kind(q) == "sendMessage");
         assert_eq!(writes.next().unwrap()["chat_id"], GROUP);
         assert!(writes.next().is_none());
     }
+    Ok(())
+}
+
+#[test]
+fn existing_private_channel_requires_posting_as_self_and_rechecks_rights() -> Result<()> {
+    let (chat, mut group) = private_chat(true);
+    group["status"] = admin()["status"].clone();
+    group["status"]["rights"]["can_post_messages"] = json!(true);
+    let mut revoked = group.clone();
+    revoked["status"]["rights"]["can_post_messages"] = json!(false);
+    let mut public = group.clone();
+    public["usernames"] = json!({"active_usernames":["published"]});
+    let mut anonymous = group.clone();
+    anonymous["status"]["rights"]["is_anonymous"] = json!(true);
+    let (mut client, sent) = fake(vec![
+        chat.clone(),
+        group.clone(),
+        chat.clone(),
+        revoked,
+        chat.clone(),
+        public,
+        chat,
+        anonymous,
+    ]);
+    let dir = tempfile::tempdir()?;
+    client.cache = dir.path().join("cache");
+    assert_eq!(client.drive_select(GROUP)?.kind, "private_channel");
+    assert!(client.drive_validate_target().is_err());
+    assert!(client.drive_select(GROUP).is_err());
+    assert!(client.drive_select(GROUP).is_err());
+    assert!(
+        sent.borrow()
+            .iter()
+            .all(|q| matches!(kind(q), "getChat" | "getSupergroup"))
+    );
     Ok(())
 }
 
