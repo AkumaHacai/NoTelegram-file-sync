@@ -12,7 +12,7 @@ use std::{
 };
 use tfs_agent::{Item, Restore};
 use tfs_archive::{BACKUP_CATALOG_OVERHEAD, BACKUP_OVERHEAD, BLOCK_SIZE, BackupCodec};
-use tfs_telegram::{DriveFile, Session};
+use tfs_telegram::{DriveFile, PREMIUM_LIMIT, Session};
 
 pub(super) mod key;
 #[cfg(test)]
@@ -22,7 +22,6 @@ mod restore;
 mod tests;
 
 const MAX_CATALOG: usize = 64 * 1024 * 1024;
-const MAX_VOLUME: u64 = 3_990_000_000;
 const INVALID: &str = "Копия повреждена или неполна. Восстановление отменено.";
 const CHANGED: &str = "Папка или лимит изменились. Проверьте состав копии заново.";
 const KEY: &str = "Выберите новый ключ .tfskey вне исходной папки.";
@@ -152,13 +151,39 @@ struct Plan {
     items: Vec<Item>,
     counts: Counts,
     token: String,
+    exclusions: Vec<sync::Exclusion>,
+}
+
+// Compression can only shrink records. Use the same whole-block boundaries as create.
+fn max_parts(items: &[Item], limit: u64) -> u64 {
+    let mut parts = 0;
+    let mut remaining = 0;
+    for item in items {
+        let mut left = item.size;
+        while left > 0 {
+            let n = left.min(BLOCK_SIZE as u64);
+            let stored = n + BACKUP_OVERHEAD as u64;
+            if stored > remaining {
+                parts += 1;
+                remaining = limit;
+            }
+            remaining -= stored;
+            left -= n;
+        }
+    }
+    parts
 }
 
 impl Job<'_> {
     fn scan(&self, folder: &Path) -> Result<Plan> {
+        ensure!(
+            (BLOCK_SIZE as u64 + BACKUP_OVERHEAD as u64..=PREMIUM_LIMIT).contains(&self.limit),
+            "{CHANGED}"
+        );
         let root = sync::checked_root(folder, self.profile, self.account)?;
         let _pin = sync::pin(&root)?;
-        let (items, skipped) = sync::backup_items(&root)?;
+        let (items, exclusions) = sync::backup_items(&root)?;
+        let skipped = exclusions.len() as u64;
         ensure!(
             !items.is_empty(),
             "В папке нет доступных данных для Backup."
@@ -173,7 +198,7 @@ impl Job<'_> {
             self.chat,
             self.limit,
             &root,
-            skipped,
+            &exclusions,
         ))?);
         let mut estimate: u64 = 1024;
         for item in &items {
@@ -195,14 +220,23 @@ impl Job<'_> {
             items,
             counts,
             token: digest.finalize().to_hex().to_string(),
+            exclusions,
         })
     }
 
     pub(super) fn preview(&self, folder: &Path) -> Result<Value> {
         let plan = self.scan(folder)?;
+        let parts = max_parts(&plan.items, self.limit);
+        let premium = self.limit == PREMIUM_LIMIT;
+        let premium_parts = if !premium && parts > 1 {
+            max_parts(&plan.items, PREMIUM_LIMIT)
+        } else {
+            parts
+        };
         Ok(
             json!({"ok":true,"files":plan.counts.files,"bytes":plan.counts.bytes,
-            "skipped":plan.counts.skipped,"limit":self.limit,"token":plan.token}),
+            "premium":premium,"maxParts":parts,"premiumParts":premium_parts,
+            "skipped":plan.counts.skipped,"exclusions":plan.exclusions,"limit":self.limit,"token":plan.token}),
         )
     }
 
@@ -217,10 +251,6 @@ impl Job<'_> {
         let plan = self.scan(folder)?;
         ensure!(token == plan.token, "{CHANGED}");
         let _pin = sync::pin(&plan.root)?;
-        ensure!(
-            (BLOCK_SIZE as u64 + BACKUP_OVERHEAD as u64..=MAX_VOLUME).contains(&self.limit),
-            "{CHANGED}"
-        );
         let reserve = plan.counts.bytes.saturating_add(
             (plan.counts.bytes / BLOCK_SIZE as u64 + plan.counts.files) * BACKUP_OVERHEAD as u64,
         );
@@ -234,7 +264,7 @@ impl Job<'_> {
             chat: self.chat,
             tag,
             skipped: plan.counts.skipped,
-            entries: Vec::new(),
+            entries: Vec::with_capacity(plan.items.len()),
             parts: Vec::new(),
         };
         let mut counts = Counts {
@@ -244,6 +274,7 @@ impl Job<'_> {
         let mut volume: Option<File> = None;
         let mut used = 0u64;
         let mut buffer = vec![0u8; BLOCK_SIZE];
+        let mut record = Vec::new();
         counts.emit(report, "pack")?;
         for item in &plan.items {
             checkpoint()?;
@@ -267,7 +298,7 @@ impl Job<'_> {
                         );
                     }
                     let data = &buffer[..n];
-                    let record = codec.encode(data)?;
+                    codec.encode_into(data, &mut record)?;
                     let stored = record.len() as u64;
                     ensure!(
                         stored <= self.limit && stored <= (n + BACKUP_OVERHEAD) as u64,

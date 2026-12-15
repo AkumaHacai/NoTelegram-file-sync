@@ -32,8 +32,19 @@ if(OperatingSystem.IsWindows())
     foreach(var dir in new[]{@"C:\Users\Alice\Documents",@"D:\Windows 11",@"C:\Program Files Backup",@"C:\Data\Windows"})
         Check(!FolderSafety.Protected(dir));
     var chosen=Directory.CreateTempSubdirectory("tfs-selection-");
-    try { FolderSafety.Require(chosen.FullName); }
-    finally { chosen.Delete(); }
+    try
+    {
+        FolderSafety.Require(chosen.FullName);
+        var nested=chosen.CreateSubdirectory("nested").FullName;
+        var sibling=chosen.CreateSubdirectory("nested2").FullName;
+        Check(FolderSafety.OtherChat(nested,0,[])==null);
+        Check(FolderSafety.OtherChat(nested,0,[(-7,chosen.FullName)])==-7);
+        Check(FolderSafety.OtherChat(nested,-7,[(-7,chosen.FullName)])==null);
+        Check(FolderSafety.OtherChat(nested,0,[(-8,sibling)])==null);
+        Check(FolderSafety.OtherChat(nested,-7,[(0,nested)])==0);
+    }
+    finally { chosen.Delete(true); }
+    Console.WriteLine("Passed: export into a linked folder identifies the other chat, including queued binding changes and Saved Messages.");
     Console.WriteLine("Passed: system folders, profile roots, drive roots, aliases and normal user folders.");
 }
 
@@ -200,7 +211,7 @@ Check(!session.Premium);
 using var operations = new StringWriter();
 using var backups = new DriveClient(new StringReader("""
     {"ok":true,"account":42,"limit":3990000000,"premium":true}
-    {"ok":true,"files":2,"bytes":8594128935,"skipped":1,"limit":3990000000,"token":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"}
+    {"ok":true,"files":2,"bytes":8594128935,"skipped":1,"exclusions":[{"path":".notes","directory":true,"reason":"service"}],"limit":3990000000,"premium":true,"maxParts":3,"premiumParts":3,"token":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"}
     {"event":"backup","stage":"pack","files":0,"bytes":0,"parts":0}
     {"event":"backup","stage":"upload","files":2,"bytes":8594128935,"parts":3}
     {"ok":true,"files":2,"bytes":8594128935,"parts":3,"skipped":1,"stored":8200000300,"catalog":"Backup-demo.tfsbackup"}
@@ -214,10 +225,37 @@ Check(premium.Premium && premium.Limit == 3990000000);
 const string folderPath = @"C:\Test";
 const string keyPath = @"C:\Keys\backup.tfskey";
 var plan = await backups.PlanBackupAsync(folderPath, -9);
+Check(plan.Exclusions is [{Path:".notes",Directory:true,Reason:"service"}]);
 Check(plan.Bytes == 8594128935 && plan.Limit == premium.Limit);
+Check(plan.Premium && plan.MaxParts==3 && !plan.ComparePremium);
+using(var ordinary=new DriveClient(new StringReader("""
+    {"ok":true,"files":2,"bytes":8594128935,"skipped":0,"limit":1990000000,"premium":false,"maxParts":5,"premiumParts":3,"premiumLimit":3990000000,"token":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"}
+    """),new StringWriter()))
+{
+    var free=await ordinary.PlanBackupAsync(folderPath,0);
+    Check(free.ComparePremium && free.MaxParts==5 && free.PremiumParts==3);
+    Check(!(free with {PremiumLimit=0}).ComparePremium);
+    Check(!(free with {MaxParts=1,PremiumParts=1}).ComparePremium);
+    Check(!(free with {Premium=true}).ComparePremium);
+}
 var updates = new List<BackupProgress>();
 var snapshot = await backups.BackupAsync(folderPath,keyPath,-9,plan.Token,updates.Add);
 var restored = await backups.RestoreBackupAsync(101,keyPath,@"C:\New",-9,updates.Add);
+foreach(bool approve in new[]{false,true})
+{
+    var pipe=new StringWriter();
+    var receipt=new string('b',64);
+    var test=new DriveClient(new StringReader(JsonSerializer.Serialize(new{ok=true,restricted=new[]{"sample.xll"},token=receipt})+"\n"+
+        JsonSerializer.Serialize(new{ok=true,files=1,bytes=11,parts=1,skipped=0,catalog="test.tfsbackup",declined=approve?0:1})+"\n"),pipe);
+    var reply=await test.RestoreBackupAsync(101,keyPath,@"C:\New",-9,_=>{},confirm:paths=>
+    {
+        Check(paths.SequenceEqual(["sample.xll"]));
+        return Task.FromResult(approve);
+    });
+    Check(reply.Declined==(approve?0:1));
+    var decision=JsonSerializer.Deserialize<JsonElement>(pipe.ToString().Trim().Split('\n').Last()).GetProperty("decision");
+    Check(decision.GetProperty("token").GetString()==receipt && decision.GetProperty("allow").GetBoolean()==approve);
+}
 Check(snapshot == restored && snapshot.Stored==8200000300 && restored.Parts == 3 && restored.Bytes == plan.Bytes);
 Check(updates.Select(p=>p.Stage).SequenceEqual(["pack","upload","download","restore"]));
 Check(updates.Last().Bytes == 8589934592);

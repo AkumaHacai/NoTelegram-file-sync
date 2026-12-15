@@ -1,6 +1,6 @@
 use super::*;
 
-const PREMIUM_LIMIT: u64 = 3_990_000_000;
+use tfs_telegram::FREE_LIMIT;
 const LARGE_SIZE: u64 = (8 << 30) + (4 << 20);
 const SMALL: &[u8] = b"small file after the multi-volume file\n";
 
@@ -84,7 +84,7 @@ fn digest(path: &Path) -> Result<blake3::Hash> {
 #[ignore = "requires 21 GiB free in the temporary directory and hard link support; use --release"]
 fn backup_over_8_gib() -> Result<()> {
     let (limit, expected_parts) = if std::env::var_os("TFS_TEST_FREE").is_some() {
-        (1_990_000_000, 5)
+        (FREE_LIMIT, 5)
     } else {
         (PREMIUM_LIMIT, 3)
     };
@@ -116,7 +116,11 @@ fn backup_over_8_gib() -> Result<()> {
     let total = LARGE_SIZE + SMALL.len() as u64;
     assert_eq!(preview["files"], 2);
     assert_eq!(preview["bytes"], total);
+    assert_eq!(preview["maxParts"], expected_parts);
+    assert_eq!(preview["premiumParts"], 3);
+    assert_eq!(preview["premium"], limit == PREMIUM_LIMIT);
     let token = preview["token"].as_str().context("preview token")?;
+    let start = std::time::Instant::now();
     let (created, _) = job.create(
         &mut transport,
         &folder,
@@ -124,6 +128,7 @@ fn backup_over_8_gib() -> Result<()> {
         token,
         &mut |_| Ok(()),
     )?;
+    eprintln!("create {} ms", start.elapsed().as_millis());
     let (catalog, parts) = transport
         .documents
         .split_last()
@@ -147,13 +152,22 @@ fn backup_over_8_gib() -> Result<()> {
     // both originals, and they need not occupy space during reconstruction.
     fs::remove_file(source)?;
     fs::remove_file(folder.join("small.txt"))?;
-    job.restore(
+    let start = std::time::Instant::now();
+    let restored = Job {
+        limit: FREE_LIMIT,
+        ..job
+    }
+    .restore(
         &mut transport,
         &catalog,
         key::Key::Local(key),
         &dest,
+        None,
         &mut |_| Ok(()),
     )?;
+    eprintln!("restore {} ms", start.elapsed().as_millis());
+    assert_eq!(restored["parts"], expected_parts);
+    assert_eq!(restored["bytes"], total);
     assert_eq!(digest(&dest.join("large.bin"))?, expected);
     assert_eq!(fs::read(dest.join("small.txt"))?, SMALL);
     Ok(())
@@ -216,6 +230,7 @@ fn local_snapshot_round_trip() -> Result<()> {
         &catalog,
         key::Key::Local(key),
         &dest,
+        None,
         &mut |_| Ok(()),
     )?;
     assert_eq!(restored, created);

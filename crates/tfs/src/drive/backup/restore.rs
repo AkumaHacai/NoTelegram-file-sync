@@ -12,7 +12,7 @@ impl Catalog {
             ensure!(
                 part.id > 0
                     && ids.insert(part.id)
-                    && (1..=MAX_VOLUME).contains(&part.size)
+                    && (1..=PREMIUM_LIMIT).contains(&part.size)
                     && !part.uid.is_empty()
                     && part.uid.len() <= 512,
                 "{INVALID}"
@@ -73,6 +73,7 @@ impl Job<'_> {
         root: &DriveFile,
         key: key::Key,
         dest: &Path,
+        decision: Option<super::super::Decision>,
         report: &mut Report<'_>,
     ) -> Result<Value> {
         ensure!(
@@ -94,9 +95,8 @@ impl Job<'_> {
         checkpoint()?;
         transport.download(root, &path).context(INVALID)?;
         ensure!(fs::metadata(&path)?.len() == root.size, "{INVALID}");
-        let catalog: Catalog =
-            serde_json::from_slice(&codec.open_catalog(&fs::read(&path)?).context(WRONG_KEY)?)
-                .context(INVALID)?;
+        let raw = codec.open_catalog(&fs::read(&path)?).context(WRONG_KEY)?;
+        let catalog: Catalog = serde_json::from_slice(&raw).context(INVALID)?;
         ensure!(
             catalog.account == self.account
                 && catalog.chat == self.chat
@@ -106,19 +106,48 @@ impl Job<'_> {
             "{TARGET}"
         );
         let total = catalog.validate()?;
+        let restricted = catalog
+            .entries
+            .iter()
+            .filter(|e| super::super::cloud::restricted_path(&e.path))
+            .map(|e| e.path.as_str())
+            .collect::<HashSet<_>>();
+        let skip = if restricted.is_empty() {
+            false
+        } else {
+            let token = blake3::hash(&raw).to_string();
+            let Some(answer) = decision else {
+                return Ok(json!({"ok":true,"restricted":restricted,"token":token}));
+            };
+            ensure!(answer.token == token, "{TARGET}");
+            !answer.allow
+        };
+        drop(raw);
         tfs_agent::check_space(parent, total).context(SPACE)?;
         counts.skipped = catalog.skipped;
         let stage = Restore::new(&dest)?;
         let part_path = tmp.path().join("volume");
         let mut reader: Option<BufReader<File>> = None;
         let mut remaining = 0u64;
+        let mut declined = 0;
+        let mut omitted = 0;
+        let mut buf = Vec::new();
         for entry in &catalog.entries {
             checkpoint()?;
+            let exclude = skip && restricted.contains(entry.path.as_str());
             if entry.directory {
-                stage.mkdir(&entry.path)?;
+                if !exclude {
+                    stage.mkdir(&entry.path)?;
+                }
                 continue;
             }
-            let mut out = stage.create(&entry.path)?;
+            let mut out = if exclude {
+                declined += 1;
+                omitted += entry.size;
+                None
+            } else {
+                Some(stage.create(&entry.path)?)
+            };
             let mut left = entry.size;
             for block in &entry.blocks {
                 checkpoint()?;
@@ -149,14 +178,16 @@ impl Job<'_> {
                     counts.emit(report, "restore")?;
                 }
                 let n = left.min(BLOCK_SIZE as u64);
-                let mut buf = vec![0u8; block.stored as usize];
+                buf.resize(block.stored as usize, 0);
                 reader
                     .as_mut()
                     .context(INVALID)?
                     .read_exact(&mut buf)
                     .context(INVALID)?;
-                let data = codec.decode(&buf, &block.hash, n as u32).context(INVALID)?;
-                out.write_all(&data).context(SPACE)?;
+                buf = codec.decode(buf, &block.hash, n as u32).context(INVALID)?;
+                if let Some(output) = out.as_mut() {
+                    output.write_all(&buf).context(SPACE)?;
+                }
                 remaining -= block.stored as u64;
                 left -= n;
                 counts.bytes += n;
@@ -164,13 +195,19 @@ impl Job<'_> {
                     counts.emit(report, "restore")?;
                 }
             }
-            out.sync_all()?;
-            counts.files += 1;
+            if let Some(output) = out {
+                output.sync_all()?;
+                counts.files += 1;
+            }
         }
         ensure!(counts.bytes == total && remaining == 0, "{INVALID}");
         checkpoint()?;
         stage.commit()?;
+        counts.bytes -= omitted;
         let mut result = counts.result(&catalog, root.size);
+        if declined > 0 {
+            result["declined"] = json!(declined);
+        }
         result["catalog"] = json!(root.name);
         Ok(result)
     }

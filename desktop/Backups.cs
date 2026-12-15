@@ -167,6 +167,101 @@ public sealed partial class MainWindow
             job=>PrepareBackup(source,target,description,job));
     }
 
+    private static Expander ExclusionList(BackupExclusion[] items)
+    {
+        int folders=items.Count(e=>e.Directory);
+        var list=new ListView {SelectionMode=ListViewSelectionMode.None,MaxHeight=156,
+            FlowDirection=FlowDirection.LeftToRight};
+        ScrollViewer.SetHorizontalScrollMode(list,ScrollMode.Enabled);
+        ScrollViewer.SetHorizontalScrollBarVisibility(list,ScrollBarVisibility.Auto);
+        var title=T("Пропущено файлов {0}, целых папок {1}",items.Length-folders,folders);
+        AutomationProperties.SetName(list,title);
+        var details=new Expander{Header=Note(title),Content=list,
+            HorizontalAlignment=HorizontalAlignment.Stretch,HorizontalContentAlignment=HorizontalAlignment.Stretch};
+        details.Expanding+=(_,_)=>list.ItemsSource??=items.Select(e=>
+        {
+            string reason=T(e.Reason switch
+            {
+                "name"=>"Недопустимое имя для Windows",
+                "service"=>"Служебное имя",
+                "attributes"=>"Скрытый или системный объект",
+                "depth"=>"Более 64 уровней вложенности",
+                _=>"Имя или тип исключён правилами копирования"
+            });
+            return e.Path.Replace('/','\\')+(e.Directory?"\\":"")+Environment.NewLine+reason;
+        }).ToArray();
+        return details;
+    }
+
+    private StackPanel BackupLimits(BackupPlan plan)
+    {
+        var panel=new StackPanel {Spacing=4};
+        if(plan.MaxParts==0)
+        {
+            panel.Children.Add(Note(T("Для пустых файлов и папок достаточно каталога копии.")));
+            return panel;
+        }
+        var account=plan.Premium ? "Telegram Premium" : T("Обычный аккаунт Telegram");
+        panel.Children.Add(Note(T("{0}. До {1} на часть.",account,DriveFile.Bytes(plan.Limit))));
+        if(plan.MaxParts==1) return panel;
+        panel.Children.Add(Note(T("NoTFS автоматически разделит архив на части. Их будет не больше {0}.",plan.MaxParts)));
+        if(!plan.ComparePremium || !_showTips) return panel;
+
+        var title=T("Сравнить с Telegram Premium");
+        var label=new StackPanel {Orientation=Orientation.Horizontal,Spacing=8};
+        label.Children.Add(PremiumStar(16));
+        label.Children.Add(Note(title));
+        var compare=new Button {Content=label,Margin=new Thickness(0,4,0,0)};
+        AutomationProperties.SetName(compare,title);
+        compare.Flyout=new Flyout {Content=PremiumDetails(plan)};
+        panel.Children.Add(compare);
+        return panel;
+    }
+
+    private FrameworkElement PremiumStar(double size)
+    {
+        var star=(FrameworkElement)((DataTemplate)PageRoot.Resources["PremiumStar"]).LoadContent();
+        star.Width=star.Height=size;
+        star.HorizontalAlignment=HorizontalAlignment.Center;
+        return star;
+    }
+
+    private ScrollViewer PremiumDetails(BackupPlan plan)
+    {
+        var body=new StackPanel {Spacing=12,Width=312,FlowDirection=Manager.FlowDirection};
+        body.Children.Add(PremiumStar(56));
+        body.Children.Add(new TextBlock {Text="Telegram Premium",FontSize=21,FontWeight=FontWeights.SemiBold,
+            TextAlignment=TextAlignment.Center,TextWrapping=TextWrapping.Wrap});
+        body.Children.Add(Note(T("Для больших копий рекомендуем Premium. В каждую часть помещается больше данных.")));
+        var table=new Grid {ColumnSpacing=12,RowSpacing=6};
+        for(int i=0;i<3;i++)
+        {
+            table.ColumnDefinitions.Add(new ColumnDefinition {Width=i==0 ? new GridLength(1,GridUnitType.Star) : GridLength.Auto});
+            table.RowDefinitions.Add(new RowDefinition {Height=GridLength.Auto});
+        }
+        void Row(int index,string name,string size,string count)
+        {
+            int column=0;
+            foreach(var value in new[]{name,size,count})
+            {
+                var cell=Note(value,index==2);
+                if(index==0) cell.FontSize=12;
+                if(column>0) cell.HorizontalAlignment=HorizontalAlignment.Right;
+                Grid.SetColumn(cell,column++);
+                Grid.SetRow(cell,index);
+                table.Children.Add(cell);
+            }
+        }
+        Row(0,T("Аккаунт"),T("Лимит части"),T("Частей до сжатия"));
+        Row(1,T("Обычный"),DriveFile.Bytes(plan.Limit),plan.MaxParts.ToString());
+        Row(2,"Premium",DriveFile.Bytes(plan.PremiumLimit),plan.PremiumParts.ToString());
+        body.Children.Add(table);
+        body.Children.Add(Note(T("С Premium восстановление может быть быстрее. Создавать и восстанавливать копии можно и без подписки.")));
+        body.Children.Add(new HyperlinkButton {Content=T("Как подключить Premium"),HorizontalAlignment=HorizontalAlignment.Center,
+            NavigateUri=new Uri("https://telegram.org/faq_premium")});
+        return new ScrollViewer {Content=body,MaxHeight=420,HorizontalScrollBarVisibility=ScrollBarVisibility.Disabled};
+    }
+
     private async Task PrepareBackup(string source,Target target,string description,TransferJob? preparation)
     {
         if (!target.Allowed) throw new InvalidOperationException(AccessChanged);
@@ -178,20 +273,24 @@ public sealed partial class MainWindow
             if(CloudRoots().Any(root=>Overlap(root,source))) throw new InvalidOperationException(CloudFolder.LocalOnly);
             await Task.Run(()=>CloudFolder.RequireLocalSource(source));
         }
-        var plan = App.Preview ? new BackupPlan(2, 8_594_128_935, 0, _session.Limit, "")
+        var plan = App.Preview ? new BackupPlan(2,8_594_128_935,0,_session.Limit,"",MaxParts:5,PremiumParts:3,PremiumLimit:3_990_000_000)
             : await Client.PlanBackupAsync(source, chat);
+        if(!App.Preview && (_session.Limit!=plan.Limit || _session.Premium!=plan.Premium))
+        {
+            _session=_session with {Limit=plan.Limit,Premium=plan.Premium};
+            UpdateAccount();
+        }
         if(preparation!=null) await WaitForDialog(preparation.Token);
         else Progress.Visibility=Visibility.Collapsed;
         var panel = new StackPanel { Spacing = 10 };
         panel.Children.Add(Note(description,true));
         panel.Children.Add(PathText(source));
-        panel.Children.Add(Note(T("Файлов {0} ({1}), пропущено {2}",
-            plan.Files, DriveFile.Bytes(plan.Bytes), plan.Skipped), true));
-
-        if(plan.Skipped>0)
+        panel.Children.Add(Note(T("Файлов в копии — {0} ({1})",plan.Files, DriveFile.Bytes(plan.Bytes)),true));
+        if(plan.Exclusions is {Length:>0} excluded)
+            panel.Children.Add(ExclusionList(excluded));
+        else if(plan.Skipped>0)
             panel.Children.Add(Note(T("Часть файлов не попадёт в копию. Проверьте число пропусков."),true));
-        panel.Children.Add(Note(T("Зашифрованный архив разделим на части до {0}. Их число зависит от сжатия.",
-            DriveFile.Bytes(plan.Limit))));
+        panel.Children.Add(BackupLimits(plan));
         var dialog = FolderDialog("Резервная копия", panel, "Создать и отправить");
         dialog.IsPrimaryButtonEnabled = false;
         KeyInput? input = null;
@@ -219,6 +318,7 @@ public sealed partial class MainWindow
                 var result=await Client.BackupAsync(source,key,chat,plan.Token,p=>ShowBackupProgress(job,p,plan.Bytes),mode,password);
                 if(result.File is {} catalog) Published(target,catalog);
                 Notify(T("Всего файлов {0}, пропущено {1}.",result.Files,result.Skipped)+" "+
+                    T("Частей отправлено {0}. Каталог опубликован последним.",result.Parts)+" "+
                     T("Исходный размер {0}, размер архива с каталогом {1}.",DriveFile.Bytes(result.Bytes),DriveFile.Bytes(result.Stored))+
                     " "+T("Ключ ({0})",mode=="local"?key:ModeText(mode)),
                     result.Skipped>0?InfoBarSeverity.Warning:InfoBarSeverity.Success,
@@ -286,11 +386,23 @@ public sealed partial class MainWindow
             try
             {
                 await VerifySelection(target,file);
-                if(CloudRoots().Concat(_folders.Values).Any(root=>Inside(root,dest)))
-                    throw new InvalidOperationException("Выберите место вне синхронизируемой папки.");
-                var result=await Client.RestoreBackupAsync(file.Id,key,dest,chat,p=>ShowBackupProgress(job,p),mode,password);
-                Notify((result.Skipped>0?T("Пропущено при создании копии {0}",result.Skipped)+". ":"")+T("Сохранено в {0}",dest),
-                    result.Skipped>0?InfoBarSeverity.Warning:InfoBarSeverity.Success,
+                void CheckPath()
+                {
+                    if(CloudRoots().Concat(_folders.Values).Any(root=>Inside(root,dest)))
+                        throw new InvalidOperationException("Выберите место вне синхронизируемой папки.");
+                }
+                CheckPath();
+                var result=await Client.RestoreBackupAsync(file.Id,key,dest,chat,p=>ShowBackupProgress(job,p),mode,password,async paths=>
+                {
+                    await WaitForDialog(job.Token);
+                    var choice=await RestrictedFilesDialog(chat,_session!.Account,paths).ShowAsync();
+                    job.Token.ThrowIfCancellationRequested();
+                    CheckPath();
+                    return choice==ContentDialogResult.Primary;
+                });
+                Notify((result.Skipped>0?T("Пропущено при создании копии {0}",result.Skipped)+". ":"")+
+                    (result.Declined>0?T("Пропущено при восстановлении {0}",result.Declined)+". ":"")+T("Сохранено в {0}",dest),
+                    result.Skipped+result.Declined>0?InfoBarSeverity.Warning:InfoBarSeverity.Success,
                     T("Восстановлено файлов {0} ({1})",result.Files,DriveFile.Bytes(result.Bytes)));
             }
             finally { password=""; }

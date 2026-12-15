@@ -17,8 +17,8 @@ pub use wrapped::UsedChats;
 const FRESH: &str =
     "Не удалось проверить загрузку из Telegram. Обновите подключение и повторите попытку.";
 
-const FREE_LIMIT: u64 = 1_990_000_000;
-const PREMIUM_LIMIT: u64 = 3_990_000_000;
+pub const FREE_LIMIT: u64 = 1_990_000_000;
+pub const PREMIUM_LIMIT: u64 = 3_990_000_000;
 // A free account can download a document posted by a Premium user.
 const DOWNLOAD_LIMIT: u64 = 8_000 * 524_288;
 const PAGE_SIZE: usize = 50;
@@ -543,11 +543,19 @@ impl Session {
     }
 
     /// Fetch account status and the matching safe per-document cap together.
-    pub fn drive_plan(&mut self) -> Result<(bool, u64)> {
-        let premium = self
+    fn bool_option(&mut self, name: &str) -> Result<bool> {
+        let value = self
             .client
-            .call(json!({"@type":"getOption","name":"is_premium"}), REQUEST)?;
-        let premium = kind(&premium) == "optionValueBoolean" && premium["value"] == true;
+            .call(json!({"@type":"getOption","name":name}), REQUEST)?;
+        Ok(kind(&value) == "optionValueBoolean" && value["value"] == true)
+    }
+
+    pub fn drive_premium_available(&mut self) -> bool {
+        self.bool_option("is_premium_available").unwrap_or(false)
+    }
+
+    pub fn drive_plan(&mut self) -> Result<(bool, u64)> {
+        let premium = self.bool_option("is_premium")?;
         Ok((premium, if premium { PREMIUM_LIMIT } else { FREE_LIMIT }))
     }
 
@@ -1107,6 +1115,23 @@ mod tests {
                     && kind(&q["filter"]) == "searchMessagesFilterDocument")
         );
         Ok(())
+    }
+
+    #[test]
+    fn premium_offer_requires_explicit_availability() {
+        let (mut client, sent) = fake(vec![
+            json!({"@type":"optionValueEmpty"}),
+            json!({"@type":"optionValueBoolean","value":false}),
+            json!({"@type":"optionValueBoolean","value":true}),
+        ]);
+        assert!(!client.drive_premium_available());
+        assert!(!client.drive_premium_available());
+        assert!(client.drive_premium_available());
+        assert!(
+            sent.borrow()
+                .iter()
+                .all(|q| q["name"] == "is_premium_available")
+        );
     }
 
     #[test]

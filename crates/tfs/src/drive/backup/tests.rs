@@ -133,12 +133,21 @@ fn cloud_key_is_encrypted_before_upload_and_restores_without_local_key() -> Resu
         assert_eq!(fs::read_dir(&profile)?.count(), 0);
         let dest = dir.path().join("restore");
         assert!(
-            job.restore(&mut store, &root, cloud(!saved), &dest, &mut |_| Ok(()))
-                .is_err()
+            job.restore(&mut store, &root, cloud(!saved), &dest, None, &mut |_| Ok(
+                ()
+            ))
+            .is_err()
         );
         assert!(!dest.exists());
         assert_eq!(
-            job.restore(&mut store, &root, cloud(saved), &dest, &mut |_| Ok(()))?,
+            job.restore(
+                &mut store,
+                &root,
+                cloud(saved),
+                &dest,
+                None,
+                &mut |_| Ok(())
+            )?,
             result
         );
         assert_eq!(fs::read(dest.join("input.txt"))?, b"content");
@@ -259,6 +268,7 @@ fn boundaries_nested_empty_and_tamper() -> Result<()> {
             &root,
             key::Key::Local(wrong.clone()),
             &dest,
+            None,
             &mut |_| Ok(())
         )
         .is_err()
@@ -270,6 +280,7 @@ fn boundaries_nested_empty_and_tamper() -> Result<()> {
             &root,
             key::Key::Local(key.clone()),
             &dest,
+            None,
             &mut |_| Ok(())
         )
         .is_err()
@@ -281,6 +292,7 @@ fn boundaries_nested_empty_and_tamper() -> Result<()> {
         &root,
         key::Key::Local(key.clone()),
         &dest,
+        None,
         &mut |_| Ok(()),
     )?;
     assert_eq!(restored, result);
@@ -294,11 +306,71 @@ fn boundaries_nested_empty_and_tamper() -> Result<()> {
             &root,
             key::Key::Local(key.clone()),
             &dest,
+            None,
             &mut |_| Ok(())
         )
         .is_err()
     );
     assert_eq!(fs::read_dir(&profile)?.count(), 0);
+    Ok(())
+}
+
+#[test]
+fn part_estimate_counts_overhead_and_never_splits_a_record() {
+    let item = |size| Item {
+        path: "data.bin".into(),
+        directory: false,
+        size,
+        modified_ns: None,
+    };
+    let n = BLOCK_SIZE as u64;
+    let overhead = BACKUP_OVERHEAD as u64;
+    let limit = 2 * (n + overhead);
+    assert_eq!(max_parts(&[item(0)], limit), 0);
+    assert_eq!(max_parts(&[item(2 * n)], limit), 1);
+    assert_eq!(max_parts(&[item(2 * n + 1)], limit), 2);
+    assert_eq!(max_parts(&[item(n), item(n)], limit - 1), 2);
+    for (bytes, free, premium) in [
+        (1_000_000_000, 1, 1),
+        (2_000_000_000, 2, 1),
+        (4_000_000_000, 3, 2),
+        (8_000_000_000, 5, 3),
+    ] {
+        assert_eq!(max_parts(&[item(bytes)], tfs_telegram::FREE_LIMIT), free);
+        assert_eq!(max_parts(&[item(bytes)], PREMIUM_LIMIT), premium);
+    }
+}
+
+#[test]
+fn plan_changes_require_confirmation_before_creating_a_key_or_uploading() -> Result<()> {
+    let dir = tempdir()?;
+    let profile = dir.path().join("profile");
+    let base = job(&profile)?;
+    let folder = dir.path().join("docs");
+    fs::create_dir(&folder)?;
+    fs::write(folder.join("test.txt"), b"sample")?;
+    let free = Job {
+        limit: tfs_telegram::FREE_LIMIT,
+        ..base
+    };
+    let premium = Job {
+        limit: PREMIUM_LIMIT,
+        ..base
+    };
+    let key = dir.path().join("key.tfskey");
+    let mut store = Store::default();
+    for (before, after) in [(&free, &premium), (&premium, &free)] {
+        let plan = before.preview(&folder)?;
+        let result = after.create(
+            &mut store,
+            &folder,
+            key::Key::Local(key.clone()),
+            plan["token"].as_str().unwrap(),
+            &mut |_| Ok(()),
+        );
+        assert_eq!(result.unwrap_err().to_string(), CHANGED);
+        assert!(!key.exists() && store.files.is_empty());
+    }
     Ok(())
 }
 
@@ -380,6 +452,7 @@ fn encrypted_catalog_alone_preserves_empty_entries() -> Result<()> {
     fs::write(source.join("zero.txt"), [])?;
     let key = dir.path().join("key.tfskey");
     let plan = job.preview(&source)?;
+    assert_eq!(plan["maxParts"], 0);
     let mut store = Store::default();
     let (result, _) = job.create(
         &mut store,
@@ -397,6 +470,7 @@ fn encrypted_catalog_alone_preserves_empty_entries() -> Result<()> {
         &root,
         key::Key::Local(key.clone()),
         &dest,
+        None,
         &mut |_| Ok(()),
     )?;
     assert!(dest.join("empty").is_dir());
@@ -472,11 +546,70 @@ fn missing_volume_never_publishes_partial_restore() -> Result<()> {
             &catalog,
             key::Key::Local(key),
             &dest,
+            None,
             &mut |_| Ok(())
         )
         .is_err()
     );
     assert!(!dest.exists());
     assert_eq!(fs::read(folder.join("file.txt"))?, b"must not disappear");
+    Ok(())
+}
+
+#[test]
+fn backup_review_skip_and_consent_preserve_other_entries() -> Result<()> {
+    let dir = tempdir()?;
+    let profile = dir.path().join("profile");
+    let job = job(&profile)?;
+    let folder = dir.path().join("work");
+    fs::create_dir(&folder)?;
+    fs::write(folder.join("plain.txt"), b"normal file")?;
+    fs::write(folder.join("sample.xll"), b"test fixture")?;
+    fs::write(folder.join("journal.db"), b"test fixture")?;
+    fs::create_dir(folder.join(".notes"))?;
+    for i in 0..10 {
+        fs::write(folder.join(".notes").join(format!("{i}.txt")), b"fixture")?;
+    }
+    let preview = job.preview(&folder)?;
+    assert_eq!(preview["files"], 2);
+    assert_eq!(preview["skipped"], 2);
+    assert_eq!(
+        preview["exclusions"],
+        json!([
+            {"path":".notes","directory":true,"reason":"service"},
+            {"path":"journal.db","directory":false,"reason":"excluded"}
+        ])
+    );
+    fs::rename(folder.join("journal.db"), folder.join("other.db"))?;
+    assert_ne!(preview["token"], job.preview(&folder)?["token"]);
+    fs::rename(folder.join("other.db"), folder.join("journal.db"))?;
+    let mut store = Store::default();
+    let key = dir.path().join("temp.tfskey");
+    let key = || key::Key::Local(key.clone());
+    let (_, root) = job.create(
+        &mut store,
+        &folder,
+        key(),
+        preview["token"].as_str().unwrap(),
+        &mut |_| Ok(()),
+    )?;
+    let dest = dir.path().join("restore");
+    let question = job.restore(&mut store, &root, key(), &dest, None, &mut |_| Ok(()))?;
+    assert_eq!(question["restricted"], json!(["sample.xll"]));
+    assert!(!dest.exists());
+    for allow in [false, true] {
+        let dest = dir.path().join(format!("restore-{allow}"));
+        let answer = super::super::Decision {
+            allow,
+            token: question["token"].as_str().unwrap().to_owned(),
+        };
+        let result = job.restore(&mut store, &root, key(), &dest, Some(answer), &mut |_| {
+            Ok(())
+        })?;
+        assert_eq!(dest.join("sample.xll").exists(), allow);
+        assert_eq!(fs::read(dest.join("plain.txt"))?, b"normal file");
+        assert_eq!(result["files"], if allow { 2 } else { 1 });
+        assert_eq!(result["bytes"], if allow { 23 } else { 11 });
+    }
     Ok(())
 }

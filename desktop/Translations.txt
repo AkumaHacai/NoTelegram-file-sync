@@ -98,7 +98,18 @@ QR-код недействителен. Повторите вход с новы�
 Создать копию|Back up|پشتیبان‌گیری|备份
 Проверка папки|Checking folder|بررسی پوشه|正在检查文件夹
 Файлов {0} ({1}), пропущено {2}|Files {0} ({1}), skipped {2}|فایل‌ها {0} ({1})، رد شده {2}|共 {0} 个文件（{1}），跳过 {2} 个
-Зашифрованный архив разделим на части до {0}. Их число зависит от сжатия.|The encrypted archive will be split into parts of up to {0}. The part count depends on compression.|بایگانی رمزگذاری‌شده به بخش‌های حداکثر {0} تقسیم می‌شود. تعداد بخش‌ها به فشرده‌سازی بستگی دارد.|加密归档会拆分为每部分不超过 {0} 的分卷。分卷数量取决于压缩效果。
+Для пустых файлов и папок достаточно каталога копии.|Empty files and folders need only the backup index.|برای فایل‌ها و پوشه‌های خالی، فهرست پشتیبان کافی است.|空文件和文件夹只需备份索引。
+Обычный аккаунт Telegram|Standard Telegram account|حساب عادی تلگرام|Telegram 普通账号
+{0}. До {1} на часть.|{0}. Up to {1} per part.|{0}. هر بخش تا {1}.|{0}。每个分卷最大 {1}。
+NoTFS автоматически разделит архив на части. Их будет не больше {0}.|NoTFS will automatically split the archive into at most {0} parts.|NoTFS بایگانی را خودکار به حداکثر {0} بخش تقسیم می‌کند.|NoTFS 会自动将归档拆分为最多 {0} 个分卷。
+Сравнить с Telegram Premium|Compare with Telegram Premium|مقایسه با تلگرام پرمیوم|与 Telegram Premium 对比
+Для больших копий рекомендуем Premium. В каждую часть помещается больше данных.|We recommend Premium for large backups. Each part can hold more data.|برای پشتیبان‌های بزرگ، پرمیوم را پیشنهاد می‌کنیم. هر بخش داده‌های بیشتری در خود جای می‌دهد.|备份大量数据时推荐使用 Premium，每个分卷能容纳更多数据。
+Аккаунт|Account|حساب|账号
+Лимит части|Part limit|سقف هر بخش|分卷上限
+Частей до сжатия|Max. parts|حداکثر بخش‌ها|压缩前分卷数
+Обычный|Standard|عادی|普通
+С Premium восстановление может быть быстрее. Создавать и восстанавливать копии можно и без подписки.|Premium may speed up restores. You can create and restore backups without a subscription.|با پرمیوم ممکن است بازیابی سریع‌تر باشد. بدون اشتراک هم می‌توانید نسخهٔ پشتیبان بسازید و بازیابی کنید.|Premium 可加快恢复速度。无需订阅也能创建和恢复备份。
+Как подключить Premium|How to get Premium|نحوهٔ فعال‌سازی پرمیوم|如何开通 Premium
 Храните новый ключ .tfskey отдельно от папки и чата. Без него восстановить файлы нельзя.|Keep your new .tfskey outside this folder and out of the chat. You can’t restore files without it.|کلید جدید .tfskey را جدا از این پوشه و گفتگو نگه دارید. بدون آن نمی‌توانید فایل‌ها را بازیابی کنید.|请将新密钥 .tfskey 单独保管，不要放进此文件夹或聊天。丢失密钥将无法恢复文件。
 Папка для нового ключа…|Choose where to save the key…|انتخاب پوشه برای کلید جدید…|选择新密钥的保存位置…
 Сохраните ключ вне копируемой папки.|Save the key outside the folder you’re backing up.|کلید را خارج از پوشه‌ای که از آن پشتیبان می‌گیرید ذخیره کنید.|请将密钥保存在备份源文件夹以外的位置。

@@ -3,6 +3,9 @@ use tempfile::TempDir;
 
 #[derive(Default)]
 struct Fake {
+    group_pages: usize,
+    recent_reads: usize,
+    rival_on_send: bool,
     messages: Vec<(DriveFile, Vec<u8>)>,
     chat: i64,
     pages: usize,
@@ -28,7 +31,21 @@ impl Fake {
 }
 
 impl Drive for Fake {
+    fn recent(&mut self) -> Result<Vec<DriveFile>> {
+        self.recent_reads += 1;
+        Ok(if self.rival_on_send {
+            self.messages
+                .iter()
+                .rev()
+                .take(2)
+                .map(|(f, _)| f.clone())
+                .collect()
+        } else {
+            Vec::new()
+        })
+    }
     fn group_page(&mut self, before: Option<i64>) -> Result<DrivePage> {
+        self.group_pages += 1;
         let mut files = self
             .messages
             .iter()
@@ -71,6 +88,9 @@ impl Drive for Fake {
     ) -> Result<DriveFile> {
         checkpoint()?;
         let (label, relative) = caption.split_once('\n').unwrap().1.split_once('/').unwrap();
+        if self.rival_on_send {
+            self.add(relative, b"concurrent edit");
+        }
         self.add(relative, &fs::read(path)?);
         let sent = &mut self.messages.last_mut().unwrap().0;
         sent.caption = super::caption(label, relative, &sent.unique_id);
@@ -264,6 +284,7 @@ fn bulk_edits_pause_before_any_automatic_upload() -> Result<()> {
         Policy {
             limit: 100,
             repair: true,
+            approval: None,
             imports: None,
         },
         &mut |_| Ok(()),
@@ -501,6 +522,7 @@ fn group_repairs_only_confirmed_missing_messages_and_skips_manual_copies() -> Re
             Policy {
                 limit: 100,
                 repair: true,
+                approval: None,
                 imports: None,
             },
             &mut |_| Ok(()),
@@ -635,6 +657,7 @@ fn cloud_batch_reuses_journal_and_never_pulls_unrelated_messages() -> Result<()>
                 Policy {
                     limit: 100,
                     repair: true,
+                    approval: None,
                     imports: Some(&mut batch),
                 },
                 &mut |_| Ok(()),
@@ -674,6 +697,7 @@ fn cloud_recovers_nested_ambiguous_receipts_and_distinguishes_same_basename() ->
             Policy {
                 limit: 1000,
                 repair: true,
+                approval: None,
                 imports: Some(paths),
             },
             &mut |_| Ok(()),
@@ -688,5 +712,200 @@ fn cloud_recovers_nested_ambiguous_receipts_and_distinguishes_same_basename() ->
         assert_eq!(tree_path(remote), Some(format!("Работа/{path}").as_str()));
     }
     assert_eq!(drive.messages.len(), 2);
+    Ok(())
+}
+
+#[test]
+fn saved_restricted_requires_the_same_revision_and_explicit_consent() -> Result<()> {
+    let (_temp, profile, root) = folder()?;
+    let mut drive = Fake::default();
+    drive.add("sample.xll", b"fixture");
+    drive.add("safe.txt", b"safe");
+    let result = run(&mut drive, &profile, 41, 0, &root, 100)?;
+    assert_eq!(result["downloaded"], 1);
+    assert!(!root.join("sample.xll").exists());
+    let check = |drive: &mut Fake, approval: Option<&str>| {
+        run_progress(
+            drive,
+            &profile,
+            41,
+            0,
+            &root,
+            Policy {
+                limit: 100,
+                repair: true,
+                imports: None,
+                approval,
+            },
+            &mut |_| Ok(()),
+        )
+    };
+    let first = check(&mut drive, None)?;
+    assert_eq!(first["restricted"], json!(["sample.xll"]));
+    #[cfg(windows)]
+    let lock = {
+        use std::os::windows::fs::OpenOptionsExt;
+        File::options()
+            .read(true)
+            .share_mode(0)
+            .open(root.join("safe.txt"))?
+    };
+    drive.add("sample.xll", b"changed");
+    let second = check(&mut drive, first["token"].as_str())?;
+    assert!(!root.join("sample.xll").exists());
+    let saved = check(&mut drive, second["token"].as_str())?;
+    assert_eq!(saved["downloaded"], 1);
+    assert_eq!(saved["skipped"], 0, "approval re-read an unchanged file");
+    #[cfg(windows)]
+    drop(lock);
+    assert_eq!(fs::read(root.join("sample.xll"))?, b"changed");
+    assert_eq!(fs::read(root.join("safe.txt"))?, b"safe");
+    Ok(())
+}
+
+#[test]
+fn manual_recheck_hashes_equal_size_and_timestamp() -> Result<()> {
+    let (_temp, profile, root) = folder()?;
+    let mut drive = Fake {
+        chat: -7,
+        ..Default::default()
+    };
+    let path = root.join("plan.txt");
+    fs::write(&path, b"ABC")?;
+    let before = fs::metadata(&path)?.modified()?;
+    run(&mut drive, &profile, 41, -7, &root, 100)?;
+    fs::write(&path, b"XYZ")?;
+    File::options()
+        .write(true)
+        .open(&path)?
+        .set_modified(before)?;
+    assert_eq!(fs::metadata(&path)?.modified()?, before);
+    let result = run_progress(
+        &mut drive,
+        &profile,
+        41,
+        -7,
+        &root,
+        Policy {
+            limit: 100,
+            repair: true,
+            approval: None,
+            imports: None,
+        },
+        &mut |_| Ok(()),
+    )?;
+    assert_eq!(result["uploaded"], 1);
+    assert_eq!(drive.messages.last().unwrap().1, b"XYZ");
+    Ok(())
+}
+#[test]
+fn background_group_edit_refuses_newer_message() -> Result<()> {
+    let (_temp, profile, root) = folder()?;
+    let mut group = Fake {
+        chat: -7,
+        ..Default::default()
+    };
+    let path = root.join("article.txt");
+    fs::write(&path, b"base")?;
+    run_progress(
+        &mut group,
+        &profile,
+        41,
+        -7,
+        &root,
+        Policy {
+            limit: 100,
+            repair: true,
+            approval: None,
+            imports: None,
+        },
+        &mut |_| Ok(()),
+    )?;
+    let reads = (group.group_pages, group.recent_reads);
+    #[cfg(windows)]
+    let lock = {
+        use std::os::windows::fs::OpenOptionsExt;
+        fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(&path)?
+    };
+    for _ in 0..3 {
+        let steady = run(&mut group, &profile, 41, -7, &root, 100)?;
+        assert_eq!(steady["uploaded"], 0);
+        assert_eq!(steady["skipped"], 0);
+    }
+    #[cfg(windows)]
+    drop(lock);
+    assert_eq!(
+        reads,
+        (group.group_pages, group.recent_reads),
+        "idle scan queried group"
+    );
+    group.add("article.txt", b"other PC");
+    fs::write(&path, b"my PC")?;
+    let result = run(&mut group, &profile, 41, -7, &root, 100)?;
+    assert_eq!(result["conflicts"], 1);
+    assert_eq!(fs::read(path)?, b"my PC");
+    assert_eq!(
+        group.messages.len(),
+        2,
+        "stale sync wins over remote change: {result}"
+    );
+    Ok(())
+}
+
+#[test]
+fn group_audit_rechecks_the_history_of_a_returning_file() -> Result<()> {
+    let (_temp, profile, root) = folder()?;
+    let mut group = Fake {
+        chat: -7,
+        ..Default::default()
+    };
+    let a = root.join("a.txt");
+    let b = root.join("b.txt");
+    fs::write(&a, b"old")?;
+    run(&mut group, &profile, 41, -7, &root, 100)?;
+    fs::remove_file(&a)?;
+    group.add("a.txt", b"from another PC");
+    for _ in 0..4 {
+        group.add("other.txt", b"unrelated");
+    }
+    fs::write(&b, b"base")?;
+    run(&mut group, &profile, 41, -7, &root, 100)?;
+    let pages = group.group_pages;
+    fs::write(&b, b"new base")?;
+    let result = run(&mut group, &profile, 41, -7, &root, 100)?;
+    assert_eq!(result["uploaded"], 1);
+    assert_eq!(group.group_pages - pages, 1, "read past the edited file");
+    fs::write(&a, b"restored locally")?;
+    let result = run(&mut group, &profile, 41, -7, &root, 100)?;
+    assert_eq!(result["conflicts"], 1, "{result}");
+    assert_eq!(result["uploaded"], 0);
+    assert_eq!(fs::read(&a)?, b"restored locally");
+    Ok(())
+}
+
+#[test]
+fn group_race_during_send_is_reported_without_retry() -> Result<()> {
+    let (_temp, profile, root) = folder()?;
+    let mut group = Fake {
+        chat: -7,
+        ..Default::default()
+    };
+    let path = root.join("report.txt");
+    fs::write(&path, b"base")?;
+    run(&mut group, &profile, 41, -7, &root, 100)?;
+    fs::write(&path, b"our edit")?;
+    group.rival_on_send = true;
+    let result = run(&mut group, &profile, 41, -7, &root, 100)?;
+    assert_eq!(result["conflicts"], 1);
+    assert_eq!(group.messages.len(), 3);
+    assert_eq!(group.messages[1].1, b"concurrent edit");
+    assert_eq!(group.messages[2].1, b"our edit");
+    assert_eq!(
+        run(&mut group, &profile, 41, -7, &root, 100)?["uploaded"],
+        0
+    );
     Ok(())
 }

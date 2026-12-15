@@ -25,10 +25,10 @@ public sealed partial class MainWindow
         await Task.WhenAll(trees.Select(t=>t.StopAsync()).Concat(spaces.Select(s=>s.StopAsync())).Concat(catalogs.Select(StopCatalog)));
     }
 
-    private ContentDialog RestrictedFilesDialog(long chat,long author,string[] paths)
+    private ContentDialog RestrictedFilesDialog(long chat,long? author,string[] paths)
     {
         var body=new StackPanel{Spacing=10};
-        body.Children.Add(Note($"ID {chat}\n"+T("Автор {0}",author)));
+        body.Children.Add(Note($"ID {chat}"+(author is {} id?"\n"+T("Автор {0}",id):"")));
         body.Children.Add(Note(T("Файлов с потенциально опасными расширениями — {0}. При открытии они могут запустить программу или изменить настройки Windows.",paths.Length),true));
         var list=new ListView {ItemsSource=paths,MaxHeight=150,SelectionMode=ListViewSelectionMode.None,FlowDirection=FlowDirection.LeftToRight};
         ScrollViewer.SetHorizontalScrollMode(list,ScrollMode.Enabled);

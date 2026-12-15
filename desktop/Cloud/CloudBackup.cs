@@ -33,7 +33,9 @@ internal sealed partial class CloudFolder
 
     private ReturnPlan InspectReturn()
     {
+        FlushJournal();
         var remote=new List<Entry>();
+        Dictionary<string,Entry>? moved=null;
         // Inspect actual paths too. An orphaned or moved online-only file
         // must never be reported as successfully returned to this PC.
         var pending=new Stack<string>();
@@ -53,13 +55,30 @@ internal sealed partial class CloudFolder
                 var state=CloudNative.Inspect(info.FullName);
                 if(!state.Offline) continue;
                 var key=Path.GetRelativePath(Root,info.FullName).Replace('\\','/');
-                if(!files.TryGetValue(key,out var entry) || entry.Pending!=null || state.Identity!=Key(entry.Doc) ||
-                    state.Size!=entry.Doc.Size || !state.InSync)
+                if(state.Identity==null) throw new InvalidOperationException(ChangedDuringReturn);
+                if(!files.TryGetValue(key,out var entry) || Key(entry.Doc)!=state.Identity)
+                {
+                    moved??=files.Values.ToDictionary(e=>Key(e.Doc));
+                    if(!moved.TryGetValue(state.Identity,out entry)) throw new InvalidOperationException(ChangedDuringReturn);
+                    entry=entry with {Name=key};
+                }
+                if(entry.Pending!=null || state.Size!=entry.Doc.Size)
                     throw new InvalidOperationException(ChangedDuringReturn);
                 remote.Add(entry);
             }
         }
         return new(remote.OrderBy(e=>e.Name,StringComparer.Ordinal).ToArray());
+    }
+
+    // A rename clears the in-sync flag. Read through Windows so only missing
+    // ranges are fetched and a local edit is never overwritten or marked clean.
+    private async Task ReadMovedFile(string path,string identity)
+    {
+        using var pin=CloudNative.OpenForTransfer(path);
+        if(CloudNative.Inspect(pin).Identity!=identity) throw new InvalidOperationException(ChangedDuringReturn);
+        await using var read=new FileStream(path,FileMode.Open,FileAccess.Read,FileShare.Read,4096,true);
+        await read.ReadExactlyAsync(new byte[1],TransferJob.Current.Value?.Token ?? stop.Token);
+        if(CloudNative.Inspect(pin).Offline) throw new IOException(ChangedDuringReturn);
     }
 
     internal async Task<ReturnPlan> PreviewReturn()
@@ -98,16 +117,34 @@ internal sealed partial class CloudFolder
                     using var parents=new Parents(Root,entry.Name);
                     var path=Path.Combine(Root,entry.Name);
                     var state=CloudNative.Inspect(path);
-                    if(state.Identity!=Key(entry.Doc) || !state.InSync || state.Size!=entry.Doc.Size)
+                    if(state.Identity!=Key(entry.Doc) || state.Size!=entry.Doc.Size)
                         throw new InvalidOperationException(ChangedDuringReturn);
                     progress(++done,entry.Name);
-                    await connection.Hydrate(path,Key(entry.Doc),entry.Doc.Size);
+                    if(!state.InSync) await ReadMovedFile(path,state.Identity);
+                    else await connection.Hydrate(path,Key(entry.Doc),entry.Doc.Size);
                 }
                 if(InspectReturn().Remote.Length!=0) throw new InvalidOperationException(ChangedDuringReturn);
             }
             await commit();
             StopWatching();
+            returned=plan!=null;
         }
         finally { operations.Release(); }
+    }
+
+    private bool returned;
+    internal void MakeLocal()
+    {
+        // Unregister removes any unhydrated placeholders. Recheck the entire
+        // owned tree after the provider has stopped, including renamed files.
+        if(!SelectedFolder || !returned || !connection.Drained.IsCompletedSuccessfully)
+            throw new InvalidOperationException(ChangedDuringReturn);
+        using var pin=CloudNative.LockRoot(Root);
+        if(CloudNative.Owns(Root,scope)!=true || InspectReturn().Remote.Length!=0)
+            throw new InvalidOperationException(ChangedDuringReturn);
+        CloudNative.Check(CloudNative.CfUnregisterSyncRoot(Root));
+        File.Delete(Mirror);
+        File.Delete(manifest);
+        RequireLocalSource(Root);
     }
 }

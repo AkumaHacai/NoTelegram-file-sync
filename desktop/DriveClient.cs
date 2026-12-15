@@ -96,9 +96,14 @@ public sealed record DriveFile(long Id, string Name, long Size, long Date, bool 
 
 internal sealed record TelegramProfile(string Name, string Username, string? Avatar);
 internal sealed record Session(long Account, long Limit, bool Premium = false, TelegramProfile? Profile = null);
-internal sealed record BackupPlan(long Files, long Bytes, long Skipped, long Limit, string Token);
+internal sealed record BackupExclusion(string Path,bool Directory,string Reason);
+internal sealed record BackupPlan(long Files,long Bytes,long Skipped,long Limit,string Token,BackupExclusion[]? Exclusions=null,
+    bool Premium=false,long MaxParts=0,long PremiumParts=0,long PremiumLimit=0)
+{
+    internal bool ComparePremium => !Premium && PremiumLimit>Limit && PremiumParts>0 && PremiumParts<MaxParts;
+}
 internal sealed record BackupProgress(string Stage, long Files, long Bytes, long Parts);
-internal sealed record BackupResult(long Files, long Bytes, long Parts, long Skipped, string Catalog, DriveFile? File = null, long Stored = 0);
+internal sealed record BackupResult(long Files, long Bytes, long Parts, long Skipped, string Catalog, DriveFile? File = null, long Stored = 0,long Declined=0);
 internal sealed record RecentFiles(long Chat, List<DriveFile> Files);
 internal sealed record UsedChats(List<Target> Targets, long[] Checked, bool Partial, List<RecentFiles> Recent);
 internal sealed record Target(long Id, string Title, string Kind)
@@ -114,7 +119,7 @@ internal sealed record Target(long Id, string Title, string Kind)
 internal sealed record Comparison(List<LocalEntry> Entries,long Skipped);
 internal sealed record LocalEntry(string Relative,long Size,long Date,long Message,string State);
 internal sealed record SyncUpdate(string Relative,string Stage);
-internal sealed record SyncResult(int Uploaded, int Downloaded, int Conflicts, int Skipped);
+internal sealed record SyncResult(int Uploaded, int Downloaded, int Conflicts, int Skipped,string[]? Restricted=null,string? Token=null);
 internal sealed record Listing(List<DriveFile> Files, long? Next);
 
 /// Each session has a single reader. Never echo requests, raw protocol lines,
@@ -431,8 +436,8 @@ internal sealed partial class DriveClient : IDisposable
         (await RequestAsync(new { op="comparefolder",folder,chat })).Deserialize<Comparison>(Json)
             ?? throw new InvalidDataException();
 
-    internal async Task<SyncResult> SyncAsync(string folder,long chat,Action<SyncUpdate>? progress=null,bool repair=false) =>
-        (await RequestAsync(new {op="sync",folder,chat,repair},progress:progress ?? (_=>{})))
+    internal async Task<SyncResult> SyncAsync(string folder,long chat,Action<SyncUpdate>? progress=null,bool repair=false,string? approval=null) =>
+        (await RequestAsync(new {op="sync",folder,chat,repair,approval},progress:progress ?? (_=>{})))
             .Deserialize<SyncResult>(Json) ?? throw new InvalidDataException();
 
     internal async Task<BackupPlan> PlanBackupAsync(string folder, long chat)
@@ -440,6 +445,9 @@ internal sealed partial class DriveClient : IDisposable
         if (chat > 0) throw new InvalidDataException();
         var plan = (await RequestAsync(new { op = "backupplan", folder, chat })).Deserialize<BackupPlan>(Json);
         return plan is { Files: >= 0, Bytes: >= 0, Skipped: >= 0, Limit: > 0, Token.Length: 64 }
+            && (plan.Bytes==0 ? plan.MaxParts==0 : plan.MaxParts>0 && plan.MaxParts<=plan.Bytes)
+            && (plan.Exclusions==null || plan.Exclusions.Length==plan.Skipped &&
+                plan.Exclusions.All(e=>e is {Path.Length:>0,Reason.Length:>0}))
             ? plan : throw new InvalidDataException();
     }
 
@@ -447,9 +455,23 @@ internal sealed partial class DriveClient : IDisposable
         string mode = "local", string password = "") =>
         BackupOperation(KeyRequest(new { op = "backup", folder, key, chat, token },key,mode,password), chat, progress);
 
-    internal Task<BackupResult> RestoreBackupAsync(long id, string key, string dest, long chat, Action<BackupProgress> progress,
-        string mode = "local", string password = "") =>
-        BackupOperation(KeyRequest(new { op = "restorebackup", id, key, dest, chat },key,mode,password), chat, progress);
+    internal async Task<BackupResult> RestoreBackupAsync(long id,string key,string dest,long chat,Action<BackupProgress> progress,
+        string mode="local",string password="",Func<string[],Task<bool>>? confirm=null)
+    {
+        if(chat>0) throw new InvalidDataException();
+        Task<JsonElement> Restore(object? decision)=>RequestAsync(
+            KeyRequest(new { op="restorebackup",id,key,dest,chat,decision },key,mode,password),backup:progress);
+        var reply=await Restore(null);
+        if(reply.TryGetProperty("restricted",out var list))
+        {
+            var token=reply.GetProperty("token").GetString();
+            if(token is not {Length:64} || list.Deserialize<string[]>() is not {Length:>0} paths)
+                throw new InvalidDataException();
+            bool allow=confirm!=null && await confirm(paths);
+            reply=await Restore(new {token,allow});
+        }
+        return ReadBackupResult(reply);
+    }
 
     private static object KeyRequest(object command, string key, string mode, string password)
     {
@@ -465,8 +487,13 @@ internal sealed partial class DriveClient : IDisposable
     private async Task<BackupResult> BackupOperation(object request,long chat,Action<BackupProgress> progress)
     {
         if(chat>0) throw new InvalidDataException();
-        var result=(await RequestAsync(request,backup:progress)).Deserialize<BackupResult>(Json);
-        return result is { Files: >= 0, Bytes: >= 0, Parts: >= 0, Skipped: >= 0, Catalog.Length: > 0 }
+        return ReadBackupResult(await RequestAsync(request,backup:progress));
+    }
+
+    private static BackupResult ReadBackupResult(JsonElement reply)
+    {
+        var result=reply.Deserialize<BackupResult>(Json);
+        return result is { Files: >= 0, Bytes: >= 0, Parts: >= 0, Skipped: >= 0, Declined:>=0, Catalog.Length: > 0 }
             ? result : throw new InvalidDataException();
     }
 
@@ -495,8 +522,8 @@ internal sealed partial class DriveClient : IDisposable
             throw new InvalidDataException("Неожиданный путь временной копии.");
         return path;
     }
-    internal async Task<string> SaveAsync(long id, string folder, long chat = 0) =>
-        (await RequestAsync(new { op = "save", id, folder, chat })).GetProperty("path").GetString()
+    internal async Task<string> SaveAsync(long id, string folder, long chat = 0,bool allowRestricted=false) =>
+        (await RequestAsync(new { op = "save", id, folder, chat,allow_restricted=allowRestricted })).GetProperty("path").GetString()
             ?? throw new InvalidDataException("Нет пути сохранённого файла.");
     internal Task LogoutAsync() => RequestAsync(new { op = "logout" });
 

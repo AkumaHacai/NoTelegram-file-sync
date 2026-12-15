@@ -39,12 +39,12 @@
 | list | chat, query до 256 единиц UTF-16, before из предыдущего next либо null | files с полями id, name, size, date и отдельный next. Даже пустая страница может иметь продолжение |
 | upload | chat, path | Подтверждённый file |
 | open | chat, id | path временной копии. Окно проверяет каталог и вызывает Windows Launcher |
-| save | chat, id, folder | path сохранённого файла |
+| save | chat, id, folder, allow_restricted | path сохранённого файла. Для ограниченных расширений требуется явное согласие, по умолчанию false |
 | comparefolder | chat, folder | Сравнение без отправки с загруженными документами аккаунта. Возвращает entries (relative, size, date, message, state) и skipped |
-| sync | chat, folder | Перед ответом приходят события sync с relative и stage (sending, sent). Ответ содержит счётчики uploaded, downloaded, conflicts, skipped за один проход |
-| backupplan | chat, folder | Состав files, bytes, skipped, limit и token для повторной проверки перед отправкой |
+| sync | chat, folder, repair, approval | События sync содержат relative и stage (sending, sent). Ответ включает uploaded, downloaded, conflicts, skipped. При ручной проверке «Избранного» с repair=true возможны restricted и token. После подтверждения повторите команду с этим token в поле approval |
+| backupplan | chat, folder | Состав files, bytes, skipped, exclusions, текущие premium и limit, верхние оценки maxParts и premiumParts, необязательный premiumLimit и token. Элементы exclusions содержат path, directory и reason. Имена исключённых объектов участвуют в проверке плана и остаются на ПК |
 | backup | chat, folder, key, token | Новый ключ по указанному пути. События backup со stage, files, bytes, parts. Итог files, bytes, parts, skipped, catalog |
-| restorebackup | chat, id, key, dest | ID видимого каталога, путь к ключу и новой папке. События и итог как в backup |
+| restorebackup | chat, id, key, dest, decision | Если ответ содержит restricted и token, восстановление ещё не началось. Покажите список путей и повторите команду с объектом decision из token и allow. При отказе пропуски восстановления отмечены отдельно в declined. Для обычной копии события и итог как в backup |
 | logout | Без параметров | Завершение сессии и процесса |
 
 Команда `usedchats` принимает `skip` со списком уже проверенных ID и возвращает `targets`, `recent`, `checked`, `partial`. Команда `locate` проверяет документ по паре `chat`, `id` после выбора допустимого чата. Обе операции работают в текущем сеансе без отправки документов.
@@ -60,6 +60,10 @@
 На Windows x64 с NTFS проверьте чтение из второго процесса, сохранение, замену, сбой проверки, повторное подключение и освобождение места командой `dotnet run --project desktop/tests/AdapterSmoke.csproj -c Release -- --cloud-native`. Тест регистрирует временные корни и снимает регистрацию в конце. Проверка использует искусственные данные и не подключается к Telegram.
 
 ## Многотомный Backup
+
+NoTFS запрашивает [параметр TDLib is_premium](https://core.telegram.org/tdlib/options) при подготовке и запуске копии. Лимит включён в token. При смене тарифа повторите запрос backupplan до создания ключа. Каждая отправка независимо проверяет доступный лимит. При восстановлении допустимы части обоих тарифов.
+
+maxParts и premiumParts учитывают целые записи по 4 МиБ, последний неполный блок каждого файла и 41 байт служебных данных на запись. Расчёт использует только размеры. Для пустых файлов и папок достаточно каталога. Кнопка сравнения доступна при наличии premiumLimit, который возвращается обычному аккаунту при меньшей оценке числа частей с Premium и явном разрешении is_premium_available.
 
 Для `backup` и `restorebackup` режим `key_mode` по умолчанию равен `local` с непустым путём `key`. Для `saved` и `chat` путь пустой, а `passphrase` передаётся по закрытому каналу ввода процесса. Файл `.tfswrapped` содержит ключ, защищённый с помощью Argon2id и XChaCha20-Poly1305. [Модуль ключей](../crates/tfs/src/drive/backup/key.rs) публикует каталог только после проверки отправки ключа. Подпись каталога определяет, где искать сообщение с ключом. В журнал нельзя выводить команды, пароли и содержимое ключей.
 

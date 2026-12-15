@@ -322,6 +322,17 @@ public sealed partial class MainWindow
             try
             {
                 result=await Client.SyncAsync(path,id,((IProgress<SyncUpdate>)progress).Report,manual);
+                if(manual && id==0 && result is {Restricted.Length:>0,Token.Length:64})
+                {
+                    await WaitForDialog(job.Token);
+                    var choice=await RestrictedFilesDialog(id,_session!.Account,result.Restricted).ShowAsync();
+                    job.Token.ThrowIfCancellationRequested();
+                    if(choice==ContentDialogResult.Primary && _folders.GetValueOrDefault(id)==path)
+                    {
+                        var next=await Client.SyncAsync(path,id,((IProgress<SyncUpdate>)progress).Report,true,result.Token);
+                        result=next with {Uploaded=result.Uploaded+next.Uploaded,Downloaded=result.Downloaded+next.Downloaded};
+                    }
+                }
             }
             catch(Exception ex) when(ex is not OperationCanceledException) { Pause(); throw; }
             if(_folders.GetValueOrDefault(id)!=path) return;

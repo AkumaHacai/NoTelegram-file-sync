@@ -75,6 +75,22 @@ fn raw_and_full_compressed_blocks_are_independently_decodable() -> Result<()> {
 }
 
 #[test]
+fn streaming_blocks_reuse_storage_without_stale_bytes() -> Result<()> {
+    let dir = tempdir()?;
+    let codec = BackupCodec::create(&dir.path().join("backup.tfskey"))?;
+    let mut block = Vec::new();
+    codec.encode_into(&vec![7; BLOCK_SIZE], &mut block)?;
+    let allocation = block.as_ptr();
+    codec.encode_into(b"x", &mut block)?;
+    assert_eq!(block.len(), BACKUP_OVERHEAD + 1);
+    assert_eq!(allocation, block.as_ptr());
+    let data = codec.decode(block, &hash(b"x"), 1)?;
+    assert_eq!(data.as_ptr(), allocation);
+    assert_eq!(data, b"x");
+    Ok(())
+}
+
+#[test]
 fn rejects_forgery_wrong_key_bad_references_and_cross_domain_objects() -> Result<()> {
     let dir = tempdir()?;
     let codec = BackupCodec::create(&dir.path().join("one.tfskey"))?;

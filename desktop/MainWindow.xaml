@@ -7,6 +7,20 @@
     <Grid Background="{ThemeResource PageBrush}">
     <Viewbox Stretch="Uniform" HorizontalAlignment="Center" VerticalAlignment="Center">
     <Grid x:Name="PageRoot" Width="1000" Height="675" Background="{ThemeResource PageBrush}" RowDefinitions="48,*">
+        <Grid.Resources>
+            <DataTemplate x:Key="PremiumStar">
+                <Path Stretch="Uniform" Width="56" Height="54" AutomationProperties.AccessibilityView="Raw"
+                      Data="M32 1 Q34 1 36 5 L43 19 59 21 Q66 22 61 28 L49 40 52 56 Q53 63 47 60 L32 52 17 60 Q11 63 12 56 L15 40 3 28 Q-2 22 5 21 L21 19 28 5 Q30 1 32 1 Z">
+                    <Path.Fill>
+                        <LinearGradientBrush StartPoint="0,0" EndPoint="1,0.8">
+                            <GradientStop Color="#44B9FF" Offset="0"/>
+                            <GradientStop Color="#7065F2" Offset="0.5"/>
+                            <GradientStop Color="#DF61C6" Offset="1"/>
+                        </LinearGradientBrush>
+                    </Path.Fill>
+                </Path>
+            </DataTemplate>
+        </Grid.Resources>
         <Grid ColumnDefinitions="*,Auto,154">
             <Grid x:Name="DragArea" Padding="24,0,8,0" ColumnDefinitions="Auto,*,490" ColumnSpacing="10">
                 <!-- Optical variant of brand/icon.svg aligned to the 32 DIP title bar grid. -->

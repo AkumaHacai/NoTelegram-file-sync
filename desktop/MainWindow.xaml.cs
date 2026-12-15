@@ -569,11 +569,37 @@ public sealed partial class MainWindow : Window
 
     private async Task SaveDocument(Target target,DriveFile file)
     {
-        if(await PickFolderAsync() is not {} path) return;
+        if(file.Restricted && await RestrictedFilesDialog(target.Id,file.Mine?_session!.Account:null,[file.DisplayPath])
+            .ShowAsync()!=ContentDialogResult.Primary) return;
+        long? Other(string dest)=>FolderSafety.OtherChat(dest,target.Id,
+            _folders.Select(p=>(p.Key,p.Value))
+                .Concat(_spaces.Where(p=>p.Value.SelectedFolder).Select(p=>(p.Key,p.Value.Root)))
+                .Concat(_pendingSpaces.Values.Where(b=>b.Selected).Select(b=>(b.Chat,b.Root))));
+        string path;
+        long? approved;
+        while(true)
+        {
+            if(await PickFolderAsync() is not {} selected) return;
+            path=selected;
+            approved=Other(path);
+            if(approved is not {} chat) break;
+            var body=new StackPanel{Spacing=10};
+            body.Children.Add(Note(T("После сохранения NoTFS может отправить этот файл в другой чат.")));
+            var other=_targets.Find(t=>t.Id==chat);
+            body.Children.Add(Note((other==null?"":TargetLabel(other)+" ")+$"(ID {chat})",true));
+            body.Children.Add(PathText(path));
+            var warning=FolderDialog("Сохранить в подключённую папку?",body,"Сохранить здесь");
+            warning.SecondaryButtonText=T("Выбрать другую папку");
+            warning.DefaultButton=ContentDialogButton.Secondary;
+            var action=await warning.ShowAsync();
+            if(action==ContentDialogResult.None) return;
+            if(action==ContentDialogResult.Primary) break;
+        }
         Schedule(target,WithName("Скачать",file.DisplayName),async job=>
         {
             await VerifySelection(target,file);
-            var saved=await Client.SaveAsync(file.Id,path,target.Id);
+            if(Other(path)!=approved) throw new InvalidOperationException("Выберите место вне синхронизируемой папки.");
+            var saved=await Client.SaveAsync(file.Id,path,target.Id,file.Restricted);
             Notify(T("Сохранено в {0}",saved));
         });
     }
@@ -705,7 +731,7 @@ public sealed partial class MainWindow : Window
     {
 #if TFS_PREVIEW
         SetupGuides();
-        _session = new Session(42, 3_990_000_000, true);
+        _session = new Session(42, 1_990_000_000);
         PageRoot.PreviewKeyDown += async (_, e) =>
         {
             if (e.Key != VirtualKey.F3 || _busy) return;

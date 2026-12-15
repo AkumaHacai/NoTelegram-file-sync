@@ -21,6 +21,7 @@ const PREFIX: &str = "#TFS1 ";
 
 pub(super) trait Drive {
     fn group_page(&mut self, before: Option<i64>) -> Result<DrivePage>;
+    fn recent(&mut self) -> Result<Vec<DriveFile>>;
     fn missing(&mut self, ids: &[i64]) -> Result<BTreeSet<i64>>;
     fn page(&mut self, before: Option<i64>) -> Result<DrivePage>;
     fn send(
@@ -35,6 +36,9 @@ pub(super) trait Drive {
 impl Drive for Session {
     fn group_page(&mut self, before: Option<i64>) -> Result<DrivePage> {
         self.drive_catalog(before, "", true)
+    }
+    fn recent(&mut self) -> Result<Vec<DriveFile>> {
+        self.drive_recent()
     }
     fn missing(&mut self, ids: &[i64]) -> Result<BTreeSet<i64>> {
         self.drive_missing(ids)
@@ -90,6 +94,7 @@ pub(super) fn import(
         Policy {
             limit,
             repair: true,
+            approval: None,
             imports: Some(&mut batch),
         },
         report,
@@ -113,6 +118,7 @@ pub(super) fn import(
 
 struct Policy<'a> {
     imports: Option<&'a mut BTreeMap<String, i64>>,
+    approval: Option<&'a str>,
     limit: u64,
     repair: bool,
 }
@@ -123,6 +129,7 @@ pub(super) fn reconcile(
     chat: i64,
     folder: &Path,
     repair: bool,
+    approval: Option<&str>,
     report: &mut dyn FnMut(Value) -> Result<()>,
 ) -> Result<Value> {
     ensure!(
@@ -140,6 +147,7 @@ pub(super) fn reconcile(
         Policy {
             limit,
             repair,
+            approval,
             imports: None,
         },
         report,
@@ -150,6 +158,8 @@ pub(super) fn reconcile(
 struct Index {
     // Independent of sent IDs: a successful upload may not yet be searchable.
     cursor: i64,
+    #[serde(default)]
+    deferred: bool,
     records: BTreeMap<String, Record>,
 }
 
@@ -289,9 +299,22 @@ fn unsafe_meta(meta: &Metadata) -> bool {
 }
 
 pub(super) fn allowed(name: &str) -> bool {
-    if files::validate_name(name).is_err() || name.starts_with(['.', '~', '$']) {
-        return false;
+    exclusion(name).is_none()
+}
+
+fn exclusion(name: &str) -> Option<&'static str> {
+    if files::validate_name(name).is_err() {
+        Some("name")
+    } else if name.starts_with(['.', '~', '$']) {
+        Some("service")
+    } else if !allowed_name(name) {
+        Some("excluded")
+    } else {
+        None
     }
+}
+
+fn allowed_name(name: &str) -> bool {
     let lower = name.to_ascii_lowercase();
     !matches!(
         lower.as_str(),
@@ -825,12 +848,34 @@ fn changes(
 
 #[derive(Default)]
 struct Stats {
+    audited: i64,
+    exclusions: Option<Vec<Exclusion>>,
     unresolved_cloud: bool,
     collisions: BTreeSet<String>,
     uploaded: u64,
     downloaded: u64,
     conflicts: u64,
     skipped: u64,
+}
+
+#[derive(Serialize)]
+pub(super) struct Exclusion {
+    path: String,
+    directory: bool,
+    reason: &'static str,
+}
+
+impl Stats {
+    fn skip(&mut self, path: String, meta: &Metadata, reason: &'static str) {
+        self.skipped += 1;
+        if let Some(items) = &mut self.exclusions {
+            items.push(Exclusion {
+                path,
+                directory: meta.is_dir(),
+                reason,
+            });
+        }
+    }
 }
 
 struct Local {
@@ -867,22 +912,24 @@ fn scan(
                 stats.unresolved_cloud |=
                     meta.file_attributes() & (0x400 | 0x1000 | 0x40000 | 0x400000) != 0;
             }
-            let Some(name) = item
-                .file_name()
-                .to_str()
-                .filter(|n| allowed(n))
-                .map(str::to_owned)
-            else {
-                stats.skipped += 1;
-                continue;
+            let leaf = item.file_name();
+            let name = leaf.to_string_lossy();
+            let reason = if leaf.to_str().is_none() {
+                Some("name")
+            } else if unsafe_meta(&meta) {
+                Some("attributes")
+            } else {
+                exclusion(&name)
             };
             let relative = if parent.is_empty() {
-                name
+                name.into_owned()
             } else {
                 format!("{parent}/{name}")
             };
-            if unsafe_meta(&meta) || relative.split('/').count() > 64 {
-                stats.skipped += 1;
+            if let Some(reason) = reason {
+                stats.skip(relative, &meta, reason);
+            } else if relative.split('/').count() > 64 {
+                stats.skip(relative, &meta, "depth");
             } else if meta.is_dir() {
                 directory(&relative);
                 dirs.push((item.path(), relative));
@@ -901,7 +948,7 @@ fn scan(
                     "Имена файлов неоднозначны для Windows"
                 );
             } else {
-                stats.skipped += 1;
+                stats.skip(relative, &meta, "attributes");
             }
         }
     }
@@ -937,8 +984,11 @@ fn check_root(root: PathBuf, profile: &Path, account: i64) -> Result<PathBuf> {
     Ok(root)
 }
 
-pub(super) fn backup_items(root: &Path) -> Result<(Vec<tfs_agent::Item>, u64)> {
-    let mut stats = Stats::default();
+pub(super) fn backup_items(root: &Path) -> Result<(Vec<tfs_agent::Item>, Vec<Exclusion>)> {
+    let mut stats = Stats {
+        exclusions: Some(Vec::new()),
+        ..Stats::default()
+    };
     let mut items = Vec::new();
     let files = scan(root, &mut stats, |path| {
         items.push(tfs_agent::Item {
@@ -963,7 +1013,9 @@ pub(super) fn backup_items(root: &Path) -> Result<(Vec<tfs_agent::Item>, u64)> {
         modified_ns: f.modified,
     }));
     items.sort_unstable_by(|a, b| a.path.cmp(&b.path));
-    Ok((items, stats.skipped))
+    let mut exclusions = stats.exclusions.unwrap_or_default();
+    exclusions.sort_unstable_by(|a, b| a.path.cmp(&b.path));
+    Ok((items, exclusions))
 }
 
 // Compare only the selected account's own documents already seen in the
@@ -1083,6 +1135,7 @@ fn run(
         Policy {
             limit,
             repair: false,
+            approval: None,
             imports: None,
         },
         &mut |_| Ok(()),
@@ -1098,25 +1151,33 @@ fn audit_group(
     local: &BTreeMap<String, Local>,
     index: &mut Index,
     stats: &mut Stats,
+    since: Option<i64>,
 ) -> Result<BTreeMap<String, Remote>> {
     let mut before = None;
     let mut tagged = BTreeMap::<String, Remote>::new();
+    let mut complete = true;
     let mut other = BTreeSet::new();
     let mut pages = 0;
     loop {
         pages += 1;
         ensure!(pages <= 10_000, "Не удалось проверить всю историю чата.");
-        let page = drive.group_page(before)?;
+        let mut page = drive.group_page(before)?;
+        if before.is_none() {
+            page.files.extend(drive.recent()?);
+        }
         for file in page.files {
             if file.chat_id != chat || !file.mine || file.id <= 0 {
                 continue;
             }
+            stats.audited = stats.audited.max(file.id);
             if file.caption.starts_with(PREFIX) || file.caption.starts_with("#TFSVersion1_") {
                 if let Some(item) = parse_in(label, chat, file) {
                     let k = key(&item.relative);
-                    if local.contains_key(&k)
-                        && tagged.get(&k).is_none_or(|x| x.file.id < item.file.id)
-                    {
+                    if !local.contains_key(&k) {
+                        if index.records.get(&k).is_some_and(|r| r.id < item.file.id) {
+                            complete = false;
+                        }
+                    } else if tagged.get(&k).is_none_or(|x| x.file.id < item.file.id) {
                         tagged.insert(k, item);
                     }
                 }
@@ -1132,7 +1193,19 @@ fn audit_group(
             next > 0 && before.is_none_or(|old| next < old),
             "Повтор страницы Telegram"
         );
+        if since.is_some_and(|id| next <= id) {
+            complete &= next <= index.cursor || index.records.values().all(|r| r.id >= next);
+            break;
+        }
         before = Some(next);
+    }
+    // A folder-wide cursor must not hide a missing file's revision or a skipped page.
+    if !complete {
+        stats.audited = index.cursor;
+    }
+    // A partial scan can prove a newer version exists, never that a file is missing.
+    if since.is_some() {
+        return Ok(tagged);
     }
     let ids: Vec<_> = index
         .records
@@ -1174,6 +1247,7 @@ fn run_progress(
     Policy {
         limit,
         repair,
+        approval,
         mut imports,
     }: Policy<'_>,
     report: &mut dyn FnMut(Value) -> Result<()>,
@@ -1221,37 +1295,52 @@ fn run_progress(
     } else {
         scan(&root, &mut stats, |_| {})?
     };
+    let mut oldest_edit = None;
+    let mut full = repair;
     if !repair && imports.is_none() {
-        let changed = local
-            .iter()
-            .filter(|(id, item)| {
-                index.records.get(*id).is_some_and(|r| {
-                    !r.conflict() && (r.modified != item.modified || r.size != item.size)
-                })
-            })
-            .take(20)
-            .count();
-        ensure!(
-            changed < 20,
-            "Одновременно изменились 20 или больше файлов. Проверьте папку и запустите синхронизацию вручную."
-        );
+        let mut changed = 0;
+        for (id, item) in &local {
+            let Some(r) = index.records.get(id) else {
+                full = true;
+                continue;
+            };
+            if !r.conflict()
+                && (item.modified.is_none() || r.modified != item.modified || r.size != item.size)
+            {
+                changed += 1;
+                ensure!(
+                    changed < 20,
+                    "Одновременно изменились 20 или больше файлов. Проверьте папку и запустите синхронизацию вручную."
+                );
+                oldest_edit = Some(r.id.min(oldest_edit.unwrap_or(r.id)));
+            }
+        }
     }
     let (cursor, mut remote) = if imports.is_some() {
         let tagged = if local.is_empty() {
             BTreeMap::new()
         } else {
-            audit_group(drive, chat, label, &local, &mut index, &mut stats)?
+            audit_group(drive, chat, label, &local, &mut index, &mut stats, None)?
         };
         (index.cursor, tagged)
     } else if chat == 0 {
-        changes(drive, label, index.cursor)?
-    } else if repair || local.keys().any(|k| !index.records.contains_key(k)) {
-        (
-            0,
-            audit_group(drive, chat, label, &local, &mut index, &mut stats)?,
-        )
+        changes(
+            drive,
+            label,
+            if repair && index.deferred {
+                0
+            } else {
+                index.cursor
+            },
+        )?
     } else {
-        (0, BTreeMap::new())
+        let tagged = if full || oldest_edit.is_some() {
+            let since = oldest_edit.filter(|_| !full).map(|id| id.max(index.cursor));
+            audit_group(drive, chat, label, &local, &mut index, &mut stats, since)?
+        } else {
+            BTreeMap::new()
+        };
+        (index.cursor.max(stats.audited), tagged)
     };
     ensure!(
         binding(&profile, account, chat, &root, true)? != Some(false),
@@ -1259,6 +1348,7 @@ fn run_progress(
     );
     let mut dirty = false;
     let mut retry_page = false;
+    let mut published = BTreeMap::new();
     for (id, item) in local {
         tfs_telegram::transfer::check()?;
         if stats.collisions.contains(&id) {
@@ -1279,6 +1369,7 @@ fn run_progress(
         });
         if let Some(record) = old
             && imports.is_none()
+            && (!repair || approval.is_some())
             && newer.is_none()
             && item.modified.is_some()
             && record.modified == item.modified
@@ -1330,6 +1421,7 @@ fn run_progress(
         );
         if unsafe_meta(&guard.metadata()?) || !super::cloud::single_link(&guard)? {
             stats.skipped += 1;
+            retry_page |= newer.is_some();
             continue;
         }
         let meta = guard.metadata()?;
@@ -1374,6 +1466,11 @@ fn run_progress(
             record.id = sent.id;
             record.remote.clone_from(&record.local);
             journal.save(&id, &record)?;
+            if let Some(base) = old
+                && base.id > 0
+            {
+                published.insert(id.clone(), (base.id, sent.id));
+            }
             stats.uploaded += 1;
             report(json!({"event":"sync","relative":relative,"stage":"sent"}))?;
         } else if record.remote != record.local {
@@ -1393,11 +1490,66 @@ fn run_progress(
         chat == 0 || remote.is_empty(),
         "Группа доступна только для отправки"
     );
+    if !published.is_empty() {
+        for file in drive.recent()? {
+            if let Some(item) = parse_in(label, chat, file) {
+                let id = key(&item.relative);
+                if let Some(&(base, sent)) = published.get(&id)
+                    && item.file.id > base
+                    && item.file.id != sent
+                {
+                    published.remove(&id);
+                    stats.conflicts += 1;
+                    if let Some(batch) = imports.as_deref_mut() {
+                        batch.remove(&item.relative);
+                    }
+                }
+            }
+        }
+    }
+    let restricted: Vec<_> = remote
+        .iter()
+        .filter(|(id, item)| {
+            super::cloud::restricted(&item.file)
+                && index
+                    .records
+                    .get(*id)
+                    .is_none_or(|r| r.id < item.file.id || r.id == item.file.id && r.conflict())
+        })
+        .map(|(_, item)| {
+            (
+                &item.relative,
+                item.file.id,
+                &item.file.unique_id,
+                &item.hash,
+            )
+        })
+        .collect();
+    let mut result = json!({});
+    let mut approved = false;
+    if !restricted.is_empty() {
+        let token =
+            blake3::hash(&serde_json::to_vec(&(account, chat, &root, &restricted))?).to_string();
+        approved = repair && approval == Some(token.as_str());
+        if !approved && repair {
+            result["restricted"] = json!(restricted.iter().map(|r| r.0).collect::<Vec<_>>());
+            result["token"] = json!(token);
+        }
+    }
+    if chat == 0 && imports.is_none() {
+        let deferred = (!restricted.is_empty() && !approved) || (!repair && index.deferred);
+        dirty |= index.deferred != deferred;
+        index.deferred = deferred;
+    }
     for (id, item) in remote {
         tfs_telegram::transfer::check()?;
         let old = index.records.get(&id);
         if old.is_some_and(|r| r.id > item.file.id || (r.id == item.file.id && !r.conflict())) {
             continue; // A local removal is not a request to delete or re-download.
+        }
+        if !approved && super::cloud::restricted(&item.file) {
+            stats.skipped += 1;
+            continue;
         }
         ensure!(
             old.is_some() || index.records.len() < MAX_ENTRIES,
@@ -1444,8 +1596,10 @@ fn run_progress(
         index.store(&path)?;
     }
     journal.clear()?;
-    Ok(
-        json!({"ok":true,"uploaded":stats.uploaded,"downloaded":stats.downloaded,
-        "conflicts":stats.conflicts,"skipped":stats.skipped}),
-    )
+    result["ok"] = json!(true);
+    result["uploaded"] = json!(stats.uploaded);
+    result["downloaded"] = json!(stats.downloaded);
+    result["conflicts"] = json!(stats.conflicts);
+    result["skipped"] = json!(stats.skipped);
+    Ok(result)
 }

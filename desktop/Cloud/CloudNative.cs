@@ -102,8 +102,6 @@ internal static class CloudNative
     [DllImport(Lib,CharSet=CharSet.Unicode,ExactSpelling=true)]
     static extern int CfCreatePlaceholders(string path,ref Placeholder file,int count,int flags,out int created);
     [DllImport(Lib)] static extern int CfGetPlaceholderInfo(SafeFileHandle h,int kind,[Out] byte[] data,int length,out int returned);
-    [DllImport(Lib)] static extern int CfUpdatePlaceholder(SafeFileHandle h,IntPtr metadata,byte[] identity,int length,
-        IntPtr ranges,int count,int flags,IntPtr usn,IntPtr overlapped);
     [StructLayout(LayoutKind.Explicit,Size=48)]
     struct Metadata
     {
@@ -139,7 +137,13 @@ internal static class CloudNative
     internal static SafeFileHandle LockRoot(string path)
     {
         var h=CreateFileW(path,0x80,3,0,3,0x02200000,0);
-        if(h.IsInvalid){ h.Dispose(); throw new IOException(); }
+        if(h.IsInvalid)
+        {
+            int error=Marshal.GetLastWin32Error();
+            h.Dispose();
+            if(error is 2 or 3) throw new DirectoryNotFoundException();
+            throw new IOException();
+        }
         return h;
     }
     internal static bool IsCloudPath(string path)
@@ -258,8 +262,11 @@ internal static class CloudNative
     internal static void Mark(SafeFileHandle h,string key,bool synced=true)
     {
         var id=Encoding.ASCII.GetBytes(key);
-        Check(Inspect(h).Identity==null ? CfConvertToPlaceholder(h,id,id.Length,synced?1:0,0,0)
-            : CfUpdatePlaceholder(h,0,id,id.Length,0,0,synced?2:64,0,0));
+        var current=Inspect(h);
+        // After an in-place edit Windows can retain the original fetch length.
+        var metadata=new Metadata{Size=current.Size};
+        Check(current.Identity==null ? CfConvertToPlaceholder(h,id,id.Length,synced?1:0,0,0)
+            : CfUpdatePlaceholder(h,in metadata,id,id.Length,0,0,synced?2:64,0,0));
     }
     internal static void Advance(string path,string previous,string key,CloudDoc doc,bool offlineOnly)
     {

@@ -441,6 +441,105 @@ internal sealed class ProviderTest(string temp) : ICloudStore
         finally { CloudNative.Check(CloudNative.CfUnregisterSyncRoot(root)); temp.Delete(true); }
     }
 
+    private static async Task LockedIndex()
+    {
+        var temp=Directory.CreateTempSubdirectory("tfs-journal-");
+        var root=Directory.CreateDirectory(Path.Combine(temp.FullName,"root")).FullName;
+        var fake=new ProviderTest(temp.FullName);
+        var file=Path.Combine(Directory.CreateDirectory(Path.Combine(root,fake.parent)).FullName,fake.head.Name);
+        var index=Path.Combine(temp.FullName,"cloud-locked.json");
+        File.WriteAllBytes(file,fake.content);
+        try
+        {
+            using(var folder=new CloudFolder(root,temp.FullName,"locked",fake,1000,Console.WriteLine,true))
+            {
+                await folder.Scan();
+                await folder.DownloadOne(fake.head.Id);
+                var previous=CloudNative.Inspect(file).Identity;
+                using(var writer=File.OpenWrite(file)) writer.Write("first revision"u8);
+                using(var block=File.OpenRead(index))
+                {
+                    for(int i=0;i<2;++i)
+                    {
+                        try {await folder.Scan(); throw new Exception("locked journal accepted");}
+                        catch(Exception ex) when(ex is IOException or UnauthorizedAccessException) {}
+                    }
+                    var state=CloudNative.Inspect(file);
+                    if(state.Identity!=previous || state.InSync || state.Offline) throw new Exception("premature mark");
+                    try {await folder.PreviewEviction(); throw new Exception("eviction before commit");}
+                    catch(Exception ex) when(ex is IOException or UnauthorizedAccessException) {}
+                }
+                await folder.StopAsync();
+            }
+            using(var retry=new CloudFolder(root,temp.FullName,"locked",fake,1000,Console.WriteLine,true,true))
+            {
+                await retry.Scan();
+                if(fake.uploads!=1 || await retry.Scan(true,await retry.PreviewEviction())!=1)
+                    throw new Exception("lost pending receipt");
+                await retry.StopAsync();
+            }
+            using var again=new CloudFolder(root,temp.FullName,"locked",fake,1000,Console.WriteLine,true,true);
+            if(await File.ReadAllTextAsync(file)!="first revision") throw new Exception("restart hydration failed");
+            File.WriteAllText(file,"second revision");
+            await again.Scan();
+            if(fake.uploads!=2 || !CloudNative.Inspect(file).InSync) throw new Exception("edit after restart missed");
+            await again.StopAsync();
+            Console.WriteLine("Passed: index locked twice, restart, no duplicate, eviction, reopen and edit.");
+        }
+        finally { CloudNative.Check(CloudNative.CfUnregisterSyncRoot(root)); temp.Delete(true); }
+    }
+
+    private static async Task RenameAndDetach()
+    {
+        foreach(bool undo in new[]{false,true})
+        {
+            var temp=Directory.CreateTempSubdirectory("tfs-rename-");
+            var root=Directory.CreateDirectory(Path.Combine(temp.FullName,"root")).FullName;
+            var fake=new ProviderTest(temp.FullName);
+            var file=Path.Combine(Directory.CreateDirectory(Path.Combine(root,fake.parent)).FullName,fake.head.Name);
+            var moved=Path.Combine(root,"other.txt");
+            File.WriteAllBytes(file,fake.content);
+            try
+            {
+                using(var folder=new CloudFolder(root,temp.FullName,"rename",fake,1000,Console.WriteLine,true))
+                {
+                    await folder.Scan();
+                    await folder.StopAsync();
+                }
+                var index=Path.Combine(temp.FullName,"cloud-rename.json");
+                var entry=JsonSerializer.Deserialize<CloudFolder.Entry[]>(File.ReadAllBytes(index))!.Single();
+                foreach(int count in new[]{19,20,21})
+                {
+                    var entries=Enumerable.Range(1,count-1).Select(i=>new CloudFolder.Entry((i==1?"missing/":"")+i+".txt",
+                        entry.Doc with{Id=i+10,Root=i+10,Name=i+".txt"})).Prepend(entry);
+                    File.WriteAllBytes(index,JsonSerializer.SerializeToUtf8Bytes(entries));
+                    using var resume=new CloudFolder(root,temp.FullName,"rename",fake,1000,Console.WriteLine,true,true);
+                    await resume.Scan(automatic:true);
+                    if((await resume.PreviewEviction()).Length!=0) throw new Exception("unexpected eviction");
+                    await resume.StopAsync();
+                }
+                using var again=new CloudFolder(root,temp.FullName,"rename",fake,1000,Console.WriteLine,true,true);
+                File.Move(file,moved);
+                await again.Scan();
+                if((await again.PreviewReturn()).Remote.Single().Name!="other.txt") throw new Exception("rename missed");
+                if(undo) { File.Move(moved,file); await again.Scan(); }
+                var plan=await again.PreviewReturn();
+                await again.ReturnAndPause(plan,(_,_)=>{},()=>Task.CompletedTask);
+                await again.StopAsync();
+                again.MakeLocal();
+                CloudFolder.RequireLocalSource(root);
+                if(File.Exists(index) || File.ReadAllText(undo?file:moved)!="hello" || fake.uploads!=0)
+                    throw new Exception("detach or renamed bytes");
+            }
+            finally
+            {
+                if(CloudNative.Owns(root,"rename")==true) CloudNative.Check(CloudNative.CfUnregisterSyncRoot(root));
+                temp.Delete(true);
+            }
+        }
+        Console.WriteLine("Passed: missing parent with 19/20/21 entries, rename, undo, download, detach, local backup eligibility.");
+    }
+
     private static async Task BulkPause()
     {
         var temp=Directory.CreateTempSubdirectory("tfs-bulk-");
@@ -468,6 +567,8 @@ internal sealed class ProviderTest(string temp) : ICloudStore
     {
 #if WINDOWS
         await RestoreHistory();
+        await LockedIndex();
+        await RenameAndDetach();
         await BulkPause();
         await Catalog();
         await CatalogUpgrade();
@@ -541,7 +642,8 @@ internal sealed class ProviderTest(string temp) : ICloudStore
             await selection.Scan(true);
             await selection.ReturnAndPause(revised,(_,_)=>{},Commit);
             await selection.StopAsync();
-            if(!detached || CloudNative.Inspect(original).Offline || File.ReadAllText(original)!="nested edit")
+            selection.MakeLocal();
+            if(!detached || CloudNative.IsCloudPath(chosen) || File.ReadAllText(original)!="nested edit")
                 throw new Exception("local copy not available after detach");
             Console.WriteLine("Passed: local copy available after disconnect.");
         }
@@ -565,7 +667,6 @@ internal sealed class ProviderTest(string temp) : ICloudStore
             if(await File.ReadAllTextAsync(target)!="hello" || empty.imports!=1) throw new Exception("watcher import");
         }
         CloudNative.Check(CloudNative.CfUnregisterSyncRoot(fresh));
-        CloudNative.Check(CloudNative.CfUnregisterSyncRoot(chosen));
         Console.WriteLine("Passed: nested in-place verification, failed proof, free, reconnect and edit.");
         fake=new ProviderTest(temp.FullName);
         try

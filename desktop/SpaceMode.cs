@@ -193,6 +193,7 @@ public sealed partial class MainWindow
             _pendingSpaces.Remove(chat);
             UpdateAccount();
             Filter();
+            if(download && folder is {SelectedFolder:true}) await Task.Run(folder.MakeLocal);
             Notify(download?"Папка отключена. Файлы доступны на ПК.":"Чтобы открыть облачные файлы, снова подключите эту папку в том же чате.",InfoBarSeverity.Informational);
         });
     }

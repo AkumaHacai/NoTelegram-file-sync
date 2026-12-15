@@ -8,6 +8,22 @@ internal static class FolderSafety
         path.Equals(parent,StringComparison.OrdinalIgnoreCase) ||
         path.StartsWith(parent+Path.DirectorySeparatorChar,StringComparison.OrdinalIgnoreCase);
 
+    internal static long? OtherChat(string path,long source,IEnumerable<(long Chat,string Root)> folders)
+    {
+        Require(path);
+        using var dest=CloudNative.LockRoot(path);
+        var physical=CloudNative.FinalPath(dest);
+        foreach(var (chat,root) in folders)
+        {
+            if(chat==source) continue;
+            if(Within(path,Path.TrimEndingDirectorySeparator(root))) return chat;
+            if(!Directory.Exists(root)) continue;
+            using var pin=CloudNative.LockRoot(root);
+            if(Within(physical,CloudNative.FinalPath(pin))) return chat;
+        }
+        return null;
+    }
+
     internal static bool Protected(string path)
     {
         if(!Path.IsPathFullyQualified(path) || path.Length<=3 || !char.IsAsciiLetter(path[0]) ||

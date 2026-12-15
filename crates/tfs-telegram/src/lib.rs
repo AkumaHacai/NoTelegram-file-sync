@@ -13,7 +13,7 @@ mod probe;
 mod protocol;
 mod target;
 pub mod transfer;
-pub use drive::{DriveFile, DrivePage, UsedChats};
+pub use drive::{DriveFile, DrivePage, FREE_LIMIT, PREMIUM_LIMIT, UsedChats};
 pub use probe::RangeSample;
 pub use target::DriveTarget;
 #[cfg(test)]

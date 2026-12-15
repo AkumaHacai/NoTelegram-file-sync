@@ -35,10 +35,7 @@ public sealed partial class MainWindow
             var source=versions[index];
             if(dialog.OpenRequested) OpenDocument(target,source);
             else if(result==ContentDialogResult.Secondary)
-            {
-                if(source.Restricted && await RestrictedFilesDialog(target.Id,_session!.Account,[source.DisplayPath]).ShowAsync()!=ContentDialogResult.Primary) return;
                 await SaveDocument(target,source);
-            }
             else if(result==ContentDialogResult.Primary && index>0)
                 await RestoreVersion(target,versions[0],source,job);
         });

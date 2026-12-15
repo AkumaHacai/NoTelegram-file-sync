@@ -392,7 +392,8 @@ impl Writer<'_> {
     }
 
     fn put_record(&mut self, data: &[u8], limit: u64) -> Result<BlockRef> {
-        let mut payload = codec::pack(&mut self.compressor, data)?;
+        let mut payload = Vec::new();
+        codec::pack(&mut self.compressor, data, &mut payload)?;
         let stored_len = (payload.len() + OVERHEAD) as u64;
         if self
             .current

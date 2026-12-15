@@ -145,7 +145,9 @@ pub(super) fn list(drive: &mut impl Drive, before: Option<i64>) -> Result<Value>
     let page = drive.page(before, "")?;
     let mut documents = BTreeMap::new();
     for file in page.files {
-        if let Some(rev) = revision(&file, drive.chat()) {
+        if !restricted(&file)
+            && let Some(rev) = revision(&file, drive.chat())
+        {
             documents.insert(file.id, metadata(&file, &rev));
         }
     }
@@ -155,6 +157,7 @@ pub(super) fn list(drive: &mut impl Drive, before: Option<i64>) -> Result<Value>
         let latest = documents.last_key_value().map_or(0, |(id, _)| *id);
         for file in drive.recent()? {
             if file.id > latest
+                && !restricted(&file)
                 && let Some(rev) = revision(&file, drive.chat())
             {
                 documents.insert(file.id, metadata(&file, &rev));
@@ -371,10 +374,16 @@ fn check_head(drive: &mut impl Drive, file: &DriveFile, rev: &Revision, head: &P
             "{CONFLICT}"
         );
     }
+    let tree = sync::tree_path(file);
     let assert_compatible = |candidate: &DriveFile, chat| -> Result<()> {
-        if let Some(other) = revision(candidate, chat)
-            && other.root == rev.root
-        {
+        if let Some(other) = revision(candidate, chat) {
+            if other.root != rev.root {
+                ensure!(
+                    candidate.id <= file.id || tree.is_none() || sync::tree_path(candidate) != tree,
+                    "{CONFLICT}"
+                );
+                return Ok(());
+            }
             ensure!(
                 candidate.id <= file.id && (candidate.id == file.id || other.parent != rev.parent),
                 "{CONFLICT}"
@@ -382,22 +391,36 @@ fn check_head(drive: &mut impl Drive, file: &DriveFile, rev: &Revision, head: &P
         }
         Ok(())
     };
-    let query = format!("{PREFIX}{}", rev.root);
+    // Ordinary folder sync starts a new message root on each edit. A search
+    // by root alone misses those revisions of the same path.
+    let query = if tree.is_some() {
+        String::new()
+    } else {
+        format!("{PREFIX}{}", rev.root)
+    };
+    let floor = if tree.is_some() {
+        file.id
+    } else {
+        rev.parent.max(rev.root)
+    };
     let mut cursor = None;
-    for _ in 0..4 {
+    for _ in 0..10_000 {
+        tfs_telegram::transfer::check()?;
         let page = drive.page(cursor, &query)?;
         for candidate in page.files {
             assert_compatible(&candidate, drive.chat())?;
         }
+        ensure!(
+            page.next
+                .is_none_or(|id| id > 0 && cursor.is_none_or(|old| id < old)),
+            "{CONFLICT}"
+        );
         cursor = page.next;
-        if cursor.is_none_or(|id| id < rev.parent.max(rev.root)) {
+        if cursor.is_none_or(|id| id < floor) {
             break;
         }
     }
-    ensure!(
-        cursor.is_none_or(|id| id < rev.parent.max(rev.root)),
-        "{CONFLICT}"
-    );
+    ensure!(cursor.is_none_or(|id| id < floor), "{CONFLICT}");
     for candidate in drive.recent()? {
         assert_compatible(&candidate, drive.chat())?;
     }
@@ -572,6 +595,20 @@ impl Workspace {
         tmp.write_all(&sent.id.to_le_bytes())?;
         tmp.as_file().sync_all()?;
         tmp.persist(head).context(CHANGED)?;
+        // A second device can publish between the preflight and acknowledgement.
+        // The local head above prevents an automatic resend after an ambiguous reply.
+        let tree = sync::tree_path(&file);
+        for item in drive.recent().context(CHANGED)? {
+            if item.id > id
+                && item.id != sent.id
+                && let Some(other) = revision(&item, drive.chat())
+            {
+                ensure!(
+                    other.root != rev.root && (tree.is_none() || sync::tree_path(&item) != tree),
+                    "{CONFLICT}"
+                );
+            }
+        }
         let response =
             json!({"ok":true,"file":metadata(&sent,&updated),"digest":digest.to_string()});
         Ok((response, sent))
@@ -605,27 +642,28 @@ pub(super) fn single_link(file: &File) -> Result<bool> {
     Ok(file.metadata()?.nlink() == 1)
 }
 
-fn restricted(file: &DriveFile) -> bool {
-    sync::recovery_path(file)
-        .unwrap_or(&file.name)
-        .split('/')
-        .any(|part| {
-            part.rsplit_once('.').is_some_and(|(_, ext)| {
-                matches!(
-                    ext.to_ascii_lowercase().as_str(),
-                    "appx"
-                        | "appxbundle"
-                        | "msixbundle"
-                        | "msp"
-                        | "mst"
-                        | "wsc"
-                        | "xll"
-                        | "settingcontent-ms"
-                        | "searchconnector-ms"
-                        | "diagcab"
-                )
-            })
+pub(super) fn restricted(file: &DriveFile) -> bool {
+    restricted_path(sync::recovery_path(file).unwrap_or(&file.name))
+}
+
+pub(super) fn restricted_path(path: &str) -> bool {
+    path.split('/').any(|part| {
+        part.rsplit_once('.').is_some_and(|(_, ext)| {
+            matches!(
+                ext.to_ascii_lowercase().as_str(),
+                "appx"
+                    | "appxbundle"
+                    | "msixbundle"
+                    | "msp"
+                    | "mst"
+                    | "wsc"
+                    | "xll"
+                    | "settingcontent-ms"
+                    | "searchconnector-ms"
+                    | "diagcab"
+            )
         })
+    })
 }
 
 // Separate from the normal catalog: a shared original never grants ownership.

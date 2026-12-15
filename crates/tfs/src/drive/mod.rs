@@ -25,6 +25,13 @@ fn default_fresh() -> bool {
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Decision {
+    token: String,
+    allow: bool,
+}
+
+#[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "lowercase", deny_unknown_fields)]
 enum Request {
     Login,
@@ -121,6 +128,7 @@ enum Request {
         folder: PathBuf,
         #[serde(default)]
         repair: bool,
+        approval: Option<String>,
     },
     BackupPlan {
         chat: i64,
@@ -137,6 +145,7 @@ enum Request {
         token: String,
     },
     RestoreBackup {
+        decision: Option<Decision>,
         chat: i64,
         id: i64,
         key: PathBuf,
@@ -166,6 +175,8 @@ enum Request {
     Save {
         id: i64,
         folder: PathBuf,
+        #[serde(default)]
+        allow_restricted: bool,
         #[serde(default)]
         chat: i64,
     },
@@ -445,7 +456,14 @@ impl Library {
                     chat,
                     limit: session.drive_limit()?,
                 };
-                job.preview(&folder)
+                let mut plan = job.preview(&folder)?;
+                if job.limit == tfs_telegram::FREE_LIMIT
+                    && plan["maxParts"] != plan["premiumParts"]
+                    && session.drive_premium_available()
+                {
+                    plan["premiumLimit"] = json!(tfs_telegram::PREMIUM_LIMIT);
+                }
+                Ok(plan)
             }
             Request::Backup {
                 chat,
@@ -469,6 +487,7 @@ impl Library {
                 Ok(result)
             }
             Request::RestoreBackup {
+                decision,
                 chat,
                 id,
                 key,
@@ -487,9 +506,10 @@ impl Library {
                     profile: profile.path(),
                     account: session.user_id(),
                     chat,
-                    limit: session.drive_limit()?,
+                    // Downloads remain available even after a subscription expires.
+                    limit: tfs_telegram::PREMIUM_LIMIT,
                 };
-                job.restore(session, &root, key, &dest, report)
+                job.restore(session, &root, key, &dest, decision, report)
             }
             Request::FolderStatus { chat, folder } => {
                 sync::folder_status(session, profile.path(), session.user_id(), chat, &folder)
@@ -522,6 +542,7 @@ impl Library {
                 )
             }
             Request::Sync {
+                approval,
                 chat,
                 folder,
                 repair,
@@ -532,7 +553,15 @@ impl Library {
                     folder.is_dir() && folder.parent().is_some(),
                     "Выберите папку"
                 );
-                sync::reconcile(session, profile.path(), chat, &folder, repair, report)
+                sync::reconcile(
+                    session,
+                    profile.path(),
+                    chat,
+                    &folder,
+                    repair,
+                    approval.as_deref(),
+                    report,
+                )
             }
             Request::List { before, query, .. } => {
                 let query = query.trim();
@@ -570,7 +599,16 @@ impl Library {
                 let current = session.drive_info(id)?;
                 self.check(&current)?;
                 let download = |dest: &std::path::Path| cloud::download(session, &current, dest);
-                let path = if let Request::Save { folder, .. } = request {
+                let path = if let Request::Save {
+                    folder,
+                    allow_restricted,
+                    ..
+                } = request
+                {
+                    ensure!(
+                        allow_restricted || !cloud::restricted(&current),
+                        "Подтвердите восстановление файла."
+                    );
                     files::save(&folder, profile.path(), &current, download)?
                 } else {
                     self.previews.open(profile.path(), &current, download)?

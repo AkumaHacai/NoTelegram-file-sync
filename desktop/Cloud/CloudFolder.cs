@@ -48,6 +48,12 @@ internal sealed partial class CloudFolder : IDisposable
             throw new IOException("NTFS");
         Directory.CreateDirectory(preferences);
         manifest=Path.Combine(preferences,$"cloud-{scope}.json");
+        if(File.Exists(Checkpoint))
+        {
+            ReadManifest(Checkpoint);
+            File.Delete(Mirror);
+            File.Move(Checkpoint,manifest,true);
+        }
         bool recover=false, migrate=false;
         if(File.Exists(manifest) || File.Exists(Mirror) || resume)
         {
@@ -120,6 +126,8 @@ internal sealed partial class CloudFolder : IDisposable
     }
 
     private string Mirror => manifest+".recovery";
+    private string Checkpoint => manifest+".pending";
+    private bool unsaved;
     private const int MaxIndex=64*1024*1024;
     private Entry[] ReadManifest(string path)
     {
@@ -154,21 +162,32 @@ internal sealed partial class CloudFolder : IDisposable
         finally { File.Delete(tmp); }
     }
 
-    private void Persist()
+    private void Persist(bool checkpoint=false)
     {
         var bytes=JsonSerializer.SerializeToUtf8Bytes(files.Values);
         if(bytes.Length>MaxIndex) throw new InvalidDataException();
         // Never allow an older mirror to roll back a pending revision. If
         // interrupted between moves the primary is authoritative on restart.
+        // Keep the receipt across a restart even if another program locks the index.
+        if(checkpoint) ReplaceFile(Checkpoint,bytes);
         File.Delete(Mirror);
-        ReplaceFile(manifest,bytes);
+        if(checkpoint) File.Move(Checkpoint,manifest,true);
+        else ReplaceFile(manifest,bytes);
         ReplaceFile(Mirror,bytes);
+        unsaved=false;
+    }
+
+    private void FlushJournal()
+    {
+        if(unsaved) Persist(checkpoint:true);
     }
     private void Save(Entry entry)
     {
+        FlushJournal();
+        unsaved=true;
         files[entry.Name]=entry;
         Remember(entry);
-        Persist();
+        Persist(entry.Pending!=null);
     }
 
     private Task Fetch(string identity,long size,Func<string,Task> consume,CancellationToken cancel)
@@ -188,6 +207,11 @@ internal sealed partial class CloudFolder : IDisposable
     private sealed class Parents : IDisposable
     {
         private readonly Stack<IDisposable> pins=new();
+        internal static Parents? Existing(string root,string relative)
+        {
+            try { return new Parents(root,relative); }
+            catch(DirectoryNotFoundException) { return null; }
+        }
         internal Parents(string root,string relative)
         {
             try
@@ -325,6 +349,7 @@ internal sealed partial class CloudFolder : IDisposable
         await operations.WaitAsync(stop.Token);
         try
         {
+            FlushJournal();
             // The chat listing already contains validated projection metadata.
             // Searching for one old message must not walk the chat history again.
             if(catalog!=(pageFiles!=null)) throw new ArgumentException(nameof(pageFiles));
@@ -508,11 +533,13 @@ internal sealed partial class CloudFolder : IDisposable
         await operations.WaitAsync(stop.Token);
         try
         {
+            FlushJournal();
             var candidates=new List<Entry>();
             foreach(var entry in files.Values)
             {
                 if(entry.Pending!=null) continue;
-                using var parents=new Parents(Root,entry.Name);
+                using var parents=Parents.Existing(Root,entry.Name);
+                if(parents==null) continue;
                 var path=Path.Combine(Root,entry.Name);
                 if(!File.Exists(path)) continue;
                 var state=CloudNative.Inspect(path);
@@ -531,7 +558,8 @@ internal sealed partial class CloudFolder : IDisposable
         foreach(var entry in files.Values)
         {
             if(entry.Pending!=null) continue;
-            using var parents=new Parents(Root,entry.Name);
+            using var parents=Parents.Existing(Root,entry.Name);
+            if(parents==null) continue;
             var path=Path.Combine(Root,entry.Name);
             if(File.Exists(path) && !CloudNative.Inspect(path).InSync && ++edits>=20) return true;
         }
@@ -544,6 +572,7 @@ internal sealed partial class CloudFolder : IDisposable
         await operations.WaitAsync(stop.Token);
         try
         {
+            FlushJournal();
             if(automatic && paused) return 0;
             if(automatic && files.Count>=20 && BulkEdits())
             {
@@ -561,7 +590,8 @@ internal sealed partial class CloudFolder : IDisposable
                 var path=Path.Combine(Root,entry.Name);
                 try
                 {
-                    using var parents=new Parents(Root,entry.Name);
+                    using var parents=Parents.Existing(Root,entry.Name);
+                    if(parents==null) continue;
                     if(!File.Exists(path)) continue;
                     var state=CloudNative.Inspect(path);
                     if(state.Identity!=null && state.Identity!=Key(entry.Doc) &&
@@ -576,7 +606,9 @@ internal sealed partial class CloudFolder : IDisposable
                             Interlocked.Exchange(ref changed,1);
                             continue;
                         }
-                        if(state.Offline || state.Size<1 || state.Size>limit)
+                        if(state.Offline && state.Identity==Key(entry.Doc) && entry.Pending==null && state.Size==entry.Doc.Size)
+                            await ReadMovedFile(path,state.Identity);
+                        else if(state.Offline || state.Size<1 || state.Size>limit)
                             throw new InvalidOperationException("Правки остались на диске. Проверьте размер и доступность файла.");
                         Transferring?.Invoke(entry.Name,entry.Pending==null);
                         await Upload(entry,path);

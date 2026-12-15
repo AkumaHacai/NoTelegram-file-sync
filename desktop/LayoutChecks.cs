@@ -212,6 +212,22 @@ public sealed partial class MainWindow
             throw new InvalidOperationException("Restore label clipped");
         if (!Inside(@"C:\Data", @"c:\DATA\Key.tfskey") || Inside(@"C:\Data", @"C:\Data2\Key.tfskey"))
             throw new InvalidDataException("Backup folder boundary");
+        var excluded=ExclusionList([new(".notes",true,"service"),new("journal.db",false,"excluded")]);
+        excluded.IsExpanded=true;
+        if(excluded.Header is not TextBlock label || label.Text!=T("Пропущено файлов {0}, целых папок {1}",1,1))
+            throw new InvalidDataException("Excluded backup items");
+        var free=new BackupPlan(2,8_594_128_935,0,1_990_000_000,"",MaxParts:5,PremiumParts:3,PremiumLimit:3_990_000_000);
+        var limits=BackupLimits(free);
+        if(limits.Children.Last() is not Button {Flyout:Flyout {Content:ScrollViewer {Content:StackPanel details}}}
+            || details.FlowDirection!=Manager.FlowDirection
+            || BackupLimits(free with {Premium=true}).Children.OfType<Button>().Any()
+            || BackupLimits(free with {PremiumLimit=0}).Children.OfType<Button>().Any()
+            || BackupLimits(free with {MaxParts=1}).Children.OfType<Button>().Any())
+            throw new InvalidDataException("Backup tier comparison");
+        details.Measure(new Size(312,double.PositiveInfinity));
+        if(details.DesiredSize.Width>312 || details.DesiredSize.Height>420)
+            throw new InvalidDataException($"Premium comparison overflow {details.DesiredSize}");
+        App.Record($"Backup tiers ready {Locale.Codes[Locale.Current]}");
         var warning=RestrictedFilesDialog(-5,8,["Test/setup.AppX"]);
         if(warning.DefaultButton!=ContentDialogButton.Close || warning.CloseButtonText!=T("Пропустить") ||
            warning.PrimaryButtonText!=T("Восстановить") || !Locale.Known(FolderSafety.Blocked))

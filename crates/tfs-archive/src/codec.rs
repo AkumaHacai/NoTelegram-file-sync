@@ -1,4 +1,4 @@
-use std::{path::Path, sync::Mutex};
+use std::{borrow::Cow, path::Path, sync::Mutex};
 
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use zstd::bulk::{Compressor, Decompressor};
@@ -15,12 +15,20 @@ pub const BACKUP_OVERHEAD: usize = OVERHEAD + 1;
 /// Exact number of bytes added by catalog encryption.
 pub const BACKUP_CATALOG_OVERHEAD: usize = OVERHEAD;
 
-pub(super) fn pack(compressor: &mut Compressor<'_>, data: &[u8]) -> Result<Vec<u8>> {
+pub(super) fn pack(
+    compressor: &mut Compressor<'_>,
+    data: &[u8],
+    payload: &mut Vec<u8>,
+) -> Result<()> {
     ensure!(
         (1..=BLOCK_SIZE).contains(&data.len()),
         "недопустимая длина блока"
     );
-    let mut payload = compressor.compress(data)?;
+    payload.clear();
+    payload.try_reserve(
+        zstd::zstd_safe::compress_bound(data.len()).max(data.len() + BACKUP_OVERHEAD),
+    )?;
+    compressor.compress_to_buffer(data, payload)?;
     if payload.len() < data.len() {
         payload.push(ZSTD);
     } else {
@@ -28,7 +36,7 @@ pub(super) fn pack(compressor: &mut Compressor<'_>, data: &[u8]) -> Result<Vec<u
         payload.extend_from_slice(data);
         payload.push(RAW);
     }
-    Ok(payload)
+    Ok(())
 }
 
 // Both callers authenticate the payload and bound len before decoding.
@@ -91,20 +99,32 @@ impl BackupCodec {
 
     /// Compress and seal a single nonempty block of at most 4 MiB.
     pub fn encode(&self, data: &[u8]) -> Result<Vec<u8>> {
-        let mut payload = {
+        let mut payload = Vec::new();
+        self.encode_into(data, &mut payload)?;
+        Ok(payload)
+    }
+
+    /// Reuse the output allocation when streaming consecutive backup blocks.
+    pub fn encode_into(&self, data: &[u8], payload: &mut Vec<u8>) -> Result<()> {
+        {
             let mut compressor = self
                 .compressor
                 .lock()
                 .map_err(|_| anyhow!("сжатие недоступно"))?;
-            pack(&mut compressor, data)?
-        };
+            pack(&mut compressor, data, payload)?;
+        }
         self.keys
-            .seal(Object::BackupBlock(data.len() as u32), &mut payload)?;
-        Ok(payload)
+            .seal(Object::BackupBlock(data.len() as u32), payload)
     }
 
     /// Authenticate before decompressing, then verify length and BLAKE3.
-    pub fn decode(&self, ciphertext: &[u8], hash: &str, len: u32) -> Result<Vec<u8>> {
+    pub fn decode<'a>(
+        &self,
+        ciphertext: impl Into<Cow<'a, [u8]>>,
+        hash: &str,
+        len: u32,
+    ) -> Result<Vec<u8>> {
+        let ciphertext = ciphertext.into();
         let size = len as usize;
         ensure!(hex(hash, 64), "неверный хеш блока");
         ensure!(
@@ -113,7 +133,7 @@ impl BackupCodec {
                 && ciphertext.len() <= size + BACKUP_OVERHEAD,
             "недопустимая длина блока"
         );
-        let mut payload = ciphertext.to_vec();
+        let mut payload = ciphertext.into_owned();
         self.keys.unseal(Object::BackupBlock(len), &mut payload)?;
         unpack(payload, hash, size)
     }

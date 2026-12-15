@@ -473,3 +473,30 @@ fn shared_tree_is_read_only_scoped_and_path_checked() {
     assert!(recovery_item(&doc, 55, false).is_none());
     assert!(recovery_item(&doc, 55, true).is_some());
 }
+
+#[test]
+fn shadow_write_rejects_newer_sync_message_for_the_same_path() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut drive = fake();
+    let tree = "Test/Images/Тест.txt";
+    drive.files[0].0.caption = format!("#TFS1 {}\n{tree}", blake3::hash(b"one"));
+    let mut ws = Workspace::default();
+    let path = stage(&mut ws, &mut drive, dir.path())?;
+    let other = DriveFile {
+        id: 2,
+        unique_id: "remote-two".into(),
+        caption: format!("#TFS1 {}\n{tree}", blake3::hash(b"two")),
+        ..original()
+    };
+    drive.files.push((other, b"two".to_vec()));
+    drive.indexed = 2;
+    drive.recent = false;
+    assert_eq!(history(&mut drive, 1, "remote-one")?["files"][0]["id"], 2);
+    let result = ws.put(&mut drive, dir.path(), 1, "remote-one", &path);
+    assert!(
+        result.is_err(),
+        "write from v1 allowed despite visible v2, sends {}",
+        drive.sends
+    );
+    Ok(())
+}
