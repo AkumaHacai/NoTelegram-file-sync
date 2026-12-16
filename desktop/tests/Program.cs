@@ -7,6 +7,32 @@ if(args is ["--read-fixture",var fixture])
     return;
 }
 
+#if WINDOWS
+if(args is ["--database-test",var dumpTool]) { await DatabaseTest.Run(dumpTool); return; }
+
+if(args is ["--vss-test"] || args is ["--copy-tree"])
+{
+    var test=Directory.CreateTempSubdirectory("NoTFS-test-");
+    try
+    {
+        var source=test.CreateSubdirectory("source").FullName;
+        var dest=test.CreateSubdirectory("copy").FullName;
+        var snapshotSample=System.Security.Cryptography.RandomNumberGenerator.GetBytes(245763);
+        var snapshotPath=Path.Combine(source,"locked.bin");
+        using var snapshotWriter=new FileStream(snapshotPath,FileMode.CreateNew,FileAccess.Write,args[0]=="--vss-test"?FileShare.None:FileShare.Read);
+        snapshotWriter.Write(snapshotSample);
+        snapshotWriter.Flush(true);
+        if(args[0]=="--vss-test") await ShadowSnapshot.Capture(source,dest,default);
+        else { snapshotWriter.Dispose(); await ShadowSnapshot.CopyTree(source,dest,default); }
+        Check(File.ReadAllBytes(Path.Combine(dest,"locked.bin")).SequenceEqual(snapshotSample));
+        Console.WriteLine("Snapshot contents match, helper finished.");
+    }
+    finally { test.Delete(true); }
+    return;
+}
+
+#endif
+
 if(args.Contains("--cloud-native")) { await NativeTest.Run(); await TreeTest.Run(); await ProviderTest.Run(); return; }
 await UpdateTest.Run();
 
@@ -44,11 +70,74 @@ if(OperatingSystem.IsWindows())
             Check(CloudNative.InUse(db,false) && CloudNative.InUse(db,true));
         }
         Check(!CloudNative.InUse(db,false) && !CloudNative.InUse(db,true));
+#if WINDOWS
+        string Identity(string path) { using var root=CloudNative.LockRoot(path); return CloudNative.RootIdentity(root); }
+        var journal=new WorkJournal<WaitingFile>(sibling,"account1","wait");
+        var entry=new WaitingFile(-2,nested,Identity(nested),"editing.docx",BusyAction.Wait,false,null,0,DateTimeOffset.UtcNow);
+        await journal.Save([entry]);
+        var reopened=await new WorkJournal<WaitingFile>(sibling,"account1","wait").Read();
+        Check(reopened.Single()==entry && entry.Matches(-2,nested,Identity(nested),false,0));
+        Check(!entry.Matches(-3,nested,entry.Identity,false,0) && !entry.Matches(-2,nested,Identity(sibling),false,0)
+            && !(entry with {Name="../file"}).Matches(-2,nested,entry.Identity,false,0));
+        File.Copy(Path.Combine(sibling,"wait-account1.dpapi"),Path.Combine(sibling,"wait-account2.dpapi"));
+        try { await new WorkJournal<WaitingFile>(sibling,"account2","wait").Read(); throw new Exception("wrong account"); }
+        catch(InvalidDataException) {}
+        await journal.Save([]);
+        Check((await journal.Read()).Length==0);
+        Console.WriteLine("Passed: durable file waits, directory identity, traversal and account separation.");
+        var retryRule=BackupRule.Create(new(-5,"Group","group"),nested,"local","",Path.Combine(sibling,"key.tfskey"),true);
+        var now=DateTimeOffset.UtcNow;
+        var again=retryRule.Retry(now,["busy.db"])!;
+        Check(again.Due==now.AddMinutes(1) && again.NewKey()!=again.NewKey() && !again.StillLocked());
+        using(var blocker=File.Open(db,FileMode.Open,FileAccess.ReadWrite,FileShare.None))
+            Check(again.StillLocked());
+        Check(!again.StillLocked() && again.Retry(now)!.Due==now.AddMinutes(2) && (again with{Attempts=4}).Retry(now)==null);
+        try { retryRule.Retry(now,["../unsafe"]); throw new Exception("unsafe path"); }
+        catch(InvalidDataException) {}
+        Console.WriteLine("Passed: bounded backup retries, locked files and distinct keys.");
+        var rules=new WorkJournal<BackupRule>(sibling,"account1","schedules");
+        foreach(var mode in new[]{"saved","chat"})
+        {
+            var scheduled=BackupRule.Create(new(-13,"Test","group"),nested,mode,"fixture-password","",true) with{Hours=6};
+            await rules.Save([scheduled]);
+            var loaded=(await rules.Read()).Single();
+            Check(loaded==scheduled && !loaded.ToString().Contains(scheduled.Secret) && loaded.NewKey()=="");
+            Check(!System.Text.Encoding.UTF8.GetString(File.ReadAllBytes(Path.Combine(sibling,"schedules-account1.dpapi"))).Contains(scheduled.Secret));
+            Check(loaded.Next(now)!.Due==now.AddHours(6) && loaded.Retry(now)!.Next(now)!.Attempts==0);
+            Check((loaded with{Attempts=4}).Retry(now)!.Due==now.AddHours(6));
+        }
+        await rules.Save([]);
+        Console.WriteLine("Passed: recurring jobs, protected credentials, retry reset, both Telegram key locations.");
+        var exe=Path.Combine(sibling,"pg_dump.exe");
+        File.WriteAllText(exe,"test file only");
+        foreach(var value in new[]{"--help","db/name","DB;","CON","../bad"})
+        {
+            try { DatabaseSource.Select(exe,value,"5432","qa"); throw new Exception("unsafe name"); }
+            catch(InvalidOperationException ex) when(ex.Message==DatabaseSource.Invalid) {}
+        }
+        var selection=DatabaseSource.Select(exe,"data","5432","qa");
+        File.AppendAllText(exe,"changed");
+        try { await selection.Export(nested,default); throw new Exception("changed tool"); }
+        catch(InvalidOperationException ex) when(ex.Message==DatabaseSource.Invalid) {}
+        using(var stage=new BackupStage([]))
+        {
+            File.WriteAllText(Path.Combine(nested,"script.ps1"),"test only");
+            File.WriteAllText(Path.Combine(nested,"hidden.tfskey"),"exclude");
+            await ShadowSnapshot.CopyTree(nested,stage.Path,default,["hidden.tfskey"]);
+            Check(File.Exists(Path.Combine(stage.Path,"script.ps1")) && !File.Exists(Path.Combine(stage.Path,"hidden.tfskey")));
+            Check(retryRule.Retry(now,["script.ps1"])!.StillLocked()==false);
+            using var cancel=new CancellationTokenSource();
+            cancel.Cancel();
+            try { await ShadowSnapshot.CopyTree(nested,stage.Path,cancel.Token); throw new Exception("cancel"); }
+            catch(OperationCanceledException) {}
+        }
+        Console.WriteLine("Passed: staged copy exclusions, scripts, cancellation, unsafe database names and changed tool.");
+#endif
         var preferences=Path.Combine(nested,"automation.json");
         Check(FileAutomation.Load(preferences)==new FileAutomation(1,BusyAction.Ask));
         foreach(var action in Enum.GetValues<BusyAction>())
         {
-            var value=new FileAutomation(0,action,true);
+            var value=new FileAutomation(0,action,true,15);
             value.Save(preferences);
             Check(FileAutomation.Load(preferences)==value);
         }
@@ -247,7 +336,8 @@ using var backups = new DriveClient(new StringReader("""
     {"ok":true,"files":2,"bytes":8594128935,"skipped":1,"exclusions":[{"path":".notes","directory":true,"reason":"service"}],"limit":3990000000,"premium":true,"maxParts":3,"premiumParts":3,"token":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"}
     {"event":"backup","stage":"pack","files":0,"bytes":0,"parts":0}
     {"event":"backup","stage":"upload","files":2,"bytes":8594128935,"parts":3}
-    {"ok":true,"files":2,"bytes":8594128935,"parts":3,"skipped":1,"stored":8200000300,"catalog":"Backup-demo.tfsbackup"}
+    {"event":"backup","stage":"verify","files":2,"bytes":8594128935,"parts":3}
+    {"ok":true,"verified":true,"files":2,"bytes":8594128935,"parts":3,"skipped":1,"stored":8200000300,"catalog":"Backup-demo.tfsbackup"}
     {"event":"backup","stage":"download","files":0,"bytes":0,"parts":0}
     {"event":"backup","stage":"restore","files":1,"bytes":8589934592,"parts":3}
     {"ok":true,"files":2,"bytes":8594128935,"parts":3,"skipped":1,"stored":8200000300,"catalog":"Backup-demo.tfsbackup"}
@@ -273,7 +363,8 @@ using(var ordinary=new DriveClient(new StringReader("""
     Check(!(free with {Premium=true}).ComparePremium);
 }
 var updates = new List<BackupProgress>();
-var snapshot = await backups.BackupAsync(folderPath,keyPath,-9,plan.Token,updates.Add);
+var snapshot = await backups.BackupAsync(folderPath,keyPath,-9,plan.Token,updates.Add,verify:true,preSkipped:1);
+Check(snapshot.Verified==true);
 var restored = await backups.RestoreBackupAsync(101,keyPath,@"C:\New",-9,updates.Add);
 foreach(bool approve in new[]{false,true})
 {
@@ -290,7 +381,7 @@ foreach(bool approve in new[]{false,true})
     var decision=JsonSerializer.Deserialize<JsonElement>(pipe.ToString().Trim().Split('\n').Last()).GetProperty("decision");
     Check(decision.GetProperty("token").GetString()==receipt && decision.GetProperty("allow").GetBoolean()==approve);
 }
-Check(snapshot == restored && snapshot.Stored==8200000300 && restored.Parts == 3 && restored.Bytes == plan.Bytes);
+Check(snapshot == restored with {Verified=true} && restored.Verified==null && snapshot.Stored==8200000300 && restored.Parts == 3 && restored.Bytes == plan.Bytes);
 using(var partial=new DriveClient(new StringReader("""
     {"ok":true,"files":1,"bytes":42,"parts":1,"skipped":2,"busy":["data/test.db"],"catalog":"Backup-demo.tfsbackup"}
     {"ok":true,"files":1,"bytes":42,"parts":1,"skipped":0,"busy":["data/test.db"],"catalog":"Backup-demo.tfsbackup"}
@@ -301,7 +392,7 @@ using(var partial=new DriveClient(new StringReader("""
     try { await partial.BackupAsync(folderPath,keyPath,-9,plan.Token,_=>{}); throw new Exception(); }
     catch(InvalidDataException) {}
 }
-Check(updates.Select(p=>p.Stage).SequenceEqual(["pack","upload","download","restore"]));
+Check(updates.Select(p=>p.Stage).SequenceEqual(["pack","upload","verify","download","restore"]));
 Check(updates.Last().Bytes == 8589934592);
 try { await backups.RestoreBackupAsync(101,keyPath,@"C:\New",-9,updates.Add); throw new Exception(); }
 catch (InvalidOperationException ex) when (ex.Message.StartsWith("Ключ")) { }
@@ -309,6 +400,7 @@ var ops=operations.ToString().Split('\n',StringSplitOptions.RemoveEmptyEntries)
     .Select(x=>JsonSerializer.Deserialize<JsonElement>(x)).ToArray();
 Check(ops.Select(x=>x.GetProperty("op").GetString()).SequenceEqual(["login","backupplan","backup","restorebackup","restorebackup"]));
 Check(ops.Skip(1).All(x=>x.GetProperty("chat").GetInt64()==-9));
+Check(ops[2].GetProperty("verify").GetBoolean() && ops[2].GetProperty("pre_skipped").GetInt32()==1);
 Check(ops[2].GetProperty("token").GetString()==plan.Token && ops[2].GetProperty("key").GetString()==keyPath);
 Check(ops[3].GetProperty("dest").GetString()==@"C:\New" && ops[3].GetProperty("id").GetInt64()==101);
 Console.WriteLine("Passed: backup plan, account tier, 64-bit progress, confirmation, restore.");
@@ -371,6 +463,12 @@ using var protocol=new DriveClient(new StringReader("""
     {"ok":false,"error":"cloud-write"}
     {"ok":true}
     """),cloudLines);
+var attention=new TransferQueue().Enqueue(0,"Saved","Backup",job=>
+{
+    job.Warning="unverified";
+    return Task.CompletedTask;
+});
+Check(attention is { State: TransferState.Warning,Detail:"unverified",Active:false,Percent:null });
 var observed=new TransferQueue();
 protocol.ObserveProvider=(chat,name,_)=>Task.FromResult(observed.Observe(chat,"Group",name));
 var remote=new DriveClient.CloudStore(protocol,-4,false);

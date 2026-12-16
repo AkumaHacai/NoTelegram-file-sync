@@ -183,3 +183,43 @@ Windows не открыла папку. Выберите другую папку
 Скрытый или системный объект|Hidden or system item|مورد پنهان یا سیستمی|隐藏项或系统项
 Более 64 уровней вложенности|More than 64 levels deep|بیش از ۶۴ سطح تو در تو|嵌套深度超过 64 层
 Имя или тип исключён правилами копирования|Name or type excluded by backup rules|نام یا نوع طبق قواعد پشتیبان‌گیری کنار گذاشته شده است|备份规则已排除此名称或类型
+Не удалось сохранить или прочитать очередь занятых файлов.|Could not save or read the queue of busy files.|ذخیره یا خواندن صف فایل‌های در حال استفاده ممکن نشد.|无法保存或读取占用文件队列。
+В очереди остались занятые файлы. Возобновить синхронизацию всей папки с этим чатом?|Some files were busy. Resume syncing the entire folder with this chat?|چند فایل در صف هستند. همگام‌سازی کل پوشه با این گفتگو ادامه یابد؟|仍有被占用的文件。是否恢复整个文件夹与此聊天的同步？
+Время ожидания истекло. Файл остался на ПК.|The wait timed out. The file stayed on this PC.|مهلت انتظار تمام شد. فایل روی رایانه باقی ماند.|等待超时。文件仍在本机上。
+Ограничить время ожидания|Limit waiting time|محدود کردن زمان انتظار|限制等待时间
+Повторить полный бэкап, если файлы заняты|Retry the full backup if files are busy|در صورت استفاده از فایل‌ها پشتیبان‌گیری کامل را تکرار کنید|文件被占用时重试完整备份
+Не удалось сохранить или загрузить задания резервного копирования.|Could not save or load backup jobs.|ذخیره یا بارگیری کارهای پشتیبان ممکن نشد.|无法保存或读取备份任务。
+Для автоматических копий пароль будет сохранён под защитой Windows в вашей учётной записи. Сохраните его отдельно для восстановления.|For automatic backups, Windows protects the password under your account. Keep a separate copy for recovery.|برای پشتیبان‌گیری خودکار، ویندوز رمز را در حساب شما نگه می‌دارد. برای بازیابی آن را جداگانه ذخیره کنید.|自动备份的密码由 Windows 在您的账户下保护。请另行保存密码以便恢复。
+При повторе новый ключ сохранится в той же папке.|A retry saves a new key in the same folder.|در تلاش دوباره کلید جدید در همان پوشه ذخیره می‌شود.|重试时会在同一文件夹保存新密钥。
+Повторы исчерпаны. Проверьте копию и запустите бэкап вручную.|No more retries. Check the backup and run it manually.|تلاش‌ها تمام شد. نسخه را بررسی و دستی اجرا کنید.|重试次数已用完。请检查备份并手动启动。
+Следующая попытка в {0}.|Next attempt at {0}.|تلاش بعدی در {0}.|下次尝试时间为 {0}。
+Расписание копий|Backup schedule|زمان‌بندی پشتیبان|备份计划
+Задания выполняются после входа, пока открыт NoTFS. Расписание задаётся при создании копии.|Jobs run while you are signed in with NoTFS open. Set a schedule when creating a backup.|کارها پس از ورود و در هنگام باز بودن NoTFS انجام می‌شوند. هنگام ایجاد نسخه زمان را انتخاب کنید.|登录后在 NoTFS 运行时执行任务。创建备份时可设置计划。
+Каждые {0} ч|Every {0} h|هر {0} ساعت|每 {0} 小时
+Однократно|Once|یک بار|仅一次
+Для этой папки и чата уже есть расписание.|This folder and chat already have a schedule.|این پوشه و گفتگو زمان‌بندی دارند.|此文件夹和聊天已有计划。
+Удалить задание|Remove job|حذف کار|删除任务
+Снимок Windows (VSS)|Windows snapshot (VSS)|تصویر لحظه‌ای ویندوز (VSS)|Windows 快照 (VSS)
+Windows запросит права администратора. Для временной копии нужно место на диске. Снимок будет удалён до отправки.|Windows will request administrator approval. The temporary copy needs disk space. The snapshot will be removed before upload.|ویندوز مجوز مدیر می‌خواهد. نسخه موقت به فضای دیسک نیاز دارد. تصویر پیش از ارسال حذف می‌شود.|Windows 将请求管理员权限。临时副本需要磁盘空间。上传前会删除快照。
+Снимок подходит для занятых файлов. Для работающих серверных баз используйте экспорт.|Use a snapshot for locked files. For running database servers, use database export.|برای فایل‌های در حال استفاده از تصویر لحظه‌ای و برای پایگاه داده فعال از خروجی سرور استفاده کنید.|快照适用于被占用的文件。对于运行中的数据库服务器，请使用数据库导出。
+Windows не удалось создать или прочитать снимок VSS. Проверьте права и свободное место.|Windows could not create or read the VSS snapshot. Check permissions and disk space.|ایجاد یا خواندن تصویر VSS ممکن نشد. مجوزها و فضای دیسک را بررسی کنید.|Windows 无法创建或读取 VSS 快照。请检查权限和磁盘空间。
+Windows не подтвердила удаление созданного снимка VSS.|Windows did not confirm removal of the VSS snapshot.|ویندوز حذف تصویر VSS را تأیید نکرد.|Windows 未确认已删除创建的 VSS 快照。
+Экспорт базы данных|Export database|خروجی پایگاه داده|导出数据库
+Имя базы|Database name|نام پایگاه داده|数据库名称
+Имя пользователя базы|Database user|کاربر پایگاه داده|数据库用户
+Экземпляр SQL Server|SQL Server instance|نمونه SQL Server|SQL Server 实例
+Порт на этом ПК|Local port|درگاه محلی|本地端口
+Используется файл pgpass.conf текущего пользователя.|Uses the current user's pgpass.conf file.|از فایل pgpass.conf کاربر فعلی استفاده می‌شود.|使用当前用户的 pgpass.conf 文件。
+Используется учётная запись Windows. Серверу нужна запись во временную папку.|Uses your Windows account. The server needs write access to your temporary folder.|حساب ویندوز استفاده می‌شود. سرور به دسترسی نوشتن در پوشه موقت نیاز دارد.|使用你的 Windows 账户。服务器需要临时文件夹的写入权限。
+Согласованный снимок доступен для InnoDB. Не меняйте структуру таблиц во время экспорта.|Consistent snapshots require InnoDB. Avoid schema changes during export.|تصویر سازگار نیاز به InnoDB دارد. هنگام خروجی گرفتن ساختار جدول‌ها را تغییر ندهید.|一致快照要求使用 InnoDB。导出期间不要更改表结构。
+Выбрать {0}…|Choose {0}…|انتخاب {0}…|选择 {0}…
+Файл клиента INI или CNF (необязательно)…|Client INI or CNF file (optional)…|فایل INI یا CNF کارخواه (اختیاری)…|客户端 INI 或 CNF 文件（可选）…
+Проверьте программу экспорта, имя базы и параметры локального сервера.|Check the export tool, database name and local server settings.|ابزار خروجی، نام پایگاه داده و تنظیمات سرور محلی را بررسی کنید.|请检查导出工具、数据库名称和本地服务器设置。
+Экспорт базы не завершён. Проверьте подключение, права и свободное место.|Database export failed. Check the connection, permissions and disk space.|خروجی کامل نشد. اتصال، مجوزها و فضای دیسک را بررسی کنید.|数据库导出失败。请检查连接、权限和磁盘空间。
+Проверяем восстановление…|Verifying recovery…|بررسی بازیابی…|正在验证恢复…
+Проверить восстановление после отправки. Архив будет скачан ещё раз.|Verify recovery after upload. The archive will be downloaded again.|بازیابی را پس از ارسال بررسی کنید. بایگانی دوباره دریافت می‌شود.|上传后验证恢复。将重新下载存档。
+Восстановление не подтверждено. Сохраните ключ и проверьте копию вручную.|Recovery could not be verified. Keep the key and check this backup manually.|بازیابی تأیید نشد. کلید را نگه دارید و نسخه را دستی بررسی کنید.|无法验证恢复。请保留密钥并手动检查备份。
+Данные архива проверены.|Archive contents verified.|محتوای بایگانی تأیید شد.|已验证存档内容。
+Копия отправлена без подтверждения|Backup uploaded, verification incomplete|نسخه ارسال شد، بررسی کامل نشد|已上传备份，验证未完成
+Занятые файлы|Files in use|فایل‌های در حال استفاده|被占用的文件
+Требует внимания|Needs attention|نیاز به توجه|需要注意

@@ -78,6 +78,34 @@ impl Job<'_> {
         decision: Option<super::super::Decision>,
         report: &mut Report<'_>,
     ) -> Result<Value> {
+        self.recover(transport, root, key, Some(dest), decision, report)
+    }
+
+    pub(in crate::drive) fn verify(
+        &self,
+        transport: &mut impl Transport,
+        root: &DriveFile,
+        key: key::Key,
+        report: &mut Report<'_>,
+    ) -> Result<()> {
+        self.recover(transport, root, key, None, None, &mut |mut event| {
+            event["stage"] = json!("verify");
+            report(event)
+        })?;
+        Ok(())
+    }
+
+    // Read the same records as a restore. In verification mode only SQLite needs a temporary file.
+    fn recover(
+        &self,
+        transport: &mut impl Transport,
+        root: &DriveFile,
+        key: key::Key,
+        dest: Option<&Path>,
+        decision: Option<super::super::Decision>,
+        report: &mut Report<'_>,
+    ) -> Result<Value> {
+        let verify = dest.is_none();
         ensure!(
             root.chat_id == self.chat
                 && root.name.ends_with(".tfsbackup")
@@ -85,17 +113,23 @@ impl Job<'_> {
             "{TARGET}"
         );
         let cloud = matches!(key, key::Key::Cloud { .. });
-        let dest = files::selection(dest)?;
-        ensure!(!dest.try_exists()?, "Папка восстановления уже существует.");
-        let parent = dest.parent().context(INVALID)?;
-        paths::check_folder(parent)?;
+        let dest = dest.map(files::selection).transpose()?;
+        if let Some(dest) = &dest {
+            ensure!(!dest.try_exists()?, "Папка восстановления уже существует.");
+            paths::check_folder(dest.parent().context(INVALID)?)?;
+        }
         let tmp = tempfile::tempdir_in(self.profile)?;
         let path = tmp.path().join("catalog");
         let mut counts = Counts::default();
         counts.emit(report, "download")?;
         let codec = key.open(transport, root, tmp.path())?;
         checkpoint()?;
-        transport.download(root, &path).context(INVALID)?;
+        if verify {
+            transport.download_fresh(root, &path)
+        } else {
+            transport.download(root, &path)
+        }
+        .context(INVALID)?;
         ensure!(fs::metadata(&path)?.len() == root.size, "{INVALID}");
         let raw = codec.open_catalog(&fs::read(&path)?).context(WRONG_KEY)?;
         let catalog: Catalog = serde_json::from_slice(&raw).context(INVALID)?;
@@ -119,7 +153,7 @@ impl Job<'_> {
             })
             .map(|e| e.path.as_str())
             .collect::<HashSet<_>>();
-        let skip = if restricted.is_empty() {
+        let skip = if verify || restricted.is_empty() {
             false
         } else {
             let token = blake3::hash(&raw).to_string();
@@ -130,9 +164,13 @@ impl Job<'_> {
             !answer.allow
         };
         drop(raw);
-        tfs_agent::check_space(parent, total).context(SPACE)?;
         counts.skipped = catalog.skipped;
-        let stage = Restore::new(&dest)?;
+        let stage = if let Some(dest) = &dest {
+            tfs_agent::check_space(dest.parent().context(INVALID)?, total).context(SPACE)?;
+            Some(Restore::new(dest)?)
+        } else {
+            None
+        };
         let part_path = tmp.path().join("volume");
         let mut reader: Option<BufReader<File>> = None;
         let mut remaining = 0u64;
@@ -143,7 +181,7 @@ impl Job<'_> {
             checkpoint()?;
             let exclude = skip && restricted.contains(entry.path.as_str());
             if entry.directory {
-                if !exclude {
+                if !exclude && let Some(stage) = &stage {
                     stage.mkdir(&entry.path)?;
                 }
                 continue;
@@ -153,8 +191,9 @@ impl Job<'_> {
                 omitted += entry.size;
                 None
             } else {
-                Some(stage.create(&entry.path)?)
+                stage.as_ref().map(|s| s.create(&entry.path)).transpose()?
             };
+            let mut sqlite_copy = None;
             let mut left = entry.size;
             for block in &entry.blocks {
                 checkpoint()?;
@@ -176,7 +215,12 @@ impl Job<'_> {
                     );
                     counts.emit(report, "download")?;
                     tfs_agent::check_space(self.profile, part.size * 2).context(SPACE)?;
-                    transport.download(&file, &part_path).context(INVALID)?;
+                    if verify {
+                        transport.download_fresh(&file, &part_path)
+                    } else {
+                        transport.download(&file, &part_path)
+                    }
+                    .context(INVALID)?;
                     let handle = File::open(&part_path)?;
                     ensure!(handle.metadata()?.len() == part.size, "{INVALID}");
                     reader = Some(BufReader::new(handle));
@@ -192,6 +236,13 @@ impl Job<'_> {
                     .read_exact(&mut buf)
                     .context(INVALID)?;
                 buf = codec.decode(buf, &block.hash, n as u32).context(INVALID)?;
+                if verify && left == entry.size && buf.starts_with(b"SQLite format 3\0") {
+                    tfs_agent::check_space(self.profile, entry.size).context(SPACE)?;
+                    sqlite_copy = Some(tempfile::NamedTempFile::new_in(tmp.path())?);
+                }
+                if let Some(copy) = &mut sqlite_copy {
+                    copy.write_all(&buf).context(SPACE)?;
+                }
                 if let Some(output) = out.as_mut() {
                     output.write_all(&buf).context(SPACE)?;
                 }
@@ -202,6 +253,20 @@ impl Job<'_> {
                     counts.emit(report, "restore")?;
                 }
             }
+            if let Some(copy) = sqlite_copy {
+                let path = copy.into_temp_path();
+                let db = rusqlite::Connection::open_with_flags(
+                    &path,
+                    rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+                )?;
+                db.execute_batch("PRAGMA trusted_schema=OFF; PRAGMA query_only=ON;")?;
+                let integrity: String =
+                    db.query_row("PRAGMA integrity_check", [], |row| row.get(0))?;
+                ensure!(integrity == "ok", "{INVALID}");
+            }
+            if verify {
+                counts.files += 1;
+            }
             if let Some(output) = out {
                 output.sync_all()?;
                 counts.files += 1;
@@ -209,7 +274,9 @@ impl Job<'_> {
         }
         ensure!(counts.bytes == total && remaining == 0, "{INVALID}");
         checkpoint()?;
-        stage.commit()?;
+        if let Some(stage) = stage {
+            stage.commit()?;
+        }
         counts.bytes -= omitted;
         let mut result = counts.result(&catalog, root.size);
         if declined > 0 {

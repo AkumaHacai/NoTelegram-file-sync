@@ -9,9 +9,11 @@ internal sealed record CloudDoc(long Id,string Name,long Size,long Date,string V
         && (Root==Id && Parent==0 || Root<=Parent && Parent<Id && Digest is {Length:64})
         && Version is {Length:>0 and <=512} && ValidName(Name);
 
-    internal static bool ValidName(string name) =>
+    internal static bool PlainName(string name) =>
         !string.IsNullOrWhiteSpace(name) && name.Length<=255 && name.IndexOfAny(Path.GetInvalidFileNameChars())<0
-        && name==name.TrimEnd(' ','.') && !name.StartsWith('.') && !name.StartsWith("~$",StringComparison.Ordinal)
+        && name==name.TrimEnd(' ','.') && !name.StartsWith('.') && !name.StartsWith("~$",StringComparison.Ordinal);
+
+    internal static bool ValidName(string name) => PlainName(name)
         && Path.GetExtension(name).ToLowerInvariant() is not (".tfskey" or ".tfswrapped" or ".tfsbackup" or ".tfspart" or ".tfslink" or ".tfsjoin" or ".tfschunk"
             or ".lnk" or ".url" or ".scf" or ".exe" or ".cmd" or ".bat" or ".ps1" or ".dll" or ".com" or ".msi" or ".hta"
             or ".reg" or ".vbs" or ".js" or ".scr" or ".library-ms" or ".search-ms" or ".website" or ".pif" or ".cpl");

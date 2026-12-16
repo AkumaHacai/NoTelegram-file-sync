@@ -100,11 +100,12 @@ internal sealed record BackupExclusion(string Path,bool Directory,string Reason)
 internal sealed record BackupPlan(long Files,long Bytes,long Skipped,long Limit,string Token,BackupExclusion[]? Exclusions=null,
     bool Premium=false,long MaxParts=0,long PremiumParts=0,long PremiumLimit=0,string[]? Sqlite=null)
 {
+    internal int PreSkipped {get;init;}
     internal bool ComparePremium => !Premium && PremiumLimit>Limit && PremiumParts>0 && PremiumParts<MaxParts;
 }
 internal sealed record BackupProgress(string Stage, long Files, long Bytes, long Parts);
 internal sealed record BackupResult(long Files, long Bytes, long Parts, long Skipped, string Catalog, DriveFile? File = null,
-    long Stored = 0,long Declined=0,string[]? Busy=null);
+    long Stored = 0,long Declined=0,string[]? Busy=null,bool? Verified=null);
 internal sealed record RecentFiles(long Chat, List<DriveFile> Files);
 internal sealed record UsedChats(List<Target> Targets, long[] Checked, bool Partial, List<RecentFiles> Recent);
 internal sealed record Target(long Id, string Title, string Kind)
@@ -306,7 +307,7 @@ internal sealed partial class DriveClient : IDisposable
                         break;
                     case "backup" when backup!=null:
                         var update=response.Deserialize<BackupProgress>(Json);
-                        if(update is not { Stage: "pack" or "upload" or "download" or "restore", Files: >= 0, Bytes: >= 0, Parts: >= 0 })
+                        if(update is not { Stage: "pack" or "upload" or "download" or "restore" or "verify", Files: >= 0, Bytes: >= 0, Parts: >= 0 })
                             throw new InvalidDataException();
                         backup(update);
                         break;
@@ -462,8 +463,8 @@ internal sealed partial class DriveClient : IDisposable
     }
 
     internal Task<BackupResult> BackupAsync(string folder, string key, long chat, string token, Action<BackupProgress> progress,
-        string mode = "local", string password = "",bool liveSqlite=false) =>
-        BackupOperation(KeyRequest(new { op = "backup", folder, key, chat, token,live_sqlite=liveSqlite },key,mode,password), chat, progress);
+        string mode = "local", string password = "",bool liveSqlite=false,bool verify=false,int preSkipped=0) =>
+        BackupOperation(KeyRequest(new { op = "backup", folder, key, chat, token,verify,pre_skipped=preSkipped,live_sqlite=liveSqlite },key,mode,password), chat, progress);
 
     internal async Task<BackupResult> RestoreBackupAsync(long id,string key,string dest,long chat,Action<BackupProgress> progress,
         string mode="local",string password="",Func<string[],Task<bool>>? confirm=null)

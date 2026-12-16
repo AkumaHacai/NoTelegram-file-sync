@@ -149,6 +149,7 @@ public sealed partial class MainWindow
             "pack" => "Создаём архив…",
             "upload" => "Отправляем копию…",
             "download" => "Скачиваем копию…",
+            "verify" => "Проверяем восстановление…",
             "restore" => "Восстанавливаем файлы…",
             _ => "Резервная копия…"
         });
@@ -156,16 +157,25 @@ public sealed partial class MainWindow
             total>0 && progress.Stage=="pack" ? 100d*progress.Bytes/total : null);
     }
 
-    private async Task CreateBackup(string source)
+    private const string ShadowTitle="Снимок Windows (VSS)";
+    private async Task CreateBackup(string source,bool shadow=false)
     {
         if(App.Preview) { await PrepareBackup(source,_destination,Destination(_destination),null); return; }
         FolderSafety.Require(source);
         if(CloudRoots().Any(root=>Overlap(root,source))) throw new InvalidOperationException(CloudFolder.LocalOnly);
+        if(shadow)
+        {
+            var panel=new StackPanel{Spacing=10};
+            panel.Children.Add(PathText(source));
+            panel.Children.Add(Note(T("Windows запросит права администратора. Для временной копии нужно место на диске. Снимок будет удалён до отправки.")));
+            panel.Children.Add(Note(T("Снимок подходит для занятых файлов. Для работающих серверных баз используйте экспорт.")));
+            if(await FolderDialog(ShadowTitle,panel,"Далее").ShowAsync()!=ContentDialogResult.Primary) return;
+        }
         if(await ChooseStorage(source,backup:true) is not {} target) return;
         UseStorage(target);
         var description=Destination(target);
         Schedule(target,WithName("Проверка папки",DriveClient.Display(Path.GetFileName(source))),
-            job=>PrepareBackup(source,target,description,job));
+            job=>PrepareBackup(source,target,description,job,shadow));
     }
 
     private static Expander ExclusionList(BackupExclusion[] items)
@@ -282,7 +292,7 @@ public sealed partial class MainWindow
         return new ScrollViewer {Content=body,MaxHeight=420,HorizontalScrollBarVisibility=ScrollBarVisibility.Disabled};
     }
 
-    private async Task PrepareBackup(string source,Target target,string description,TransferJob? preparation)
+    private async Task PrepareBackup(string source,Target target,string description,TransferJob? preparation,bool shadow=false,DatabaseSource? database=null)
     {
         if (!target.Allowed) throw new InvalidOperationException(AccessChanged);
         if (_session == null || !ExplorerIntegration.LocalPath(source)) throw new IOException();
@@ -293,9 +303,20 @@ public sealed partial class MainWindow
             if(CloudRoots().Any(root=>Overlap(root,source))) throw new InvalidOperationException(CloudFolder.LocalOnly);
             await Task.Run(()=>CloudFolder.RequireLocalSource(source));
         }
-        var liveSqlite=_automation.LiveSqlite;
+        var liveSqlite=database==null && (shadow || _automation.LiveSqlite);
         var plan = App.Preview ? new BackupPlan(2,8_594_128_935,0,_session.Limit,"",MaxParts:5,PremiumParts:3,PremiumLimit:3_990_000_000)
             : await Client.PlanBackupAsync(source, chat,liveSqlite);
+        using var stage=shadow ? new BackupStage(CloudRoots().Concat(_folders.Values)) : null;
+        if(stage!=null)
+        {
+            preparation!.Report(T(ShadowTitle));
+            var omitted=(plan.Exclusions??[]).Select(e=>e.Path).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            await Task.Run(()=>ShadowSnapshot.Capture(source,stage.Path,preparation.Token,omitted));
+            var captured=await Client.PlanBackupAsync(stage.Path,chat,liveSqlite);
+            plan=captured with {PreSkipped=omitted.Count,Skipped=captured.Skipped+omitted.Count,
+                Exclusions=[..plan.Exclusions??[],..captured.Exclusions??[]]};
+            description+="  "+T(ShadowTitle);
+        }
         if(!App.Preview && (_session.Limit!=plan.Limit || _session.Premium!=plan.Premium))
         {
             _session=_session with {Limit=plan.Limit,Premium=plan.Premium};
@@ -305,7 +326,7 @@ public sealed partial class MainWindow
         else Progress.Visibility=Visibility.Collapsed;
         var panel = new StackPanel { Spacing = 10 };
         panel.Children.Add(Note(description,true));
-        panel.Children.Add(PathText(source));
+        panel.Children.Add(PathText(database?.Label??source));
         panel.Children.Add(Note(T("Файлов в копии — {0} ({1})",plan.Files, DriveFile.Bytes(plan.Bytes)),true));
         if(plan.Sqlite is {Length:>0} databases)
         {
@@ -325,8 +346,32 @@ public sealed partial class MainWindow
         var dialog = FolderDialog("Резервная копия", panel, "Создать и отправить");
         dialog.IsPrimaryButtonEnabled = false;
         KeyInput? input = null;
-        input = new KeyInput(panel,_keyMode,false,()=>PickNewPath(source),
-            ()=>dialog.IsPrimaryButtonEnabled = input?.Ready == true);
+        var periods=BackupRule.Periods.Select(h=>h==0?T("Однократно"):T("Каждые {0} ч",h)).ToArray();
+        var interval=new ComboBox {Header=T("Расписание копий"),ItemsSource=periods,SelectedIndex=0,
+            HorizontalAlignment=HorizontalAlignment.Stretch,IsEnabled=_ruleStore!=null};
+        if(!shadow) panel.Children.Add(interval);
+        var retry=new CheckBox{Content=Note(T(RetryCopy)),IsEnabled=_ruleStore!=null};
+        if(!shadow && database==null) panel.Children.Add(retry);
+        var verify=new CheckBox{Content=Note(T("Проверить восстановление после отправки. Архив будет скачан ещё раз.")),
+            IsChecked=database!=null || plan.Sqlite is {Length:>0}};
+        panel.Children.Add(verify);
+        var notice=Note(T("Задания выполняются после входа, пока открыт NoTFS. Расписание задаётся при создании копии."));
+        var consent=new CheckBox{Content=Note(T(SecretNote))};
+        bool Automatic()=>retry.IsChecked==true || interval.SelectedIndex>0;
+        void Update()
+        {
+            bool remember=Automatic() && _keyMode!="local";
+            consent.Visibility=VisibleIf(remember);
+            notice.Visibility=VisibleIf(Automatic());
+            dialog.IsPrimaryButtonEnabled=input?.Ready==true && (!remember || consent.IsChecked==true);
+        }
+        input=new KeyInput(panel,_keyMode,false,()=>PickNewPath(source),Update);
+        panel.Children.Add(notice);
+        panel.Children.Add(consent);
+        interval.SelectionChanged+=(_,_)=>Update();
+        retry.Click+=(_,_)=>Update();
+        consent.Click+=(_,_)=>Update();
+        Update();
         if (await dialog.ShowAsync() != ContentDialogResult.Primary || !input.Ready || App.Preview)
         {
             input.TakePassword();
@@ -338,31 +383,29 @@ public sealed partial class MainWindow
         var mode=input.Mode;
         var key=input.Path;
         var password=input.TakePassword();
+        bool check=verify.IsChecked==true;
+        var rule=Automatic() ? BackupRule.Create(target,source,mode,password,key,liveSqlite,database) with
+            {Hours=BackupRule.Periods[interval.SelectedIndex],RetryBusy=retry.IsChecked==true,Verify=check} : null;
+        if(rule is {Hours:>0})
+        {
+            if(_rules.Any(r=>r.Target.Id==target.Id && r.Hours>0 && r.Identity==rule.Identity))
+                throw new InvalidOperationException("Для этой папки и чата уже есть расписание.");
+            await SaveRule(rule.Id,rule.Next(DateTimeOffset.UtcNow));
+        }
+        if(stage!=null || database!=null)
+        {
+            await SendBackup(preparation!,stage?.Path??source,target,plan,key,mode,password,liveSqlite,rule,check);
+            return;
+        }
         Schedule(target,WithName("Резервная копия",DriveClient.Display(Path.GetFileName(source))),async job=>
         {
-            _creatingBackup=chat;
-            RebuildSidebar();
-            try
+            try { await SendBackup(job,source,target,plan,key,mode,password,liveSqlite,rule,check); }
+            catch(InvalidOperationException ex) when(rule is {RetryBusy:true} && ex.Message==AllBusy)
             {
-                if(CloudRoots().Any(root=>Overlap(root,source))) throw new InvalidOperationException(CloudFolder.LocalOnly);
-                await Task.Run(()=>CloudFolder.RequireLocalSource(source));
-                var result=await Client.BackupAsync(source,key,chat,plan.Token,p=>ShowBackupProgress(job,p,plan.Bytes),mode,password,liveSqlite);
-                if(result.File is {} catalog) Published(target,catalog);
-                Notify(T("Всего файлов {0}, пропущено {1}.",result.Files,result.Skipped)+" "+
-                    T("Частей отправлено {0}. Каталог опубликован последним.",result.Parts)+" "+
-                    T("Исходный размер {0}, размер архива с каталогом {1}.",DriveFile.Bytes(result.Bytes),DriveFile.Bytes(result.Stored))+
-                    " "+T("Ключ ({0})",mode=="local"?key:ModeText(mode)),
-                    result.Skipped>0?InfoBarSeverity.Warning:InfoBarSeverity.Success,
-                    T(result.Skipped>0?"Копия с пропусками":"Копия отправлена")+$" ({TargetLabel(target)})");
-                if(result.Busy is {Length:>0} || plan.Exclusions is {Length:>0})
-                    Status.ActionButton=SkippedFiles(plan.Exclusions??[],result.Busy??[]);
+                await RetryBackup(rule,null);
+                throw;
             }
-            finally
-            {
-                password="";
-                _creatingBackup=null;
-                RebuildSidebar();
-            }
+            finally { password=""; }
         });
     }
 

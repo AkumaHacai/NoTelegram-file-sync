@@ -5,7 +5,7 @@
 Ключ будет в чате с копией. Участники увидят зашифрованный файл.|The key goes to the backup chat. Members can see the encrypted file.|کلید در گفتگوی پشتیبان قرار می‌گیرد. اعضا فایل رمزگذاری‌شده را می‌بینند.|密钥将发送到备份所在聊天，成员能看到加密文件。
 Сохраните файл ключа отдельно от исходной папки. Без него восстановление невозможно.|Keep your key file outside the source folder. You need it to restore your backup.|فایل کلید را خارج از پوشهٔ مبدأ نگه دارید. بدون آن بازیابی ممکن نیست.|请将密钥保存在源文件夹之外。没有密钥将无法恢复。
 Где хранить ключи новых копий?|Where should new backup keys be stored?|کلیدهای جدید کجا ذخیره شوند؟|新备份的密钥保存在哪里？
-Для ключей в Telegram нужен отдельный пароль. TFS его не хранит.|Keys in Telegram require a separate password. TFS does not store it.|کلیدهای تلگرام به رمز جداگانه نیاز دارند. TFS آن را ذخیره نمی‌کند.|保存在 Telegram 的密钥需要单独的密码。TFS 不会保存密码。
+Для ключей в Telegram нужен отдельный пароль.|Keys in Telegram need a separate password.|کلیدهای تلگرام به رمز جداگانه نیاز دارند.|Telegram 密钥需要单独的密码。
 Применить|Apply|اعمال|应用
 Ключ ({0})|Key ({0})|کلید ({0})|密钥（{0}）
 Пароль резервной копии|Backup password|رمز نسخهٔ پشتیبان|备份密码

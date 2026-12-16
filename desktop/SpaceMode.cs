@@ -345,7 +345,8 @@ public sealed partial class MainWindow
         ResetCloudView();
         _pendingSpaces.Remove(_destination.Id);
         _spaces.Add(_destination.Id,current!);
-        StopSync();
+        if(_folder!=null) StopSync();
+        AttachWaits(_destination,path,current);
         RememberTarget();
         ResetComparison();
         _backupsOnly=false;

@@ -78,6 +78,7 @@ fn job(root: &Path) -> Result<Job<'_>> {
     fs::create_dir(root)?;
     Ok(Job {
         live_sqlite: false,
+        pre_skipped: 0,
         profile: root,
         chat: -15,
         account: 42,
@@ -206,11 +207,58 @@ fn missing_key_confirmation_prevents_catalog_publication() -> Result<()> {
     Ok(())
 }
 
+// The desktop integration test creates a fresh local server and imports this restored dump.
+#[test]
+#[ignore = "run via AdapterSmoke --database-test"]
+fn database_export_roundtrip() -> Result<()> {
+    let Some(dir) = std::env::var_os("TFS_DB_FIXTURE") else {
+        return Ok(());
+    };
+    let dir = PathBuf::from(dir);
+    ensure!(
+        dir.starts_with(std::env::temp_dir())
+            && dir
+                .file_name()
+                .unwrap()
+                .to_string_lossy()
+                .starts_with("NoTFS-db-")
+    );
+    let profile = dir.join("profile");
+    let job = job(&profile)?;
+    let source = dir.join("export");
+    let dest = dir.join("restore");
+    let plan = job.preview(&source)?;
+    assert_eq!(plan["files"], 1);
+    assert_eq!(plan["skipped"], 0);
+    let mut store = Store::default();
+    let (result, root) = job.create(
+        &mut store,
+        &source,
+        cloud(true),
+        plan["token"].as_str().unwrap(),
+        &mut |_| Ok(()),
+    )?;
+    job.verify(&mut store, &root, cloud(true), &mut |_| Ok(()))?;
+    assert_eq!(
+        job.restore(&mut store, &root, cloud(true), &dest, None, &mut |_| Ok(()))?,
+        result
+    );
+    let file = fs::read_dir(source)?.next().unwrap()?;
+    assert_eq!(
+        fs::read(dest.join(file.file_name()))?,
+        fs::read(file.path())?
+    );
+    Ok(())
+}
+
 #[test]
 fn boundaries_nested_empty_and_tamper() -> Result<()> {
     let dir = tempdir()?;
     let profile = dir.path().join("profile");
-    let job = job(&profile)?;
+    let job = Job {
+        pre_skipped: 2,
+        ..job(&profile)?
+    };
     let source = dir.path().join("docs");
     let key = dir
         .path()
@@ -297,6 +345,7 @@ fn boundaries_nested_empty_and_tamper() -> Result<()> {
         &mut |_| Ok(()),
     )?;
     assert_eq!(restored, result);
+    assert_eq!(restored["skipped"], 3);
     assert_eq!(fs::read(dest.join("01/测试.bin"))?, random);
     assert!(dest.join("01/empty").is_dir());
     assert_eq!(dest.join("01/zero.txt").metadata()?.len(), 0);
@@ -610,6 +659,31 @@ fn busy_files_do_not_abort_or_leave_partial_entries() -> Result<()> {
     for path in ["data/exclusive.txt", "range.bin", "writer.txt", "skip.tmp"] {
         assert!(!dest.join(path).exists());
     }
+    drop((_exclusive, range, writer));
+    let second_key = || key::Key::Local(dir.path().join("retry.tfskey"));
+    let retry = job.preview(&folder)?;
+    let (complete, second) = job.create(
+        &mut store,
+        &folder,
+        second_key(),
+        retry["token"].as_str().unwrap(),
+        &mut |_| Ok(()),
+    )?;
+    assert_eq!(complete["files"], 4);
+    assert_ne!(root.name, second.name);
+    let dest2 = dir.path().join("retry");
+    job.restore(&mut store, &second, second_key(), &dest2, None, &mut |_| {
+        Ok(())
+    })?;
+    for path in [
+        "data/exclusive.txt",
+        "range.bin",
+        "writer.txt",
+        "readable.txt",
+    ] {
+        assert_eq!(fs::read(dest2.join(path))?, fs::read(folder.join(path))?);
+    }
+    assert!(!dest.join("writer.txt").exists());
     Ok(())
 }
 
@@ -740,6 +814,118 @@ fn live_wal_backup_restores_commits_without_the_uncommitted_transaction() -> Res
         102
     );
     assert_eq!(fs::read_dir(profile)?.count(), 0);
+    Ok(())
+}
+
+#[test]
+fn verify_hot_wal_under_continuous_writes_and_detect_corruption() -> Result<()> {
+    use std::{sync::mpsc, thread, time::Duration};
+    let dir = tempdir()?;
+    let profile = dir.path().join("profile");
+    let mut job = job(&profile)?;
+    job.live_sqlite = true;
+    let folder = dir.path().join("work");
+    fs::create_dir(&folder)?;
+    let path = folder.join("ledger.sqlite");
+    let source = rusqlite::Connection::open(&path)?;
+    source.execute_batch(
+        "PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0;
+        CREATE TABLE balances(id INTEGER PRIMARY KEY,n INTEGER);
+        INSERT INTO balances VALUES(1,0),(2,1000000);
+        CREATE TABLE padding(data BLOB); INSERT INTO padding VALUES(randomblob(8388608));",
+    )?;
+    let (stop, waiting) = mpsc::channel::<()>();
+    let (ready, started) = mpsc::sync_channel(0);
+    let worker = thread::spawn(move || -> Result<()> {
+        let writer = rusqlite::Connection::open(path)?;
+        writer.execute_batch("PRAGMA wal_autocheckpoint=0; PRAGMA synchronous=NORMAL;")?;
+        let mut commits = 0;
+        while matches!(waiting.try_recv(), Err(mpsc::TryRecvError::Empty)) {
+            writer.execute_batch("BEGIN IMMEDIATE; UPDATE balances SET n=n+1 WHERE id=1; UPDATE balances SET n=n-1 WHERE id=2; COMMIT;")?;
+            commits += 1;
+            if commits == 1 {
+                ready.send(())?;
+            }
+            thread::sleep(Duration::from_millis(1));
+        }
+        Ok(())
+    });
+    started.recv_timeout(Duration::from_secs(10))?;
+    let preview = job.preview(&folder)?;
+    let key = || key::Key::Local(dir.path().join("test.tfskey"));
+    let mut store = Store::default();
+    let (_, root) = job.create(
+        &mut store,
+        &folder,
+        key(),
+        preview["token"].as_str().unwrap(),
+        &mut |_| Ok(()),
+    )?;
+    let mut events = 0;
+    job.verify(&mut store, &root, key(), &mut |event| {
+        assert_eq!(event["stage"], "verify");
+        events += 1;
+        Ok(())
+    })?;
+    assert!(events > 0);
+    let dest = dir.path().join("restored");
+    job.restore(&mut store, &root, key(), &dest, None, &mut |_| Ok(()))?;
+    drop(stop);
+    worker.join().unwrap()?;
+    let restored = rusqlite::Connection::open(dest.join("ledger.sqlite"))?;
+    let first = |db: &rusqlite::Connection| {
+        db.query_row("SELECT n FROM balances WHERE id=1", [], |row| {
+            row.get::<_, i64>(0)
+        })
+    };
+    assert!(first(&restored)? > 0 && first(&restored)? < first(&source)?);
+    assert_eq!(
+        restored.query_row("SELECT sum(n) FROM balances", [], |row| row
+            .get::<_, i64>(0))?,
+        1000000
+    );
+    assert_eq!(
+        restored.query_row("PRAGMA integrity_check", [], |row| row.get::<_, String>(0))?,
+        "ok"
+    );
+    store.files[0].1[1] ^= 1;
+    assert!(
+        job.verify(&mut store, &root, key(), &mut |_| Ok(()))
+            .is_err()
+    );
+    assert_eq!(fs::read_dir(profile)?.count(), 0);
+    Ok(())
+}
+
+#[test]
+fn verify_does_not_restore_scripts_or_accept_invalid_sqlite() -> Result<()> {
+    let dir = tempdir()?;
+    let profile = dir.path().join("profile");
+    let job = job(&profile)?;
+    let folder = dir.path().join("work");
+    fs::create_dir(&folder)?;
+    fs::write(folder.join("task.ps1"), "test only")?;
+    for valid in [true, false] {
+        if !valid {
+            fs::write(folder.join("bad.db"), b"SQLite format 3\0broken")?;
+        }
+        let preview = job.preview(&folder)?;
+        let mut store = Store::default();
+        let key = || key::Key::Local(dir.path().join(format!("test-{valid}.tfskey")));
+        let (_, root) = job.create(
+            &mut store,
+            &folder,
+            key(),
+            preview["token"].as_str().unwrap(),
+            &mut |_| Ok(()),
+        )?;
+        assert_eq!(
+            job.verify(&mut store, &root, key(), &mut |_| Ok(()))
+                .is_ok(),
+            valid
+        );
+        assert_eq!(fs::read_dir(&profile)?.count(), 0);
+    }
     Ok(())
 }
 

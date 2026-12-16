@@ -135,6 +135,10 @@ enum Request {
         folder: PathBuf,
         #[serde(default)]
         live_sqlite: bool,
+        #[serde(default)]
+        verify: bool,
+        #[serde(default)]
+        pre_skipped: u32,
         key: PathBuf,
         #[serde(default)]
         key_mode: backup::key::KeyMode,
@@ -454,6 +458,7 @@ impl Library {
                 session.drive_validate_target()?;
                 let job = backup::Job {
                     live_sqlite,
+                    pre_skipped: 0,
                     profile: profile.path(),
                     account: session.user_id(),
                     chat,
@@ -472,6 +477,8 @@ impl Library {
                 chat,
                 folder,
                 live_sqlite,
+                verify,
+                pre_skipped,
                 key,
                 key_mode,
                 passphrase,
@@ -481,12 +488,18 @@ impl Library {
                 session.drive_validate_target()?;
                 let job = backup::Job {
                     live_sqlite,
+                    pre_skipped,
                     profile: profile.path(),
                     account: session.user_id(),
                     chat,
                     limit: session.drive_limit()?,
                 };
+                let recovery_key = verify.then(|| key.clone());
                 let (mut result, root) = job.create(session, &folder, key, &token, report)?;
+                // Publication is final even when the subsequent download fails or is cancelled.
+                if let Some(key) = recovery_key {
+                    result["verified"] = json!(job.verify(session, &root, key, report).is_ok());
+                }
                 result["file"] = display(&root);
                 self.seen.insert(root.id, root);
                 Ok(result)
@@ -509,6 +522,7 @@ impl Library {
                 self.check(&root)?;
                 let job = backup::Job {
                     live_sqlite: false,
+                    pre_skipped: 0,
                     profile: profile.path(),
                     account: session.user_id(),
                     chat,

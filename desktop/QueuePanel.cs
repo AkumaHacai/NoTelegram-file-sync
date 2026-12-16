@@ -29,6 +29,7 @@ public sealed class TransferRow : INotifyPropertyChanged
         TransferState.Cancelling => "Отменяется",
         TransferState.Cancelled => "Отменено",
         TransferState.Succeeded => "Готово",
+        TransferState.Warning => "Требует внимания",
         TransferState.Failed => "Ошибка",
         _ => ""
     });
@@ -37,7 +38,7 @@ public sealed class TransferRow : INotifyPropertyChanged
     public bool Indeterminate => _state == TransferState.Running && _percent == null;
     public Visibility ShowProgress => _state == TransferState.Running ? Visibility.Visible : Visibility.Collapsed;
     public Visibility ShowDetail => Detail.Length > 0 || _percent != null ? Visibility.Visible : Visibility.Collapsed;
-    public Visibility ErrorMark => _state == TransferState.Failed ? Visibility.Visible : Visibility.Collapsed;
+    public Visibility ErrorMark => _state is TransferState.Failed or TransferState.Warning ? Visibility.Visible : Visibility.Collapsed;
     public Visibility ShowCancel => Job.CanCancel ? Visibility.Visible : Visibility.Collapsed;
 
     internal TransferRow(TransferJob job)

@@ -250,6 +250,7 @@ public sealed partial class MainWindow
         UseStorage(target);
         CheckFolder(path);
         _folders.Add(target.Id,path);
+        AttachWaits(target,path,null);
         if(_comparisonFolder!=path) ResetComparison();
         _comparisonFolder=path;
         _backupsOnly=false;
@@ -288,10 +289,10 @@ public sealed partial class MainWindow
         return Task.CompletedTask;
     }
 
-    private void QueueSync(Target target,string path,bool manual,string[]? retry=null)
+    private TransferJob QueueSync(Target target,string path,bool manual,string[]? retry=null)
     {
         var id=target.Id;
-        if(_syncJobs.GetValueOrDefault(id) is {Active:true}) return;
+        if(_syncJobs.GetValueOrDefault(id) is {Active:true} current) return current;
         void Pause()
         {
             if(_folders.GetValueOrDefault(id)!=path) return;
@@ -302,7 +303,7 @@ public sealed partial class MainWindow
             UpdateAccount();
             Notify("Синхронизация остановлена.",InfoBarSeverity.Warning,TargetLabel(target));
         }
-        _syncJobs[id]=Schedule(target,WithName("Синхронизация папки",DriveClient.Display(Path.GetFileName(path))),async job=>
+        return _syncJobs[id]=Schedule(target,WithName("Синхронизация папки",DriveClient.Display(Path.GetFileName(path))),async job=>
         {
             if(_folders.GetValueOrDefault(id)!=path) throw new OperationCanceledException();
             if(!manual && retry==null && _automation.SyncMinutes==0) return;

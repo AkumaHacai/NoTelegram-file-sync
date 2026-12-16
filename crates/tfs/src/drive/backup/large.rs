@@ -104,6 +104,7 @@ fn backup_over_8_gib() -> Result<()> {
 
     let job = Job {
         live_sqlite: false,
+        pre_skipped: 0,
         profile: &profile,
         account: 42,
         chat: 0,
@@ -200,6 +201,7 @@ fn local_snapshot_round_trip() -> Result<()> {
     fs::create_dir(&profile)?;
     let job = Job {
         live_sqlite: false,
+        pre_skipped: 0,
         profile: &profile,
         account: 42,
         chat: 0,

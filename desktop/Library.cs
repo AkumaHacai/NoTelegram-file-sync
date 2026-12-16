@@ -179,6 +179,16 @@ public sealed partial class MainWindow
         Files.Focus(FocusState.Programmatic);
     }
 
-    private async void BackupClick(object sender, RoutedEventArgs args) =>
-        await Run("Резервная копия",()=>ChooseFolderAsync(backup:true));
+    private void BackupClick(object sender, RoutedEventArgs args)
+    {
+        var menu=new MenuFlyout();
+        AddMenu(menu,"Выбрать папку…",()=>Run("Резервная копия",()=>ChooseFolderAsync(backup:true)));
+        AddMenu(menu,DatabaseTitle,()=>Run(DatabaseTitle,CreateDatabaseBackup));
+        AddMenu(menu,ShadowTitle,()=>Run(ShadowTitle,async ()=>
+        {
+            if(await PickFolderAsync() is {} path) await CreateBackup(path,true);
+        }));
+        AddMenu(menu,"Расписание копий",ManageBackups);
+        menu.ShowAt(BackupButton);
+    }
 }

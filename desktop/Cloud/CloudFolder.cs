@@ -35,6 +35,7 @@ internal sealed partial class CloudFolder : IDisposable
         internal long Due=Environment.TickCount64+minutes*60000L;
     }
     private volatile Schedule? freeing;
+    internal Schedule? FreeSchedule=>freeing;
     internal int FreeMinutes=>freeing?.Minutes ?? 0;
     internal void SetFreeInterval(int minutes)
     {
@@ -250,6 +251,14 @@ internal sealed partial class CloudFolder : IDisposable
             catch { Dispose(); throw; }
         }
         public void Dispose(){ while(pins.TryPop(out var pin)) pin.Dispose(); }
+    }
+
+    internal static bool ProbeBusy(string root,string relative,bool cloud)
+    {
+        if(!relative.Split('/').All(TreePlan.BackupSegment)) throw new InvalidDataException();
+        using var parents=Parents.Existing(root,relative);
+        if(parents==null) return false;
+        return CloudNative.InUse(Path.Combine(root,relative),cloud);
     }
 
     // A watcher is only a wakeup. Re-enumeration also handles directory moves,

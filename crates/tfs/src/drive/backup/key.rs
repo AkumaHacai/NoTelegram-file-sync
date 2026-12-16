@@ -25,6 +25,7 @@ pub(in crate::drive) fn passphrase<'de, D: serde::Deserializer<'de>>(
     String::deserialize(d).map(|s| Some(Zeroizing::new(s)))
 }
 
+#[derive(Clone)]
 pub(in crate::drive) enum Key {
     Local(PathBuf),
     Cloud {

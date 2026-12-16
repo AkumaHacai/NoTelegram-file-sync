@@ -56,9 +56,11 @@ internal sealed record TreePlan(long Chat,long Author,TreeItem[] Files)
         return plans.ToArray();
     }
 
-    internal static bool SafeSegment(string part)
+    internal static bool SafeSegment(string part)=>CloudDoc.ValidName(part) && BackupSegment(part);
+
+    internal static bool BackupSegment(string part)
     {
-        if(!CloudDoc.ValidName(part) || part.Contains('\\') || part.Contains(':') || part.Any(char.IsControl)) return false;
+        if(!CloudDoc.PlainName(part) || part.Contains('\\') || part.Contains(':') || part.Any(char.IsControl)) return false;
         string stem=part.Split('.')[0].TrimEnd().ToUpperInvariant();
         return stem is not ("CON" or "NUL" or "AUX" or "PRN" or "CONIN$" or "CONOUT$") &&
             !(stem.Length==4 && (stem.StartsWith("COM",StringComparison.Ordinal) || stem.StartsWith("LPT",StringComparison.Ordinal))

@@ -15,6 +15,12 @@ public sealed partial class MainWindow
     private async Task StopProviders()
     {
         _stopping=true;
+        _backupClock?.Stop();
+        _ruleStore=null;
+        _rules.Clear();
+        if(_writingWaits!=null) await _writingWaits;
+        _waitJournal=null;
+        _unmounted.Clear();
         var catalogs=_catalogs.Values.ToArray();
         _catalogs.Clear();
         var trees=_trees.Values.ToArray();

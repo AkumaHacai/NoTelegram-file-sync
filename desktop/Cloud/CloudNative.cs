@@ -146,6 +146,20 @@ internal static class CloudNative
         }
         return h;
     }
+    internal static void RequireSingleLink(SafeFileHandle handle)
+    {
+        var info=new byte[52];
+        if(!GetFileInformationByHandle(handle,info) || BitConverter.ToUInt32(info,40)!=1)
+            throw new InvalidOperationException(CloudFolder.LocalOnly);
+    }
+
+    internal static string RootIdentity(SafeFileHandle handle)
+    {
+        var info=new byte[52];
+        if(!GetFileInformationByHandle(handle,info) || (info[0]&0x10)==0) throw new IOException();
+        return Convert.ToHexString(info,28,4)+Convert.ToHexString(info,44,8)+Convert.ToHexString(info,4,8);
+    }
+
     internal static bool IsCloudPath(string path)
     {
         var buffer=new byte[8192];

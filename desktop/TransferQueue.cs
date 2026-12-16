@@ -1,6 +1,6 @@
 namespace TfsDesktop;
 
-internal enum TransferState { Queued, Running, Cancelling, Cancelled, Succeeded, Failed }
+internal enum TransferState { Queued, Running, Cancelling, Cancelled, Succeeded, Warning, Failed }
 
 // The UI owns state transitions. AsyncLocal carries the job through nested
 // cloud/backup calls without attaching a different job to the shared pipe.
@@ -14,6 +14,7 @@ internal sealed class TransferJob(long chat,string chatTitle,string title,Action
     internal string ChatTitle {get;}=chatTitle;
     internal string Title {get;}=title;
     internal string Detail {get;private set;}="";
+    internal string? Warning {get;set;}
     internal double? Percent {get;private set;}
     internal TransferState State {get;set;}=TransferState.Queued;
     internal void OnOwner(Action action)
@@ -111,7 +112,7 @@ internal sealed class TransferQueue
                 {
                     await job.Work!(job);
                     // A committed send wins a late cancellation race.
-                    job.Finish(TransferState.Succeeded);
+                    job.Finish(job.Warning==null?TransferState.Succeeded:TransferState.Warning,job.Warning);
                 }
                 catch(OperationCanceledException) { job.Finish(TransferState.Cancelled); }
                 catch(Exception ex) { job.Finish(TransferState.Failed,Describe(ex)); }

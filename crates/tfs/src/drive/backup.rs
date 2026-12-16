@@ -89,6 +89,9 @@ pub(super) trait Transport {
     }
     fn info(&mut self, id: i64) -> Result<DriveFile>;
     fn download(&mut self, file: &DriveFile, dest: &Path) -> Result<()>;
+    fn download_fresh(&mut self, file: &DriveFile, dest: &Path) -> Result<()> {
+        self.download(file, dest)
+    }
 }
 
 impl Transport for Session {
@@ -115,6 +118,9 @@ impl Transport for Session {
     }
     fn download(&mut self, file: &DriveFile, dest: &Path) -> Result<()> {
         self.drive_download(file, dest)
+    }
+    fn download_fresh(&mut self, file: &DriveFile, dest: &Path) -> Result<()> {
+        self.drive_download_fresh(file, dest).map(drop)
     }
 }
 
@@ -143,6 +149,8 @@ type Report<'a> = dyn FnMut(Value) -> Result<()> + 'a;
 
 pub(super) struct Job<'a> {
     pub live_sqlite: bool,
+    // VSS staging omits excluded paths before the final scan. Preserve their count on restore.
+    pub pre_skipped: u32,
     pub profile: &'a Path,
     pub account: i64,
     pub chat: i64,
@@ -310,7 +318,7 @@ impl Job<'_> {
             parts: Vec::new(),
         };
         let mut counts = Counts {
-            skipped: plan.counts.skipped,
+            skipped: plan.counts.skipped + u64::from(self.pre_skipped),
             ..Counts::default()
         };
         let mut volume: Option<File> = None;

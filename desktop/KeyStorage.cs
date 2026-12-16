@@ -66,7 +66,7 @@ public sealed partial class MainWindow
         {
             if(mode.SelectedIndex<0) return;
             detail.Text=ModeDescription(Modes[mode.SelectedIndex])+(mode.SelectedIndex==0 ? "" :
-                " "+T("Для ключей в Telegram нужен отдельный пароль. TFS его не хранит."));
+                " "+T("Для ключей в Telegram нужен отдельный пароль."));
         }
         mode.SelectionChanged+=(_,_)=>ExplainKey();
         ExplainKey();

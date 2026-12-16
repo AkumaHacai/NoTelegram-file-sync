@@ -60,7 +60,7 @@ public sealed partial class MainWindow : Window
         AppWindow.Closing += async (_, e) =>
         {
             if (_authenticating) { AbortAuthentication(); return; }
-            if (!_busy && !_transfers.Active && _spaces.Count==0 && _trees.Count==0 && _catalogs.Count==0) return;
+            if (!_busy && !_transfers.Active && _spaces.Count==0 && _trees.Count==0 && _catalogs.Count==0 && _writingWaits is not {IsCompleted:false}) return;
             e.Cancel = true;
             if(_busy || _transfers.Active) { Notify("Дождитесь окончания операции перед закрытием окна.", InfoBarSeverity.Warning); return; }
             await Run("Завершаем операции с папкой…",StopProviders);
@@ -69,6 +69,7 @@ public sealed partial class MainWindow : Window
         Closed += (_, _) => { _dismissStatus.Stop(); StopSync(all:true); foreach(var space in _spaces.Values) space.Dispose(); foreach(var tree in _trees.Values) tree.Dispose(); _client?.Dispose(); };
         Closed += (_, _) => _updateLifetime.Cancel();
         _transfers.Changed+=RenderQueue;
+        _transfers.Changed+=FinishWaits;
         _transfers.Describe=ex=>DriveClient.Display(T(ErrorMessage(ex)));
         SetupLanguage();
         SetupFolders();
@@ -258,8 +259,11 @@ public sealed partial class MainWindow : Window
                 try { await SettingsStore.SaveAsync(pair); }
                 catch { Notify("Вход выполнен, но Windows не сохранила параметры API.", InfoBarSeverity.Warning); }
             }
+            await LoadWaits();
+            await LoadBackupRules();
             await ResumeTrees();
             if(!await ResumeSpace()) await LoadPage(false);
+            await ResumeWaits();
         });
         if(_session!=null && !Client.DirectoryLoaded) _=WarmDirectory(Client);
         else if(_session!=null) _=WarmPages(Client);
@@ -703,8 +707,8 @@ public sealed partial class MainWindow : Window
         }
         File.Delete(TreeAutoStart);
         await SettingsStore.Folders(Test).Pause();
-        StopSync(all:true);
         await StopProviders();
+        StopSync(all:true);
         _pendingSpaces.Clear();
         bool confirmed=true;
         try { await Client.LogoutAsync(); }
