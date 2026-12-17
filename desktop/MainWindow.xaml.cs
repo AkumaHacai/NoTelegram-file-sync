@@ -265,6 +265,8 @@ public sealed partial class MainWindow : Window
             if(!await ResumeSpace()) await LoadPage(false);
             await ResumeWaits();
         });
+        if(_session is {CleanupPending:true})
+            Notify("Остались временные копии файлов. NoTFS повторит очистку при следующем входе.",InfoBarSeverity.Warning);
         if(_session!=null && !Client.DirectoryLoaded) _=WarmDirectory(Client);
         else if(_session!=null) _=WarmPages(Client);
         await ProcessPending();
@@ -408,7 +410,7 @@ public sealed partial class MainWindow : Window
         await PresentPage(page, append, query, resetSearch);
     }
 
-    private async Task PresentPage(Listing page, bool append, string query, bool resetSearch = false)
+    private async Task PresentPage(Listing page, bool append, string query, bool resetSearch = false, string[]? paths = null)
     {
         var target=_destination;
         if(!append && query.Length==0) CacheFirstPage(target.Id,new([..page.Files],page.Next));
@@ -419,7 +421,7 @@ public sealed partial class MainWindow : Window
         _next = page.Next;
         if (resetSearch) Search.Text = "";
         Filter();
-        if (_comparisonFolder!=null) await UpdateComparison();
+        if (_comparisonFolder!=null) await UpdateComparison(paths);
         if (_destination.Id!=target.Id) return;
         if (!append && _space is {} cloud) await PrimeStates(cloud);
         if (target.Id==0 || _used.Contains(target.Id) || _pendingSpaces.ContainsKey(target.Id) || _space!=null)
@@ -532,12 +534,14 @@ public sealed partial class MainWindow : Window
         if(file==null || _busy) return Task.CompletedTask;
         if(file.LocalOnly) return RevealLocal(file);
         if(IsBackup(file)) return Run("Восстановление из копии",()=>RestoreBackup(file));
+        if(file.Restricted) return Run("Выберите папку для сохранения…",()=>SaveDocument(_destination,file));
         OpenDocument(_destination,file);
         return Task.CompletedTask;
     }
 
     private void OpenDocument(Target target,DriveFile file)
     {
+        if(file.Restricted) throw new InvalidOperationException("Скачать без запуска");
         var test=Test;
         Schedule(target,WithName("Открыть",file.DisplayName),async job=>
         {
@@ -572,7 +576,7 @@ public sealed partial class MainWindow : Window
 
     private async Task SaveDocument(Target target,DriveFile file)
     {
-        if(file.Restricted && await RestrictedFilesDialog(target.Id,file.Mine?_session!.Account:null,[file.DisplayPath])
+        if(file.Restricted && await RestrictedFilesDialog(target.Id,file.Mine?_session!.Account:null,[file.DisplayPath],download:true)
             .ShowAsync()!=ContentDialogResult.Primary) return;
         long? Other(string dest)=>FolderSafety.OtherChat(dest,target.Id,
             _folders.Select(p=>(p.Key,p.Value))

@@ -81,14 +81,14 @@ public sealed partial class MainWindow
         _=BrowsePage(false,"");
     }
 
-    private void RequestReload(long id)
+    private void RequestReload(long id,string[]? paths=null)
     {
         // Detach UI refreshes from the finishing job's cancellation scope.
         using(ExecutionContext.SuppressFlow())
-            DispatcherQueue.TryEnqueue(()=>{ if(_session!=null && _destination.Id==id) _=BrowsePage(false,_query); });
+            DispatcherQueue.TryEnqueue(()=>{ if(_session!=null && _destination.Id==id) _=BrowsePage(false,_query,paths:paths); });
     }
 
-    private async Task BrowsePage(bool append,string query,bool refresh=false)
+    private async Task BrowsePage(bool append,string query,bool refresh=false,string[]? paths=null)
     {
         var client=Client;
         var target=_destination;
@@ -100,7 +100,7 @@ public sealed partial class MainWindow
         {
             var page=await ReadPage(target.Id,append?_next:null,query);
             if(!Current()) return;
-            await PresentPage(page,append,query);
+            await PresentPage(page,append,query,paths:paths);
             if(!Current()) return;
             if(refresh)
             {

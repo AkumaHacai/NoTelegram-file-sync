@@ -183,6 +183,29 @@ public sealed partial class MainWindow
         if (!Equals(OpenButton.Content, T("Открыть")) || SelectionPanel.Visibility != Visibility.Visible ||
             SaveButton.Visibility != Visibility.Visible || SelectedFileName.Text != Selected?.DisplayName)
             throw new InvalidDataException("Normal file action");
+        foreach(bool backup in new[]{false,true})
+        {
+            var defaults=backup?FileRules.Backup:FileRules.Sync;
+            var section=new RuleEditor(defaults,backup);
+            section.Panel.Measure(new Size(330,double.PositiveInfinity));
+            if(section.Read()!=defaults || section.Panel.DesiredSize.Width>330 || section.Panel.DesiredSize.Height>320)
+                throw new InvalidDataException($"File rules layout {backup} {section.Panel.DesiredSize}");
+        }
+        var download=RestrictedFilesDialog(-5,8,["setup.exe"],true);
+        if(download.DefaultButton!=ContentDialogButton.Close || download.PrimaryButtonText!=T("Скачать без запуска") ||
+            download.CloseButtonText!=T("Отмена")) throw new InvalidDataException("Download warning");
+        var fixture=new DriveFile(974,"setup.exe",32,100000);
+        _files.Add(fixture);
+        Filter();
+        Files.SelectedItem=Files.Items.OfType<DriveFile>().Single(f=>f.Id==fixture.Id);
+        PageRoot.UpdateLayout();
+        if(!Equals(OpenButton.Content,T("Скачать без запуска")) || SaveButton.Visibility!=Visibility.Collapsed ||
+           !OpenButton.IsEnabled || OpenButton.ActualWidth<124) throw new InvalidDataException($"Executable action {Selected?.Id} {OpenButton.Content} {SaveButton.Visibility} {OpenButton.ActualWidth}");
+        _files.Remove(fixture);
+        Filter();
+        Files.SelectedIndex=0;
+        PageRoot.UpdateLayout();
+        App.Record($"File selection and download warning ready {Locale.Codes[Locale.Current]}");
         double selectedHeight = Files.ActualHeight;
         var toolbar=(RootBounds(UploadButton),RootBounds(Search),RootBounds(RefreshButton),RootBounds(Files));
         Files.SelectedIndex = -1;
@@ -233,7 +256,7 @@ public sealed partial class MainWindow
         if(skipped.Flyout is not Flyout {Content:StackPanel summary}
             || summary.Children.Last() is not ListView {ItemsSource:string[] paths}
             || paths.Length!=2 || paths[0]!=@"data\file.bin"+Environment.NewLine+T("Файл занят другой программой")
-            || paths[1]!="work.db"+Environment.NewLine+T("Обнаружен журнал базы данных"))
+            || paths[1]!="work.db"+Environment.NewLine+T("База открыта или найден её журнал"))
             throw new InvalidDataException("Skipped backup paths and reasons");
         var free=new BackupPlan(2,8_594_128_935,0,1_990_000_000,"",MaxParts:5,PremiumParts:3,PremiumLimit:3_990_000_000);
         var limits=BackupLimits(free);
@@ -247,6 +270,28 @@ public sealed partial class MainWindow
         if(details.DesiredSize.Width>312 || details.DesiredSize.Height>420)
             throw new InvalidDataException($"Premium comparison overflow {details.DesiredSize}");
         App.Record($"Backup tiers ready {Locale.Codes[Locale.Current]}");
+        var livePlan=free with {Sqlite=["active.db"],SqliteBytes=100000};
+        var sqlite=SqlitePrompt(livePlan);
+        var server=ServerPrompt();
+        if(sqlite.SecondaryButtonText!=T("Пропустить") || SqlitePrompt(livePlan with {Files=1}).SecondaryButtonText!="" ||
+            server.PrimaryButtonText!=T("Экспорт…") || server.IsSecondaryButtonEnabled ||
+            server.Content is not ScrollViewer {Content:StackPanel serverPanel}) throw new InvalidDataException("Database consent options");
+        var stopped=serverPanel.Children.OfType<CheckBox>().Single();
+        stopped.IsChecked=true;
+        if(!server.IsSecondaryButtonEnabled) throw new InvalidDataException("Stopped server confirmation");
+        stopped.IsChecked=false;
+        if(server.IsSecondaryButtonEnabled) throw new InvalidDataException("Raw server copy left enabled");
+        foreach(var prompt in new[]{sqlite,server,locked})
+            foreach(string buttonText in new[]{prompt.PrimaryButtonText,prompt.SecondaryButtonText,prompt.CloseButtonText})
+            {
+                text.Text=buttonText;
+                text.Measure(new Size(double.PositiveInfinity,double.PositiveInfinity));
+                if(text.DesiredSize.Width>106) throw new InvalidDataException($"Dialog button too wide {buttonText}");
+            }
+        App.Record($"Database consent and button sizes ready {Locale.Codes[Locale.Current]}");
+        var shadowPrompt=ShadowPrompt(Saved,@"C:\Test",["doc.txt"]);
+        if(shadowPrompt.DefaultButton!=ContentDialogButton.Close || shadowPrompt.CloseButtonText!=T("Продолжить ожидание"))
+            throw new InvalidDataException("Unsafe VSS default");
         var warning=RestrictedFilesDialog(-5,8,["Test/setup.AppX"]);
         if(warning.DefaultButton!=ContentDialogButton.Close || warning.CloseButtonText!=T("Пропустить") ||
            warning.PrimaryButtonText!=T("Восстановить") || !Locale.Known(FolderSafety.Blocked))

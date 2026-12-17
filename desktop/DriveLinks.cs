@@ -36,13 +36,42 @@ internal sealed record DriveLink(string Profile, long Chat, long Message)
     // Older catalogs still need to serve existing placeholders after policy changes.
     internal static bool ValidCatalogName(string name) =>
         TreePlan.SafeSegment(name) && !name.Equals("desktop.ini",StringComparison.OrdinalIgnoreCase) &&
-        !name.Any(c=>char.GetUnicodeCategory(c)==System.Globalization.UnicodeCategory.Format) &&
+        !name.Any(c=>char.GetUnicodeCategory(c)==System.Globalization.UnicodeCategory.Format) && CatalogExtension(name);
+
+    private static bool CatalogExtension(string name) =>
         Path.GetExtension(name).ToLowerInvariant() is not (".wsf" or ".wsh" or ".jse" or ".vbe" or ".msc"
             or ".msix" or ".appinstaller" or ".psm1" or ".sct" or ".gadget" or ".application" or ".chm");
 
     internal static bool RequiresConfirmation(string name) =>
-        Path.GetExtension(name).ToLowerInvariant() is ".appx" or ".appxbundle" or ".msixbundle" or ".msp" or ".mst" or ".wsc" or ".xll"
+        name.StartsWith('.') || name.Equals("gcloud",StringComparison.OrdinalIgnoreCase) ||
+        name.Equals("_netrc",StringComparison.OrdinalIgnoreCase) || Path.GetExtension(name).ToLowerInvariant() is
+            ".env" or ".exe" or ".com" or ".scr" or ".dll" or ".msi" or ".msc" or ".msix" or ".appinstaller" or ".gadget"
+            or ".application" or ".chm" or ".scf" or ".hta" or ".reg" or ".library-ms" or ".search-ms"
+            or ".website" or ".pif" or ".cpl" or ".lnk" or ".url"
+            or ".bat" or ".cmd" or ".vbs" or ".ps1" or ".wsf" or ".wsh" or ".jse" or ".vbe" or ".psm1" or ".sct" or ".js"
+            or ".appx" or ".appxbundle" or ".msixbundle" or ".msp" or ".mst" or ".wsc" or ".xll"
             or ".settingcontent-ms" or ".searchconnector-ms" or ".diagcab";
+
+    // Historical versions and explicit restores do not grant permission to
+    // use an executable as a writable Cloud Files placeholder.
+    internal static bool HistoryDirectory(string name) => ValidCatalogName(name) ||
+        name.StartsWith('.') && HistoryName(name) && CloudDoc.ValidExtension(name) && CatalogExtension(name);
+
+    internal static bool HistoryName(string name)
+    {
+        if(ValidCatalogName(name)) return true;
+        if(!TreePlan.BackupSegment(name) || name.Any(c=>char.GetUnicodeCategory(c)==System.Globalization.UnicodeCategory.Format))
+            return false;
+        if(name.StartsWith('.') && (name.StartsWith(".env.",StringComparison.OrdinalIgnoreCase) ||
+            name.ToLowerInvariant() is ".env" or ".git" or ".svn" or ".hg" or ".ssh" or ".gnupg" or ".aws" or ".azure"
+                or ".docker" or ".npmrc" or ".netrc" or ".pypirc" or ".git-credentials" or ".gitconfig" or ".codex"
+                or ".claude" or ".op" or ".vault" or ".kube" or ".password-store" or ".bash_history" or ".zsh_history" or ".notfs-stage"))
+            return false;
+        string ext=Path.GetExtension(name).ToLowerInvariant();
+        return ext is ".exe" or ".bat" or ".cmd" or ".vbs" or ".ps1" or ".wsf" or ".wsh" or ".jse"
+            or ".vbe" or ".psm1" or ".sct" or ".js" ||
+            name.StartsWith('.') && CloudDoc.ValidExtension(name) && CatalogExtension(name);
+    }
 
     internal static bool SafeDocument(string name) => ValidCatalogName(name) && !RequiresConfirmation(name);
 

@@ -138,6 +138,14 @@ impl std::fmt::Display for SyncStop {
 }
 impl std::error::Error for SyncStop {}
 
+impl SyncStop {
+    pub fn is_transient(error: &anyhow::Error) -> bool {
+        error
+            .downcast_ref::<Self>()
+            .is_some_and(|stop| stop.transient)
+    }
+}
+
 pub fn stops_sync(error: &anyhow::Error) -> bool {
     error.is::<super::transfer::Cancelled>()
         || error.is::<SyncStop>()
@@ -429,10 +437,7 @@ mod sync_tests {
         ] {
             let err = error(&json!({"code":code,"message":message}), "send");
             assert_eq!(stops_sync(&err), fatal);
-            assert_eq!(
-                err.downcast_ref::<SyncStop>().is_some_and(|e| e.transient),
-                transient
-            );
+            assert_eq!(SyncStop::is_transient(&err.context("upload")), transient);
         }
     }
 }

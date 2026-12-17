@@ -20,7 +20,7 @@ internal static class TreeTest
             try {TreePlan.Build(-55,[one with{Tree=path}]);throw new Exception("bad path");}
             catch(InvalidDataException){}
         }
-        foreach(var name in new[]{"setup.MSIXBUNDLE","installer.AppX","view.settingcontent-ms","sheet.xll"})
+        foreach(var name in new[]{"setup.MSIXBUNDLE","installer.AppX","view.settingcontent-ms","sheet.xll","run.exe","build.ps1","a.js",".gitignore"})
         {
             if(!TreePlan.Build(-55,[one with{Name=name,Tree="Test/"+name}]).Single().Files.Single().Restricted)
                 throw new Exception("unsafe document without confirmation");

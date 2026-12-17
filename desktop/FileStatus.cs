@@ -72,14 +72,18 @@ public sealed partial class MainWindow
         return visible;
     }
 
-    private async Task UpdateComparison()
+    private Task UpdateComparison()=>UpdateComparison(null);
+
+    private async Task UpdateComparison(string[]? paths)
     {
         string? folder=_comparisonFolder;
         if(folder==null) return;
         var chat=_destination.Id;
-        var result=await Client.CompareAsync(folder,chat);
+        if(_comparison==null || _comparisonBase!=folder || _folders.GetValueOrDefault(chat)!=folder) paths=null;
+        var result=await Client.CompareAsync(folder,chat,SyncRules(chat),paths);
         if(chat!=_destination.Id || folder!=_comparisonFolder) return;
-        _comparison=result;
+        if(paths!=null && (_comparison==null || _comparisonBase!=folder)) return;
+        _comparison=paths==null ? result : _comparison!.Refresh(paths,result);
         _comparisonBase=folder;
         _rowStages.Clear();
         UpdateAccount();
@@ -124,6 +128,8 @@ public sealed partial class MainWindow
             menu.Items.Add(new MenuFlyoutSeparator());
             menu.Items.Add(new MenuFlyoutItem{Text=SyncFrequency(),IsEnabled=false});
             AddMenu(menu,"Синхронизировать сейчас",()=>Run("Проверить изменения",()=>Reconcile(true)));
+            if(_pendingFiles.Any(p=>p.Key.Target.Id==_destination.Id && p.Value.CanSnapshot))
+                AddMenu(menu,"Сохранить из снимка Windows…",()=>Run(ShadowTitle,()=>OfferShadow(_destination,path)));
             AddMenu(menu,"Работа с файлами…",OpenFileSettings);
             AddMenu(menu,"Остановить синхронизацию",()=>
             {

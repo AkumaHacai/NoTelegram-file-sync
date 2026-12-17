@@ -253,11 +253,13 @@ internal sealed partial class CloudFolder : IDisposable
         public void Dispose(){ while(pins.TryPop(out var pin)) pin.Dispose(); }
     }
 
+    internal static IDisposable? PinParents(string root,string relative)=>Parents.Existing(root,relative);
+
     internal static bool ProbeBusy(string root,string relative,bool cloud)
     {
         if(!relative.Split('/').All(TreePlan.BackupSegment)) throw new InvalidDataException();
         using var parents=Parents.Existing(root,relative);
-        if(parents==null) return false;
+        if(parents==null) throw new DirectoryNotFoundException();
         return CloudNative.InUse(Path.Combine(root,relative),cloud);
     }
 
@@ -266,9 +268,12 @@ internal sealed partial class CloudFolder : IDisposable
     private readonly Dictionary<string,(long Size,long Write,long Retry)> attempts=new(StringComparer.OrdinalIgnoreCase);
     internal static bool Candidate(string name) => DriveLink.SafeDocument(name) &&
         !name.StartsWith('~') && !name.StartsWith('$') && !name.EndsWith('~') &&
+        name.ToLowerInvariant() is not ("pg_version" or "ibdata1" or "aria_log_control" or "id_rsa" or "id_dsa" or "id_ed25519" or "id_ecdsa"
+            or "credentials" or "credentials.json" or "secrets.json" or "logins.json" or "login data" or "cookies" or "web data") &&
+        !name.EndsWith("-wal",StringComparison.OrdinalIgnoreCase) && !name.EndsWith("-shm",StringComparison.OrdinalIgnoreCase) &&
         Path.GetExtension(name).ToLowerInvariant() is not (".tmp" or ".crdownload" or ".part" or ".partial" or ".swp" or ".download" or ".bak"
-            or ".lock" or ".lck" or ".laccdb" or ".ldb" or ".dwl" or ".dwl2" or ".db" or ".sqlite" or ".db3" or ".sqlite3"
-            or ".mdb" or ".accdb" or ".mdf" or ".ndf" or ".ldf" or ".ibd" or ".pst" or ".ost"
+            or ".lock" or ".lck" or ".laccdb" or ".ldb" or ".dwl" or ".dwl2" or ".db" or ".sqlite" or ".db3" or ".sqlite3" or ".s3db" or ".sl3"
+            or ".mdb" or ".accdb" or ".myd" or ".myi" or ".frm" or ".mdf" or ".ndf" or ".ldf" or ".ibd" or ".pst" or ".ost"
             or ".vhd" or ".vhdx" or ".avhdx" or ".vmdk" or ".vdi" or ".qcow2" or ".vmem" or ".vmsn")
         && !DatabaseJournal(name);
 
@@ -276,17 +281,18 @@ internal sealed partial class CloudFolder : IDisposable
     {
         var extension=Path.GetExtension(name);
         int dash=extension.IndexOf('-');
-        return dash>0 && extension[..dash].ToLowerInvariant() is ".db" or ".sqlite" or ".sqlite3" or ".db3"
+        return dash>0 && extension[..dash].ToLowerInvariant() is ".db" or ".sqlite" or ".sqlite3" or ".db3" or ".s3db" or ".sl3"
             && extension[(dash+1)..].ToLowerInvariant() is "wal" or "shm" or "journal";
     }
 
-    private IEnumerable<(string Path,long Size)> NewPaths()
+    private IEnumerable<(string Path,long Size)> NewPaths(string[]? retry)
     {
         var options=new EnumerationOptions { RecurseSubdirectories=true,MaxRecursionDepth=63,
             AttributesToSkip=FileAttributes.Hidden|FileAttributes.System|FileAttributes.ReparsePoint|FileAttributes.Offline,
             IgnoreInaccessible=true };
         long now=Environment.TickCount64;
-        foreach(var path in Directory.EnumerateFiles(Root,"*",options))
+        var paths=retry==null?Directory.EnumerateFiles(Root,"*",options):retry.Select(n=>Path.Combine(Root,n));
+        foreach(var path in paths)
         {
             stop.Token.ThrowIfCancellationRequested();
             string relative=Path.GetRelativePath(Root,path).Replace('\\','/');
@@ -295,7 +301,7 @@ internal sealed partial class CloudFolder : IDisposable
             {
                 using var parents=new Parents(Root,relative);
                 var info=new FileInfo(path);
-                if(!info.Exists || info.Length<1 || info.Length>limit) continue;
+                if(!info.Exists || (info.Attributes & options.AttributesToSkip)!=0 || info.Length<1 || info.Length>limit) continue;
                 long write=info.LastWriteTimeUtc.Ticks;
                 if(attempts.TryGetValue(relative,out var last) && last.Size==info.Length && last.Write==write && last.Retry>now) continue;
                 using var local=CloudNative.Exclusive(path);
@@ -334,10 +340,10 @@ internal sealed partial class CloudFolder : IDisposable
         foreach(var path in large) yield return [path];
     }
 
-    private async Task<int> ImportNew()
+    private async Task<int> ImportNew(string[]? retry)
     {
         int added=0;
-        foreach(var paths in ImportBatches(NewPaths()))
+        foreach(var paths in ImportBatches(NewPaths(retry)))
         {
             stop.Token.ThrowIfCancellationRequested();
             Transferring?.Invoke(paths[0],false);
@@ -629,8 +635,10 @@ internal sealed partial class CloudFolder : IDisposable
         return false;
     }
 
-    internal async Task<int> Scan(bool free=false,Entry[]? confirmed=null,bool automatic=false,Schedule? schedule=null)
+    internal async Task<int> Scan(bool free=false,Entry[]? confirmed=null,bool automatic=false,Schedule? schedule=null,string[]? retry=null)
     {
+        if(retry!=null && (!automatic || free || confirmed!=null || retry.Length is 0 or >64 ||
+           retry.Any(path=>!path.Split('/').All(TreePlan.SafeSegment)))) throw new InvalidDataException();
         if(catalog) throw new InvalidOperationException();
         await operations.WaitAsync(stop.Token);
         try
@@ -645,7 +653,8 @@ internal sealed partial class CloudFolder : IDisposable
             if(!free && !automatic) paused=false;
             int completed=0;
             Exception? failure=null;
-            foreach(var entry in confirmed ?? files.Values.ToArray())
+            var selected=retry?.Distinct(StringComparer.OrdinalIgnoreCase).Select(path=>files.GetValueOrDefault(path)).OfType<Entry>();
+            foreach(var entry in selected ?? confirmed ?? files.Values.ToArray())
             {
                 if(schedule!=null && !ReferenceEquals(schedule,freeing)) break;
                 if(schedule!=null && !Candidate(entry.Doc.Name)) continue;
@@ -699,7 +708,7 @@ internal sealed partial class CloudFolder : IDisposable
                     failure??=e;
                 }
             }
-            if(SelectedFolder && !free) completed+=await ImportNew();
+            if(SelectedFolder && !free) completed+=await ImportNew(retry);
             if(failure!=null) throw failure;
             return completed;
         }

@@ -12,6 +12,13 @@ use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 use tfs_telegram::{DriveFile, DrivePage, Session};
 
+mod rules;
+mod shadow;
+mod staging;
+use rules::{NamePolicy, journal_base};
+pub(super) use rules::{Rules, allowed, backup_allowed, script_extension, server_data};
+pub(super) use shadow::Shadow;
+pub(super) use staging::cleanup as cleanup_staging;
 #[cfg(test)]
 mod tests;
 
@@ -97,6 +104,8 @@ pub(super) fn import(
         chat,
         &root,
         Policy {
+            snapshot: None,
+            rules: &Rules::SYNC,
             limit,
             retry: None,
             repair: true,
@@ -125,6 +134,8 @@ pub(super) fn import(
 }
 
 struct Policy<'a> {
+    snapshot: Option<&'a Path>,
+    rules: &'a Rules,
     retry: Option<&'a [String]>,
     imports: Option<&'a mut BTreeMap<String, i64>>,
     approval: Option<&'a str>,
@@ -141,6 +152,8 @@ pub(super) struct Request {
     repair: bool,
     approval: Option<String>,
     retry: Option<Vec<String>>,
+    #[serde(default)]
+    rules: Rules,
 }
 
 pub(super) fn reconcile(
@@ -152,6 +165,7 @@ pub(super) fn reconcile(
         repair,
         approval,
         retry,
+        rules,
     }: Request,
     report: &mut dyn FnMut(Value) -> Result<()>,
 ) -> Result<Value> {
@@ -179,6 +193,8 @@ pub(super) fn reconcile(
         chat,
         &folder,
         Policy {
+            snapshot: None,
+            rules: &rules,
             limit,
             repair,
             approval: approval.as_deref(),
@@ -322,7 +338,7 @@ impl Journal {
     }
 }
 
-fn unsafe_meta(meta: &Metadata) -> bool {
+pub(super) fn unsafe_meta(meta: &Metadata) -> bool {
     #[cfg(windows)]
     {
         use std::os::windows::fs::MetadataExt;
@@ -331,177 +347,6 @@ fn unsafe_meta(meta: &Metadata) -> bool {
     }
     #[cfg(not(windows))]
     meta.is_symlink()
-}
-
-pub(super) fn allowed(name: &str) -> bool {
-    exclusion(name, NamePolicy::Sync).is_none()
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum NamePolicy {
-    Sync,
-    BackupFile,
-    BackupDirectory,
-}
-
-pub(super) fn backup_allowed(name: &str, directory: bool) -> bool {
-    exclusion(
-        name,
-        if directory {
-            NamePolicy::BackupDirectory
-        } else {
-            NamePolicy::BackupFile
-        },
-    )
-    .is_none()
-}
-
-pub(super) fn script_extension(ext: &str) -> bool {
-    matches!(
-        ext,
-        "bat" | "cmd" | "vbs" | "ps1" | "wsf" | "wsh" | "jse" | "vbe" | "psm1" | "sct" | "js"
-    )
-}
-
-fn database_journal(name: &str) -> Option<&str> {
-    let (base, suffix) = name.rsplit_once('-')?;
-    let (_, ext) = base.rsplit_once('.')?;
-    (matches!(
-        suffix.to_ascii_lowercase().as_str(),
-        "wal" | "shm" | "journal"
-    ) && matches!(
-        ext.to_ascii_lowercase().as_str(),
-        "db" | "sqlite" | "db3" | "sqlite3"
-    ))
-    .then_some(base)
-}
-
-fn exclusion(name: &str, policy: NamePolicy) -> Option<&'static str> {
-    if files::validate_name(name).is_err() {
-        Some("name")
-    } else if name.starts_with(['.', '~', '$']) {
-        Some("service")
-    } else if !allowed_name(name, policy) {
-        Some("excluded")
-    } else {
-        None
-    }
-}
-
-fn allowed_name(name: &str, policy: NamePolicy) -> bool {
-    let lower = name.to_ascii_lowercase();
-    if policy == NamePolicy::Sync && database_journal(&lower).is_some() {
-        return false;
-    }
-    !matches!(
-        lower.as_str(),
-        "appdata"
-            | "programdata"
-            | "program files"
-            | "program files (x86)"
-            | "windows"
-            | "system volume information"
-            | "desktop.ini"
-            | "thumbs.db"
-            | "node_modules"
-            | "tdata"
-            | "tfs-desktop"
-            | "tfs-agent"
-            | "tfs-telegram"
-            | "tfs-telegram-test"
-            | "tdlib-prod"
-            | "tdlib-test"
-            | "id_rsa"
-            | "id_dsa"
-            | "id_ed25519"
-            | "id_ecdsa"
-            | "credentials"
-            | "login data"
-            | "login data-journal"
-            | "cookies"
-            | "cookies-journal"
-            | "cookies.sqlite"
-            | "signons.sqlite"
-            | "key3.db"
-            | "key4.db"
-            | "web data"
-            | "logins.json"
-            | "secrets.json"
-            | "credentials.json"
-    ) && !lower.rsplit_once('.').is_some_and(|(_, ext)| {
-        if matches!(ext, "sqlite" | "db") || script_extension(ext) {
-            return policy != NamePolicy::BackupFile;
-        }
-        if matches!(
-            ext,
-            "sqlite3"
-                | "db3"
-                | "partial"
-                | "swp"
-                | "download"
-                | "lock"
-                | "lck"
-                | "laccdb"
-                | "ldb"
-                | "dwl"
-                | "dwl2"
-                | "mdf"
-                | "ldf"
-                | "ndf"
-                | "ibd"
-        ) {
-            return policy == NamePolicy::Sync;
-        }
-        matches!(
-            ext,
-            "key"
-                | "pem"
-                | "pfx"
-                | "p12"
-                | "kdbx"
-                | "session"
-                | "sqlite-wal"
-                | "sqlite-shm"
-                | "rdp"
-                | "ovpn"
-                | "ppk"
-                | "dpapi"
-                | "tdbinlog"
-                | "tfskey"
-                | "tfschunk"
-                | "tfsjoin"
-                | "tfspart"
-                | "tfsbackup"
-                | "tfslink"
-                | "tfswrapped"
-                | "tfs"
-                | "tfs-lock"
-                | "tmp"
-                | "crdownload"
-                | "part"
-                | "lnk"
-                | "url"
-                | "exe"
-                | "com"
-                | "scr"
-                | "msi"
-                | "dll"
-                | "msc"
-                | "msix"
-                | "appinstaller"
-                | "gadget"
-                | "application"
-                | "chm"
-                | "scf"
-                | "hta"
-                | "reg"
-                | "library-ms"
-                | "search-ms"
-                | "website"
-                | "pif"
-                | "cpl"
-        )
-    })
 }
 
 // Keep each directory component pinned across a send or save. Never traverse a
@@ -582,6 +427,19 @@ pub(super) fn destination(
     Ok((path, pins))
 }
 
+// Delayed retries and Cloud Files imports do not enumerate siblings. Recheck
+// server markers under the same parent pins before reading these paths.
+fn plain_parents(root: &Path, file: &Path) -> bool {
+    file.ancestors()
+        .skip(1)
+        .take_while(|p| p.starts_with(root))
+        .all(|p| {
+            ["PG_VERSION", "ibdata1", "aria_log_control"]
+                .iter()
+                .all(|n| matches!(p.join(n).try_exists(), Ok(false)))
+        })
+}
+
 fn import_path(root: &Path, relative: &str) -> Result<(PathBuf, Vec<File>)> {
     let mut pins = Vec::new();
     let mut path = root.to_path_buf();
@@ -594,7 +452,13 @@ fn import_path(root: &Path, relative: &str) -> Result<(PathBuf, Vec<File>)> {
         }
     }
     ensure!(
-        path.starts_with(root) && path.canonicalize()? == path,
+        path.starts_with(root)
+            && path.canonicalize()? == path
+            && plain_parents(root, &path)
+            && !rules::sidecar(
+                path.parent().context("Путь изменился")?,
+                relative.rsplit('/').next().unwrap_or_default()
+            ),
         "Путь изменился"
     );
     Ok((path, pins))
@@ -643,7 +507,8 @@ pub(super) fn recovery_path(file: &DriveFile) -> Option<&str> {
         || !path.contains('/')
         || path.rsplit('/').next()? != file.name
         || path.split('/').count() > 65
-        || !path.split('/').all(allowed)
+        || !Rules::READ_SYNC.sync_path(path.split_once('/')?.1)
+        || !allowed(path.split_once('/')?.0)
     {
         return None;
     }
@@ -669,7 +534,7 @@ fn parse_in(root: &str, chat: i64, file: DriveFile) -> Option<Remote> {
         || file.caption.encode_utf16().count() > MAX_CAPTION
         || folder != root
         || relative.rsplit('/').next()? != file.name
-        || !relative.split('/').all(allowed)
+        || !Rules::READ_SYNC.sync_path(relative)
         || relative.split('/').count() > 64
         || hash.len() != 64
         || !hash
@@ -905,11 +770,7 @@ pub(super) fn restore_version(
 // Only idempotent reads may be repeated. Never reissue sendMessage here.
 fn read_retry<T>(mut read: impl FnMut() -> Result<T>) -> Result<T> {
     match read() {
-        Err(err)
-            if err
-                .downcast_ref::<tfs_telegram::SyncStop>()
-                .is_some_and(|s| s.transient) =>
-        {
+        Err(err) if tfs_telegram::SyncStop::is_transient(&err) => {
             for _ in 0..10 {
                 tfs_telegram::transfer::check()?;
                 std::thread::sleep(std::time::Duration::from_millis(100));
@@ -971,6 +832,7 @@ struct Stats {
     unreadable: BTreeSet<String>,
     audited: i64,
     exclusions: Option<Vec<Exclusion>>,
+    excluded_count: usize,
     unresolved_cloud: bool,
     collisions: BTreeSet<String>,
     uploaded: u64,
@@ -984,6 +846,12 @@ pub(super) struct Exclusion {
     path: String,
     directory: bool,
     reason: &'static str,
+}
+
+impl Exclusion {
+    pub(super) fn server_marker(&self) -> bool {
+        !self.directory && rules::server_marker(self.path.rsplit('/').next().unwrap_or_default())
+    }
 }
 
 impl Stats {
@@ -1003,9 +871,12 @@ impl Stats {
         Ok(())
     }
 
-    fn skip(&mut self, path: String, meta: &Metadata, reason: &'static str) {
+    fn skip(&mut self, path: String, meta: &Metadata, reason: &'static str, backup: bool) {
         self.skipped += 1;
-        if let Some(items) = &mut self.exclusions {
+        self.excluded_count += 1;
+        if let Some(items) = &mut self.exclusions
+            && (backup || items.len() < 200)
+        {
             items.push(Exclusion {
                 path,
                 directory: meta.is_dir(),
@@ -1021,19 +892,90 @@ struct Local {
     modified: Option<u64>,
 }
 
+fn read_reason(error: &anyhow::Error) -> &'static str {
+    use std::io::ErrorKind;
+    if error.is::<files::Database>() {
+        return "databaseType";
+    }
+    match error.downcast_ref::<std::io::Error>().map(|e| e.kind()) {
+        Some(ErrorKind::NotFound | ErrorKind::NotADirectory) => "missing",
+        Some(ErrorKind::PermissionDenied) => "denied",
+        Some(ErrorKind::StorageFull) => "space",
+        _ => "read",
+    }
+}
+
+// A delayed send is scoped to the original names. Do not enumerate unrelated
+// trees or create missing parents. Pin each parent again before opening a file.
+fn retry_items(
+    rules: &Rules,
+    root: &Path,
+    paths: &[String],
+    stats: &mut Stats,
+) -> Result<BTreeMap<String, Local>> {
+    let mut found = BTreeMap::new();
+    for relative in paths {
+        tfs_telegram::transfer::check()?;
+        if !rules.sync_path(relative) {
+            stats.issue(relative, "rules");
+            continue;
+        }
+        let id = key(relative);
+        if let Some(item) = found.get(&id) {
+            let item: &Local = item;
+            ensure!(
+                item.relative == *relative,
+                "Имена файлов неоднозначны для Windows"
+            );
+            continue;
+        }
+        let mut inspect = || -> Result<Option<Metadata>> {
+            let (dir, _pins) = destination(root, relative, false)?;
+            let file = root.join(relative);
+            if !plain_parents(root, &file) {
+                stats.issue(relative, "server");
+                return Ok(None);
+            }
+            if rules::sidecar(&dir, relative.rsplit('/').next().unwrap_or_default()) {
+                stats.issue(relative, "databaseType");
+                return Ok(None);
+            }
+            Ok(Some(fs::symlink_metadata(&file)?))
+        };
+        match inspect() {
+            Ok(None) => continue,
+            Ok(Some(meta)) if meta.is_file() && !unsafe_meta(&meta) => {
+                found.insert(
+                    id,
+                    Local {
+                        relative: relative.clone(),
+                        size: meta.len(),
+                        modified: timestamp(&meta),
+                    },
+                );
+            }
+            Ok(_) => stats.issue(relative, "rules"),
+            Err(e) => stats.issue(relative, read_reason(&e)),
+        }
+    }
+    Ok(found)
+}
+
 fn scan(
+    rules: &Rules,
     root: &Path,
     stats: &mut Stats,
     backup: bool,
     mut directory: impl FnMut(&str),
 ) -> Result<BTreeMap<String, Local>> {
-    let mut found = BTreeMap::new();
+    let mut found = BTreeMap::<String, Local>::new();
     let mut dirs = vec![(root.to_path_buf(), String::new())];
     let mut count = 0;
     while let Some((path, parent)) = dirs.pop() {
         let _dir = pin(&path)?;
         ensure!(paths::resolve(&path)? == path, "Каталог изменился");
-        for item in fs::read_dir(path)? {
+        let siblings = dirs.len();
+        for item in fs::read_dir(&path)? {
             tfs_telegram::transfer::check()?;
             count += 1;
             ensure!(
@@ -1043,17 +985,31 @@ fn scan(
             let item = item?;
             let leaf = item.file_name();
             let name = leaf.to_string_lossy();
+            // SQL data directories also contain numeric or extensionless files.
+            // Suppress the whole subtree, even if its marker is enumerated last.
+            if rules::server_marker(&name) && (!backup || !rules.databases) {
+                ensure!(
+                    !parent.is_empty(),
+                    "Для папки серверной базы используйте экспорт базы данных."
+                );
+                dirs.truncate(siblings);
+                let prefix = format!("{parent}/");
+                found.retain(|_, f| !f.relative.starts_with(&prefix));
+                stats.unreadable.insert(key(&parent));
+                stats.skip(parent.clone(), &_dir.metadata()?, "server", backup);
+                break;
+            }
             let meta = match item.metadata() {
                 Ok(meta) => meta,
                 Err(e) if backup => return Err(e.into()),
-                Err(_) => {
+                Err(e) => {
                     let relative = if parent.is_empty() {
                         name.into_owned()
                     } else {
                         format!("{parent}/{name}")
                     };
                     stats.unreadable.insert(key(&relative));
-                    stats.issue(&relative, "read");
+                    stats.issue(&relative, read_reason(&e.into()));
                     continue;
                 }
             };
@@ -1067,14 +1023,16 @@ fn scan(
             }
             let reason = if leaf.to_str().is_none() {
                 Some("name")
-            } else if backup && meta.is_file() && database_journal(&name).is_some() {
-                Some("database")
+            } else if meta.is_file() && rules::sidecar(&path, &name) {
+                Some(if backup { "database" } else { "databaseType" })
             } else if unsafe_meta(&meta) {
                 Some("attributes")
             } else {
-                exclusion(
+                rules.exclusion(
                     &name,
-                    if !backup {
+                    if !backup && meta.is_dir() {
+                        NamePolicy::SyncDirectory
+                    } else if !backup {
                         NamePolicy::Sync
                     } else if meta.is_file() {
                         NamePolicy::BackupFile
@@ -1089,9 +1047,9 @@ fn scan(
                 format!("{parent}/{name}")
             };
             if let Some(reason) = reason {
-                stats.skip(relative, &meta, reason);
+                stats.skip(relative, &meta, reason, backup);
             } else if relative.split('/').count() > 64 {
-                stats.skip(relative, &meta, "depth");
+                stats.skip(relative, &meta, "depth", backup);
             } else if meta.is_dir() {
                 directory(&relative);
                 dirs.push((item.path(), relative));
@@ -1110,7 +1068,7 @@ fn scan(
                     "Имена файлов неоднозначны для Windows"
                 );
             } else {
-                stats.skip(relative, &meta, "attributes");
+                stats.skip(relative, &meta, "attributes", backup);
             }
         }
     }
@@ -1147,6 +1105,7 @@ fn check_root(root: PathBuf, profile: &Path, account: i64) -> Result<PathBuf> {
 }
 
 pub(super) fn backup_items(
+    rules: &Rules,
     root: &Path,
     online: Option<&mut BTreeSet<String>>,
 ) -> Result<(Vec<tfs_agent::Item>, Vec<Exclusion>)> {
@@ -1155,7 +1114,8 @@ pub(super) fn backup_items(
         ..Stats::default()
     };
     let mut items = Vec::new();
-    let mut files = scan(root, &mut stats, true, |path| {
+    rules.validate(true)?;
+    let mut files = scan(rules, root, &mut stats, true, |path| {
         items.push(tfs_agent::Item {
             path: path.into(),
             directory: true,
@@ -1168,33 +1128,60 @@ pub(super) fn backup_items(
         "Копия остановлена. Подключите облачную папку в TFS или выберите папку без ссылок."
     );
     let mut exclusions = stats.exclusions.unwrap_or_default();
-    if let Some(online) = online {
+    for dir in exclusions
+        .iter()
+        .filter(|e| e.directory && e.reason == "server")
+    {
+        let prefix = format!("{}/", dir.path);
+        items.retain(|i| i.path != dir.path && !i.path.starts_with(&prefix));
+    }
+    let detect_idle = online.is_none() && rules.databases;
+    if let Some(online) = online.filter(|_| rules.databases) {
         let journals: BTreeSet<_> = exclusions
             .iter()
             .filter(|e| e.reason == "database")
             .map(|e| e.path.as_str())
             .collect();
-        for path in &journals {
-            if let Some(base) = path.strip_suffix("-wal")
-                && journals.contains(format!("{base}-shm").as_str())
-                && !journals.contains(format!("{base}-journal").as_str())
-                && let Some(file) = files.get_mut(&key(base))
-                && file.relative == base
+        let other_names = journals
+            .iter()
+            .filter_map(|path| journal_base(path))
+            .collect::<BTreeSet<_>>();
+        let previously_captured = std::mem::take(online);
+        for file in files.values_mut() {
+            if previously_captured.contains(&file.relative) {
+                online.insert(file.relative.clone());
+                continue;
+            }
+            if !rules::sqlite_name(&file.relative) && !other_names.contains(file.relative.as_str())
             {
-                file.size = file
-                    .size
-                    .saturating_add(fs::symlink_metadata(root.join(path))?.len());
+                continue;
+            }
+            tfs_telegram::transfer::check()?;
+            let base = &file.relative;
+            let wal = format!("{base}-wal");
+            let has_wal = journals.contains(wal.as_str());
+            let has_shm = journals.contains(format!("{base}-shm").as_str());
+            let rollback = journals.contains(format!("{base}-journal").as_str());
+            if has_wal != has_shm || has_wal && rollback {
+                continue;
+            }
+            if super::backup::sqlite::active(root, base, has_wal, rollback).unwrap_or(false) {
+                if has_wal {
+                    file.size = file
+                        .size
+                        .saturating_add(fs::symlink_metadata(root.join(wal))?.len());
+                }
                 online.insert(base.to_owned());
             }
         }
         exclusions.retain(|e| {
-            e.reason != "database" || !database_journal(&e.path).is_some_and(|p| online.contains(p))
+            e.reason != "database" || !journal_base(&e.path).is_some_and(|p| online.contains(p))
         });
     }
     // A SQLite journal may contain committed data missing from the main file.
     for i in 0..exclusions.len() {
         if exclusions[i].reason == "database"
-            && let Some(base) = database_journal(&exclusions[i].path)
+            && let Some(base) = journal_base(&exclusions[i].path)
             && let Some(file) = files.remove(&key(base))
         {
             exclusions.push(Exclusion {
@@ -1202,6 +1189,28 @@ pub(super) fn backup_items(
                 directory: false,
                 reason: "database",
             });
+        }
+    }
+    if detect_idle {
+        // Declining online snapshots must not remove closed databases from
+        // this job. A writable rollback-mode database may have no journal
+        // between transactions, so check the remaining SQLite candidates.
+        for file in files.values() {
+            if rules::sqlite_name(&file.relative) {
+                tfs_telegram::transfer::check()?;
+                if super::backup::sqlite::active(root, &file.relative, false, false)
+                    .unwrap_or(false)
+                {
+                    exclusions.push(Exclusion {
+                        path: file.relative.clone(),
+                        directory: false,
+                        reason: "database",
+                    });
+                }
+            }
+        }
+        for item in exclusions.iter().filter(|e| e.reason == "database") {
+            files.remove(&key(&item.path));
         }
     }
     if files.is_empty() && exclusions.iter().any(|e| e.reason == "database") {
@@ -1227,6 +1236,7 @@ pub(super) fn backup_items(
 // Compare only the selected account's own documents already seen in the
 // current chat. A filename/size match on its own does not prove delivery.
 pub(super) fn compare<'a>(
+    (rules, paths): (&Rules, Option<&[String]>),
     profile: &Path,
     account: i64,
     chat: i64,
@@ -1242,10 +1252,18 @@ pub(super) fn compare<'a>(
         .context("Выберите папку")?;
     let index = Index::load(&index_path(profile, account, chat, &root)?)?;
     let mut stats = Stats::default();
-    let local = scan(&root, &mut stats, false, |_| {})?;
+    rules.validate(false)?;
+    let local = match paths {
+        Some(paths) => {
+            ensure!((1..=64).contains(&paths.len()), "Проверьте папку и чат");
+            retry_items(rules, &root, paths, &mut stats)?
+        }
+        None => scan(rules, &root, &mut stats, false, |_| {})?,
+    };
     let mut remote = BTreeMap::new();
-    for file in seen.filter(|f| f.mine && f.chat_id == chat && f.id > 0 && allowed(&f.name)) {
-        let mut hash = receipt(file);
+    for file in seen.filter(|f| f.mine && f.chat_id == chat && f.id > 0 && rules.sync_path(&f.name))
+    {
+        let mut hash = None;
         let mut path = file.name.as_str();
         if let Some(tag) = file.caption.strip_prefix(PREFIX) {
             let Some((sum, full)) = tag.split_once('\n') else {
@@ -1281,7 +1299,12 @@ pub(super) fn compare<'a>(
             }
             hash = Some(sum.to_owned());
         }
-        let entry = remote.entry(key(path)).or_insert((file, hash.clone()));
+        let id = key(path);
+        if !local.contains_key(&id) || !rules.sync_path(path) {
+            continue;
+        }
+        let hash = hash.or_else(|| receipt(file));
+        let entry = remote.entry(id).or_insert((file, hash.clone()));
         if file.id > entry.0.id {
             *entry = (file, hash);
         }
@@ -1341,6 +1364,8 @@ fn run(
         chat,
         folder,
         Policy {
+            snapshot: None,
+            rules: &Rules::SYNC,
             limit,
             repair: false,
             retry: None,
@@ -1447,6 +1472,31 @@ fn audit_group(
     Ok(tagged)
 }
 
+// Snapshots and interrupted transfers have no trusted live timestamp. A
+// missing timestamp is not evidence that the file has been edited. Only run
+// this preflight if these records could trigger the mass-change safeguard.
+fn compare_unstamped(root: &Path, item: &Local, record: &Record) -> Result<Option<bool>> {
+    let (parent, _pins) = destination(root, &item.relative, false)?;
+    let name = item
+        .relative
+        .rsplit('/')
+        .next()
+        .context("Проверьте папку")?;
+    let Some((path, input)) = files::available(files::source(&parent.join(name)))? else {
+        return Ok(None);
+    };
+    let meta = input.metadata()?;
+    ensure!(
+        path.starts_with(root) && !unsafe_meta(&meta) && super::cloud::single_link(&input)?,
+        "Путь изменился"
+    );
+    Ok(Some(
+        meta.len() == record.size
+            && timestamp(&meta) == item.modified
+            && digest(input)? == record.local,
+    ))
+}
+
 fn run_progress(
     drive: &mut impl Drive,
     profile: &Path,
@@ -1454,6 +1504,8 @@ fn run_progress(
     chat: i64,
     folder: &Path,
     Policy {
+        snapshot,
+        rules,
         retry,
         limit,
         repair,
@@ -1462,6 +1514,7 @@ fn run_progress(
     }: Policy<'_>,
     report: &mut dyn FnMut(Value) -> Result<()>,
 ) -> Result<Value> {
+    rules.validate(false)?;
     let root = if imports.is_some() {
         import_root(folder, profile, account)?
     } else {
@@ -1477,8 +1530,16 @@ fn run_progress(
     let mut index = Index::load(&path)?;
     let mut journal = Journal::recover(&path, &mut index)?;
     let mut stats = Stats::default();
-    // Enumerate and check the whole selection before any upload, including the first one.
-    let mut local = if let Some(batch) = imports.as_deref() {
+    let source_root = snapshot.unwrap_or(&root);
+    let mut local = if let Some(paths) = retry {
+        let mut batch = retry_items(rules, source_root, paths, &mut stats)?;
+        if snapshot.is_some() {
+            for item in batch.values_mut() {
+                item.modified = None;
+            }
+        }
+        batch
+    } else if let Some(batch) = imports.as_deref() {
         let mut found = BTreeMap::new();
         for relative in batch.keys() {
             if relative.split('/').count() > 64 || !relative.split('/').all(allowed) {
@@ -1503,33 +1564,70 @@ fn run_progress(
         }
         found
     } else {
-        scan(&root, &mut stats, false, |_| {})?
+        stats.exclusions = Some(Vec::new());
+        scan(rules, &root, &mut stats, false, |_| {})?
     };
-    if let Some(paths) = retry {
-        let wanted: BTreeSet<_> = paths.iter().collect();
-        local.retain(|_, item| wanted.contains(&item.relative));
-    }
     let mut oldest_edit = None;
     let pending = local
         .keys()
         .any(|id| index.records.get(id).is_some_and(|r| r.id == 0));
     let mut full = repair || pending;
+    let mut busy = Vec::new();
+    let mut dirty = false;
+    let mut prechecked = BTreeSet::new();
     if !repair && imports.is_none() {
+        const MASS_EDIT: &str = "Одновременно изменились 20 или больше файлов. Проверьте папку и запустите синхронизацию вручную.";
         let mut changed = 0;
+        let mut unstamped = Vec::new();
         for (id, item) in &local {
             let Some(r) = index.records.get(id) else {
                 full = true;
                 continue;
             };
+            // The editor may preserve size and last-write time. For a queued
+            // retry consult group history even if those fields match.
+            if retry.is_some() && r.id > 0 {
+                oldest_edit = Some(r.id.min(oldest_edit.unwrap_or(r.id)));
+            }
             if !r.conflict()
                 && (item.modified.is_none() || r.modified != item.modified || r.size != item.size)
             {
-                changed += 1;
-                ensure!(
-                    changed < 20,
-                    "Одновременно изменились 20 или больше файлов. Проверьте папку и запустите синхронизацию вручную."
-                );
+                if r.modified.is_none() {
+                    unstamped.push(id.clone());
+                } else {
+                    changed += 1;
+                }
                 oldest_edit = Some(r.id.min(oldest_edit.unwrap_or(r.id)));
+            }
+        }
+        // The snapshot operation is an explicit confirmation of the displayed paths.
+        if snapshot.is_none() && changed + unstamped.len() >= 20 {
+            ensure!(changed < 20, "{MASS_EDIT}");
+            for id in unstamped {
+                tfs_telegram::transfer::check()?;
+                let item = &local[&id];
+                let r = index.records.get_mut(&id).context("Проверьте папку")?;
+                match compare_unstamped(&root, item, r) {
+                    Ok(Some(true)) => {
+                        r.modified = item.modified;
+                        dirty = true;
+                        prechecked.insert(id);
+                    }
+                    Ok(Some(false)) => {
+                        changed += 1;
+                        ensure!(changed < 20, "{MASS_EDIT}");
+                    }
+                    unavailable => {
+                        if let Err(e) = unavailable {
+                            stats.failure(&item.relative, read_reason(&e), e)?;
+                        } else {
+                            busy.push(item.relative.clone());
+                            stats.skipped += 1;
+                        }
+                        local.remove(&id);
+                        stats.unreadable.insert(id);
+                    }
+                }
             }
         }
     }
@@ -1555,7 +1653,7 @@ fn run_progress(
         binding(&profile, account, chat, &root, true)? != Some(false),
         "{TAKEN}"
     );
-    let mut dirty = false;
+    remote.retain(|_, item| rules.sync_path(&item.relative));
     let mut retry_page = retry.is_some() || !stats.unreadable.is_empty();
     if !stats.unreadable.is_empty() {
         // An unreadable entry is not a missing file. Don't restore over it
@@ -1573,7 +1671,9 @@ fn run_progress(
             }
         });
     }
-    let mut busy = Vec::new();
+    let mut revisit = Vec::new();
+    let mut deferred = Vec::new();
+    let mut buffer = Vec::new();
     let mut published = BTreeMap::new();
     for (id, item) in local {
         tfs_telegram::transfer::check()?;
@@ -1604,6 +1704,7 @@ fn run_progress(
         }
         if let Some(record) = old
             && imports.is_none()
+            && (retry.is_none() || prechecked.contains(&id))
             && (!repair || approval.is_some())
             && newer.is_none()
             && item.modified.is_some()
@@ -1616,7 +1717,7 @@ fn run_progress(
         let candidate = if imports.is_some() {
             import_path(&root, &relative)
         } else {
-            destination(&root, &relative, false).map(|(dir, pins)| {
+            destination(source_root, &relative, false).map(|(dir, pins)| {
                 (
                     dir.join(relative.rsplit('/').next().unwrap_or_default()),
                     pins,
@@ -1628,10 +1729,13 @@ fn run_progress(
             retry_page |= newer.is_some();
             continue;
         };
-        let Ok(meta) = fs::symlink_metadata(&file) else {
-            stats.issue(&relative, "read");
-            retry_page |= newer.is_some();
-            continue;
+        let meta = match fs::symlink_metadata(&file) {
+            Ok(meta) => meta,
+            Err(e) => {
+                stats.issue(&relative, read_reason(&e.into()));
+                retry_page |= newer.is_some();
+                continue;
+            }
         };
         if !meta.is_file()
             || unsafe_meta(&meta)
@@ -1644,7 +1748,7 @@ fn run_progress(
             retry_page |= newer.is_some();
             continue;
         }
-        let source = if imports.is_some() {
+        let source = if imports.is_some() || snapshot.is_some() {
             files::checked_source(&file).map(|guard| (file, guard))
         } else {
             files::source(&file)
@@ -1652,39 +1756,71 @@ fn run_progress(
         let (file, guard) = match files::available(source) {
             Ok(Some(source)) => source,
             other => {
-                if matches!(other, Ok(None)) {
+                if let Err(e) = other {
+                    stats.issue(&relative, read_reason(&e));
+                } else {
                     busy.push(relative);
                     stats.skipped += 1;
-                } else {
-                    stats.issue(&relative, "read");
                 }
                 retry_page |= newer.is_some();
                 continue;
             }
         };
         ensure!(
-            file.starts_with(&root),
+            file.starts_with(source_root),
             "Исходный файл вышел за пределы папки"
         );
-        let checked = (|| -> Result<_> {
-            let meta = guard.metadata()?;
-            ensure!(
-                !unsafe_meta(&meta) && super::cloud::single_link(&guard)?,
-                "Недопустимый файл"
-            );
-            Ok((meta, digest(guard.try_clone()?)?))
-        })();
-        let (meta, local) = match checked {
-            Ok(pair) => pair,
+        // An outstanding send only reaches publication if its exact bytes
+        // were verified against the latest message. This establishes the base
+        // for changes made while acknowledgement was pending.
+        let recovered = old.is_some_and(|r| r.id == 0);
+        let conflict = !recovered
+            && (newer
+                .as_ref()
+                .is_some_and(|item| old.is_none_or(|r| r.remote != item.hash))
+                || old.is_some_and(Record::conflict));
+        let base = newer
+            .as_ref()
+            .map(|r| r.hash.as_str())
+            .or_else(|| old.map(|r| r.remote.as_str()))
+            .unwrap_or_default();
+        let captured = if snapshot.is_some() {
+            staging::prepared(&file, guard, (!conflict).then_some(base), limit)
+        } else {
+            staging::capture(
+                &file,
+                guard,
+                &profile,
+                (!conflict).then_some(base),
+                newer.is_none()
+                    && old.is_some_and(|r| r.modified != item.modified || r.size != item.size),
+                limit,
+                &mut buffer,
+            )
+        };
+        let capture = match captured {
+            Ok(capture) => capture,
             Err(e) => {
-                stats.failure(&relative, "read", e)?;
+                let reason = if e.is::<staging::Space>() {
+                    "space"
+                } else {
+                    read_reason(&e)
+                };
+                if reason == "space" {
+                    deferred.push(relative.clone());
+                }
+                stats.failure(&relative, reason, e)?;
                 retry_page |= newer.is_some();
                 continue;
             }
         };
+        let meta = &capture.meta;
+        let local = &capture.hash;
+        let mut recheck = false;
         if let Some(remote) = &newer
-            && (remote.hash == local || old.is_some_and(|r| r.id == 0))
+            && (&remote.hash == local || recovered)
         {
+            recheck = true;
             let expected = old.filter(|r| r.id == 0).map_or(meta.len(), |r| r.size);
             let verified = (|| -> Result<()> {
                 ensure!(remote.file.size == expected, "Неверный размер документа");
@@ -1702,9 +1838,9 @@ fn run_progress(
                     let pending = Record {
                         id: 0,
                         remote: String::new(),
-                        local,
+                        local: local.clone(),
                         size: meta.len(),
-                        modified: timestamp(&meta),
+                        modified: timestamp(meta),
                     };
                     journal.save(&id, &pending)?;
                     index.records.insert(id, pending);
@@ -1720,24 +1856,20 @@ fn run_progress(
                 .map(|r| r.file.id)
                 .or_else(|| old.map(|r| r.id))
                 .unwrap_or(0),
-            remote: newer
-                .as_ref()
-                .map(|r| r.hash.clone())
-                .or_else(|| old.map(|r| r.remote.clone()))
-                .unwrap_or_default(),
-            local,
+            remote: base.to_owned(),
+            local: local.clone(),
             size: meta.len(),
-            modified: timestamp(&meta),
+            modified: timestamp(meta),
         };
         ensure!(
             old.is_some() || index.records.len() < MAX_ENTRIES,
             "Переполнен индекс синхронизации"
         );
-        let conflict = newer.is_some() && old.is_none_or(|r| r.remote != record.remote)
-            || old.is_some_and(|r| r.conflict() && (r.id != 0 || r.local == record.local));
-        if record.remote != record.local && !conflict {
+        if let Some(staged) = &capture.upload {
+            recheck = true;
             // Checkpoint uncertainty first. Never send the same bytes automatically
             // if the process dies after Telegram accepted them but before the reply.
+            let base_id = record.id;
             record.id = 0;
             report(json!({"event":"sync","relative":relative,"stage":"sending"}))?;
             // A part is not a committed file. If staging or chunk transport
@@ -1745,7 +1877,7 @@ fn run_progress(
             let mut pending = false;
             let mut journal_failed = false;
             let tag = caption(label, &relative, &record.local);
-            let sent = drive.send(&file, &tag, &mut || {
+            let sent = drive.send(&staged.path, &tag, &mut || {
                 journal_failed = true;
                 journal.save(&id, &record)?;
                 journal_failed = false;
@@ -1771,9 +1903,7 @@ fn run_progress(
                 Ok(sent) => sent,
                 Err(e) if journal_failed => return Err(e),
                 Err(e) => {
-                    if e.downcast_ref::<tfs_telegram::SyncStop>()
-                        .is_some_and(|s| s.transient)
-                    {
+                    if tfs_telegram::SyncStop::is_transient(&e) {
                         // Only probe the connection. The send may already have succeeded.
                         read_retry(|| drive.recent())?;
                         stats.issue(&relative, reason);
@@ -1790,18 +1920,35 @@ fn run_progress(
             };
             record.id = sent.id;
             record.remote.clone_from(&record.local);
-            journal.save(&id, &record)?;
-            if let Some(base) = old
-                && base.id > 0
-            {
-                published.insert(id.clone(), (base.id, sent.id));
+            if base_id > 0 {
+                published.insert(id.clone(), (base_id, sent.id));
             }
-            stats.uploaded += 1;
-            report(json!({"event":"sync","relative":relative,"stage":"sent"}))?;
         } else if record.remote != record.local {
             stats.conflicts += 1;
         }
-        if !record.conflict()
+        // Snapshot timestamps never describe the original. Leave the live wait in place,
+        // even on exact byte matches, until the writer actually releases the file.
+        let edited = snapshot.is_some()
+            || recheck && !staging::same_source(&file, &capture, local).unwrap_or(false);
+        if edited {
+            tfs_telegram::transfer::check()?;
+            record.modified = None;
+            if snapshot.is_none() {
+                revisit.push(relative.clone());
+            }
+        } else {
+            record.modified = timestamp(meta);
+        }
+        if capture.upload.is_some() {
+            // Until this final checkpoint the pending entry still prevents
+            // resends. Preserve verified timestamps so a restart after many
+            // successful uploads does not look like a mass edit.
+            journal.save(&id, &record)?;
+            stats.uploaded += 1;
+            report(json!({"event":"sync","relative":relative,"stage":"sent"}))?;
+        }
+        if !edited
+            && !record.conflict()
             && let Some(batch) = imports.as_deref_mut()
         {
             batch.insert(relative, record.id);
@@ -1894,7 +2041,7 @@ fn run_progress(
             retry_page = true;
             continue;
         }
-        let saved = files::save(&parent, &profile, &item.file, |part| {
+        let saved = files::save_synced(&root, &parent, &profile, &item.file, |part| {
             let digest = read_retry(|| drive.download(&item.file, part))?;
             ensure!(
                 digest.to_hex().as_str() == item.hash,
@@ -1934,8 +2081,20 @@ fn run_progress(
     }
     journal.clear()?;
     result["ok"] = json!(true);
+    if let Some(excluded) = stats.exclusions
+        && !excluded.is_empty()
+    {
+        result["excludedCount"] = json!(stats.excluded_count);
+        result["exclusions"] = json!(excluded);
+    }
     if !stats.issues.is_empty() {
         result["issues"] = Value::Array(stats.issues);
+    }
+    if !deferred.is_empty() {
+        result["deferred"] = json!(deferred);
+    }
+    if !revisit.is_empty() {
+        result["revisit"] = json!(revisit);
     }
     result["uploaded"] = json!(stats.uploaded);
     result["downloaded"] = json!(stats.downloaded);

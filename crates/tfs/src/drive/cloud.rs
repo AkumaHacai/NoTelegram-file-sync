@@ -81,7 +81,7 @@ fn parse_revision(file: &DriveFile, chat: i64) -> Option<Revision> {
         || file.size == 0
         || file.unique_id.is_empty()
         || file.unique_id.len() > 512
-        || !sync::allowed(&file.name)
+        || !sync::Rules::READ_SYNC.sync_path(&file.name)
     {
         return None;
     }
@@ -488,6 +488,7 @@ impl Workspace {
         fresh: bool,
     ) -> Result<Value> {
         let (file, rev) = checked(drive, id, version)?;
+        ensure!(sync::allowed(&file.name), "{STALE}");
         tfs_agent::check_space(profile, file.size.saturating_mul(2))?;
         let (path, lease) = self.allocate(profile, file, false)?;
         let digest = drive.fetch(&lease.file, &path, fresh).context(FRESH)?;
@@ -536,6 +537,7 @@ impl Workspace {
         version: &str,
     ) -> Result<Value> {
         let (file, _) = checked(drive, id, version)?;
+        ensure!(sync::allowed(&file.name) && !restricted(&file), "{STALE}");
         let (path, lease) = self.allocate(profile, file, true)?;
         let result = json!({"ok":true,"path":path});
         self.leases.insert(path, lease);
@@ -648,21 +650,48 @@ pub(super) fn restricted(file: &DriveFile) -> bool {
 
 pub(super) fn restricted_path(path: &str) -> bool {
     path.split('/').any(|part| {
-        part.rsplit_once('.').is_some_and(|(_, ext)| {
-            matches!(
-                ext.to_ascii_lowercase().as_str(),
-                "appx"
-                    | "appxbundle"
-                    | "msixbundle"
-                    | "msp"
-                    | "mst"
-                    | "wsc"
-                    | "xll"
-                    | "settingcontent-ms"
-                    | "searchconnector-ms"
-                    | "diagcab"
-            )
-        })
+        part.starts_with('.')
+            || part.eq_ignore_ascii_case("_netrc")
+            || part.eq_ignore_ascii_case("gcloud")
+            || part.rsplit_once('.').is_some_and(|(_, ext)| {
+                let lower = ext.to_ascii_lowercase();
+                sync::script_extension(&lower)
+                    || matches!(
+                        lower.as_str(),
+                        "exe"
+                            | "env"
+                            | "com"
+                            | "scr"
+                            | "dll"
+                            | "msi"
+                            | "msc"
+                            | "msix"
+                            | "appinstaller"
+                            | "gadget"
+                            | "application"
+                            | "chm"
+                            | "scf"
+                            | "hta"
+                            | "reg"
+                            | "library-ms"
+                            | "search-ms"
+                            | "website"
+                            | "pif"
+                            | "cpl"
+                            | "lnk"
+                            | "url"
+                            | "appx"
+                            | "appxbundle"
+                            | "msixbundle"
+                            | "msp"
+                            | "mst"
+                            | "wsc"
+                            | "xll"
+                            | "settingcontent-ms"
+                            | "searchconnector-ms"
+                            | "diagcab"
+                    )
+            })
     })
 }
 

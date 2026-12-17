@@ -19,7 +19,7 @@ pub(super) mod key;
 #[cfg(test)]
 mod large;
 mod restore;
-mod sqlite;
+pub(super) mod sqlite;
 #[cfg(test)]
 mod tests;
 
@@ -147,7 +147,9 @@ impl Counts {
 
 type Report<'a> = dyn FnMut(Value) -> Result<()> + 'a;
 
+#[derive(Clone)]
 pub(super) struct Job<'a> {
+    pub rules: sync::Rules,
     pub live_sqlite: bool,
     // VSS staging omits excluded paths before the final scan. Preserve their count on restore.
     pub pre_skipped: u32,
@@ -210,7 +212,7 @@ impl Job<'_> {
         let _pin = sync::pin(&root)?;
         let mut sqlite = BTreeSet::new();
         let (items, exclusions) =
-            sync::backup_items(&root, self.live_sqlite.then_some(&mut sqlite))?;
+            sync::backup_items(&self.rules, &root, self.live_sqlite.then_some(&mut sqlite))?;
         let skipped = exclusions.len() as u64;
         ensure!(
             !items.is_empty(),
@@ -226,6 +228,7 @@ impl Job<'_> {
             self.chat,
             self.limit,
             &root,
+            &self.rules,
             &exclusions,
             &sqlite,
         ))?);
@@ -264,9 +267,21 @@ impl Job<'_> {
         } else {
             parts
         };
+        let sqlite_bytes = plan
+            .items
+            .iter()
+            .filter(|i| plan.sqlite.contains(&i.path))
+            .map(|i| i.size)
+            .max()
+            .unwrap_or_default();
+        let server = plan
+            .items
+            .iter()
+            .any(|i| !i.directory && sync::server_data(&i.path))
+            || self.rules.databases && plan.exclusions.iter().any(sync::Exclusion::server_marker);
         Ok(
             json!({"ok":true,"files":plan.counts.files,"bytes":plan.counts.bytes,
-            "sqlite":plan.sqlite,
+            "sqlite":plan.sqlite,"sqliteBytes":sqlite_bytes,"server":server,
             "premium":premium,"maxParts":parts,"premiumParts":premium_parts,
             "skipped":plan.counts.skipped,"exclusions":plan.exclusions,"limit":self.limit,"token":plan.token}),
         )
@@ -309,7 +324,17 @@ impl Job<'_> {
         checkpoint()?;
         let (codec, tag, publication) = key.prepare(&plan.root)?;
         let mut catalog = Catalog {
-            version: 1,
+            version: if plan.items.iter().any(|item| {
+                !sync::backup_allowed(
+                    item.path.rsplit('/').next().unwrap_or_default(),
+                    item.directory,
+                    false,
+                )
+            }) {
+                2
+            } else {
+                1
+            },
             account: self.account,
             chat: self.chat,
             tag,
@@ -395,9 +420,13 @@ impl Job<'_> {
         // A live SQLite snapshot is bound to a read transaction, not a timestamp.
         let current = sync::checked_root(folder, self.profile, self.account)?;
         ensure!(current == plan.root, "{CHANGED}");
-        let mut sqlite = BTreeSet::new();
-        let (items, exclusions) =
-            sync::backup_items(&current, self.live_sqlite.then_some(&mut sqlite))?;
+        // A writer may have closed (and removed its journal) during upload.
+        let mut sqlite = plan.sqlite.clone();
+        let (items, exclusions) = sync::backup_items(
+            &self.rules,
+            &current,
+            self.live_sqlite.then_some(&mut sqlite),
+        )?;
         ensure!(
             sqlite == plan.sqlite
                 && exclusions == plan.exclusions

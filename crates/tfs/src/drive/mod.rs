@@ -120,17 +120,38 @@ enum Request {
         chat: i64,
     },
     CompareFolder {
+        paths: Option<Vec<String>>,
+        #[serde(default)]
+        rules: Option<sync::Rules>,
         chat: i64,
         folder: PathBuf,
     },
     Sync(sync::Request),
+    ShadowPlan {
+        chat: i64,
+        folder: PathBuf,
+        rules: sync::Rules,
+        paths: Vec<String>,
+    },
+    ShadowUpload {
+        chat: i64,
+        token: String,
+    },
+    ShadowRelease {
+        chat: i64,
+        token: String,
+    },
     BackupPlan {
+        #[serde(default)]
+        rules: Option<sync::Rules>,
         chat: i64,
         folder: PathBuf,
         #[serde(default)]
         live_sqlite: bool,
     },
     Backup {
+        #[serde(default)]
+        rules: Option<sync::Rules>,
         chat: i64,
         folder: PathBuf,
         #[serde(default)]
@@ -215,7 +236,8 @@ impl<R: BufRead, W: Write> Pipe<R, W> {
         if error.is::<tfs_telegram::transfer::Cancelled>() {
             return self.send(json!({"ok":false,"cancelled":true,"error":"Передача отменена"}));
         }
-        self.send(json!({"ok":false,"error":error.to_string()}))
+        self.send(json!({"ok":false,"error":error.to_string(),
+            "transient":tfs_telegram::SyncStop::is_transient(&error)}))
     }
 }
 
@@ -245,6 +267,7 @@ fn display(file: &DriveFile) -> Value {
 
 #[derive(Default)]
 struct Library {
+    shadow: Option<sync::Shadow>,
     cloud: cloud::Workspace,
     recovery: cloud::Workspace,
     seen: HashMap<i64, DriveFile>,
@@ -275,6 +298,9 @@ impl Request {
             | Self::CloudStage { chat, .. }
             | Self::CloudPut { chat, .. }
             | Self::CloudRelease { chat, .. }
+            | Self::ShadowPlan { chat, .. }
+            | Self::ShadowUpload { chat, .. }
+            | Self::ShadowRelease { chat, .. }
             | Self::Sync(sync::Request { chat, .. }) => Some(*chat),
             _ => None,
         }
@@ -301,6 +327,9 @@ impl Request {
             | Self::RestoreBackup { chat, .. }
             | Self::CompareFolder { chat, .. }
             | Self::FolderStatus { chat, .. }
+            | Self::ShadowPlan { chat, .. }
+            | Self::ShadowUpload { chat, .. }
+            | Self::ShadowRelease { chat, .. }
             | Self::Sync(sync::Request { chat, .. }) => {
                 ensure!(*chat <= 0 && *chat == active, "Выберите чат заново");
             }
@@ -311,6 +340,15 @@ impl Request {
 }
 
 impl Library {
+    fn release_shadow(&mut self, token: &str) -> Result<Value> {
+        if self.shadow.as_ref().is_some_and(|s| s.token() == token)
+            && let Some(s) = self.shadow.take()
+        {
+            s.close()?;
+        }
+        Ok(json!({"ok":true}))
+    }
+
     fn check(&self, current: &DriveFile) -> Result<()> {
         ensure!(
             self.seen.get(&current.id) == Some(current),
@@ -451,12 +489,14 @@ impl Library {
                 Ok(json!({"ok":true,"id":target.id,"title":target.title,"kind":target.kind}))
             }
             Request::BackupPlan {
+                rules,
                 chat,
                 folder,
                 live_sqlite,
             } => {
                 session.drive_validate_target()?;
                 let job = backup::Job {
+                    rules: rules.unwrap_or(sync::Rules::BACKUP),
                     live_sqlite,
                     pre_skipped: 0,
                     profile: profile.path(),
@@ -474,6 +514,7 @@ impl Library {
                 Ok(plan)
             }
             Request::Backup {
+                rules,
                 chat,
                 folder,
                 live_sqlite,
@@ -487,6 +528,7 @@ impl Library {
                 let key = key_mode.select(key, passphrase)?;
                 session.drive_validate_target()?;
                 let job = backup::Job {
+                    rules: rules.unwrap_or(sync::Rules::BACKUP),
                     live_sqlite,
                     pre_skipped,
                     profile: profile.path(),
@@ -521,6 +563,7 @@ impl Library {
                 let root = session.drive_info(id)?;
                 self.check(&root)?;
                 let job = backup::Job {
+                    rules: sync::Rules::BACKUP,
                     live_sqlite: false,
                     pre_skipped: 0,
                     profile: profile.path(),
@@ -534,9 +577,15 @@ impl Library {
             Request::FolderStatus { chat, folder } => {
                 sync::folder_status(session, profile.path(), session.user_id(), chat, &folder)
             }
-            Request::CompareFolder { chat, folder } => {
+            Request::CompareFolder {
+                chat,
+                folder,
+                rules,
+                paths,
+            } => {
                 session.drive_validate_target()?;
                 sync::compare(
+                    (&rules.unwrap_or_default(), paths.as_deref()),
                     profile.path(),
                     session.user_id(),
                     chat,
@@ -561,6 +610,39 @@ impl Library {
                     report,
                 )
             }
+            Request::ShadowPlan {
+                chat,
+                folder,
+                rules,
+                paths,
+            } => {
+                session.drive_validate_target()?;
+                let batch = sync::Shadow::prepare(
+                    profile.path(),
+                    session.user_id(),
+                    chat,
+                    &folder,
+                    rules,
+                    paths,
+                )?;
+                let response = batch.description();
+                self.shadow = Some(batch);
+                Ok(response)
+            }
+            Request::ShadowUpload { chat, token } => {
+                ensure!(
+                    self.shadow.as_ref().is_some_and(|s| s.token() == token),
+                    "Проверьте папку и список занятых файлов."
+                );
+                let batch = self.shadow.take().context("Снимок недоступен")?;
+                session.drive_validate_target()?;
+                let account = session.user_id();
+                let limit = session.drive_limit()?.saturating_mul(4096);
+                let result = batch.publish(session, profile.path(), account, chat, limit, report);
+                batch.close()?;
+                result
+            }
+            Request::ShadowRelease { token, .. } => self.release_shadow(&token),
             Request::Sync(request) => {
                 session.drive_validate_target()?;
                 sync::reconcile(session, profile.path(), request, report)
@@ -587,7 +669,7 @@ impl Library {
                 Ok(json!({"ok":true,"files":files,"next":page.next}))
             }
             Request::Upload { path, .. } => {
-                let (path, _guard) = files::source(&path)?;
+                let (path, _guard) = files::manual_source(&path)?;
                 let file = session.drive_send(&path)?;
                 let response = json!({"ok":true,"file":cloud::catalog_entry(&file, session.drive_target_id())});
                 self.seen.insert(file.id, file);
@@ -637,17 +719,24 @@ fn serve(test: bool, pipe: &mut Pipe<impl BufRead, impl Write>) -> Result<()> {
     );
     let path = paths::resolve(&telegram::profile_path(!test)?)?;
     let profile = SessionDir::open(&path)?;
+    let cleanup_pending = sync::cleanup_staging(profile.path()).is_err();
     let mut session = Session::connect_ui(profile.path(), test, pipe)?;
     let (premium, limit) = session.drive_plan()?;
     let info = session.drive_profile().ok();
-    pipe.send(json!({"ok":true,"account":session.user_id(),"limit":limit,"premium":premium,"profile":info}))?;
+    pipe.send(json!({"ok":true,"account":session.user_id(),"limit":limit,"premium":premium,"profile":info,"cleanupPending":cleanup_pending}))?;
     let mut workers = HashMap::<i64, Library>::new();
     let mut library = Library::default();
     while let Some(request) = pipe.read()? {
         let logout = matches!(request, Request::Logout);
         // Keep cloud leases per chat across changes of the foreground selection.
         let mut report = |event| pipe.send(event);
-        let result = if let Some(chat) = request.worker_chat() {
+        // Releasing local bytes never depends on network access or chat membership.
+        let result = if let Request::ShadowRelease { chat, token } = &request {
+            workers.get_mut(chat).map_or_else(
+                || Ok(json!({"ok":true})),
+                |worker| worker.release_shadow(token),
+            )
+        } else if let Some(chat) = request.worker_chat() {
             session.with_drive_target(chat, |target| {
                 workers
                     .entry(chat)

@@ -22,7 +22,7 @@ public sealed partial class MainWindow
         {
             var rules=await store.Read();
             if(rules.Any(r=>!r.Target.Allowed || r.Id==Guid.Empty || r.Attempts is <0 or >4 ||
-                !BackupRule.Periods.Contains(r.Hours))) throw new InvalidDataException();
+                r.Rules?.Valid(true)!=true || !BackupRule.Periods.Contains(r.Hours))) throw new InvalidDataException();
             _rules.AddRange(rules);
             _ruleStore=store;
             if(_backupClock==null)
@@ -79,7 +79,8 @@ public sealed partial class MainWindow
                     job.Warning=await RetryBackup(rule,rule.Waiting);
                     return;
                 }
-                var plan=await Client.PlanBackupAsync(rule.Source,rule.Target.Id,rule.LiveSqlite);
+                var plan=await Client.PlanBackupAsync(rule.Source,rule.Target.Id,rule.LiveSqlite,rule.Rules);
+                if(plan.Server) throw new InvalidOperationException("Для папки серверной базы используйте экспорт базы данных.");
                 await SendBackup(job,rule.Source,rule.Target,plan,key,rule.Mode,rule.Secret,rule.LiveSqlite,rule,rule.Verify);
             }
             catch(InvalidOperationException ex) when(rule.RetryBusy && ex.Message==AllBusy)
@@ -116,7 +117,7 @@ public sealed partial class MainWindow
         {
             if(CloudRoots().Any(root=>Overlap(root,source))) throw new InvalidOperationException(CloudFolder.LocalOnly);
             await Task.Run(()=>CloudFolder.RequireLocalSource(source));
-            var result=await Client.BackupAsync(source,key,chat,plan.Token,p=>ShowBackupProgress(job,p,plan.Bytes),mode,password,liveSqlite,verify,plan.PreSkipped);
+            var result=await Client.BackupAsync(source,key,chat,plan.Token,p=>ShowBackupProgress(job,p,plan.Bytes),mode,password,liveSqlite,verify,plan.PreSkipped,plan.Rules);
             if(result.File is {} catalog) Published(target,catalog);
             string retry="";
             if(rule!=null)

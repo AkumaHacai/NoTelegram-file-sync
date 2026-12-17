@@ -31,18 +31,21 @@ public sealed partial class MainWindow
         await Task.WhenAll(trees.Select(t=>t.StopAsync()).Concat(spaces.Select(s=>s.StopAsync())).Concat(catalogs.Select(StopCatalog)));
     }
 
-    private ContentDialog RestrictedFilesDialog(long chat,long? author,string[] paths)
+    private ContentDialog RestrictedFilesDialog(long chat,long? author,string[] paths,bool download=false)
     {
         var body=new StackPanel{Spacing=10};
         body.Children.Add(Note($"ID {chat}"+(author is {} id?"\n"+T("Автор {0}",id):"")));
-        body.Children.Add(Note(T("Файлов с потенциально опасными расширениями — {0}. При открытии они могут запустить программу или изменить настройки Windows.",paths.Length),true));
+        body.Children.Add(Note(download ? T("Файл можно сохранить. NoTFS не будет его запускать.") :
+            T("Программы, скрипты или файлы настроек ({0}). Они могут изменить работу Windows или других приложений.",paths.Length),true));
         var list=new ListView {ItemsSource=paths,MaxHeight=150,SelectionMode=ListViewSelectionMode.None,FlowDirection=FlowDirection.LeftToRight};
         ScrollViewer.SetHorizontalScrollMode(list,ScrollMode.Enabled);
         ScrollViewer.SetHorizontalScrollBarVisibility(list,ScrollBarVisibility.Auto);
         body.Children.Add(list);
-        body.Children.Add(Note(T("Восстановите их только при доверии к источнику. Остальные файлы будут доступны в любом случае.")));
-        var warning=FolderDialog("Восстановить эти файлы?",body,"Восстановить");
-        warning.CloseButtonText=T("Пропустить");
+        body.Children.Add(Note(T(download ? "Открывайте файл только в том случае, если доверяете источнику." :
+            "Восстановите их только при доверии к источнику. Остальные файлы будут доступны в любом случае.")));
+        var warning=download ? FolderDialog("Скачать файл?",body,"Скачать без запуска") :
+            FolderDialog("Восстановить эти файлы?",body,"Восстановить");
+        warning.CloseButtonText=T(download?"Отмена":"Пропустить");
         warning.DefaultButton=ContentDialogButton.Close;
         return warning;
     }

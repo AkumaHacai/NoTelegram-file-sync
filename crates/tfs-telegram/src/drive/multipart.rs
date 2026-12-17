@@ -130,6 +130,7 @@ fn write_chunk(
 }
 
 impl Session {
+    /// The caller supplies a private staging file, never the editor's live path.
     /// The physical per-document cap still applies inside send_at.
     pub fn drive_send_sync(
         &mut self,
@@ -147,18 +148,9 @@ impl Session {
         let mut source = regular_file(path)?;
         let size = source.metadata()?.len();
         if size <= limit {
-            // Keep TDLib's local upload reference away from the original.
-            // A later independent read must never hydrate from that same file.
-            if caption.starts_with("#TFS1 ") {
-                let staged = tempfile::Builder::new()
-                    .prefix("sync-")
-                    .tempdir_in(&self.cache)?;
-                let copy = staged.path().join(path.file_name().context(INVALID)?);
-                let mut out = File::create_new(&copy)?;
-                ensure!(transfer::copy(&mut source, &mut out)? == size, INVALID);
-                drop(out);
-                return self.send_at(self.drive_chat, &copy, caption, None, checkpoint);
-            }
+            // Sync supplies its own immutable staging path after releasing
+            // the editor's file. Cloud revisions are already staged as well.
+            drop(source);
             return self.send_at(self.drive_chat, path, caption, None, checkpoint);
         }
         let full = hash_in_caption(caption)?;

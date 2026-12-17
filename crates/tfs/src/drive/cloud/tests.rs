@@ -456,7 +456,7 @@ fn shared_tree_is_read_only_scoped_and_path_checked() {
         assert!(recovery_item(&unsafe_file, 55, false).is_none());
         assert_eq!(
             recovery_item(&unsafe_file, 55, true).is_some(),
-            sync::allowed(name)
+            sync::Rules::READ_SYNC.sync_path(name)
         );
     }
     for path in [
@@ -498,5 +498,21 @@ fn shadow_write_rejects_newer_sync_message_for_the_same_path() -> Result<()> {
         "write from v1 allowed despite visible v2, sends {}",
         drive.sends
     );
+    Ok(())
+}
+
+#[test]
+fn renamed_sqlite_cannot_replace_a_cloud_document() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut drive = fake();
+    let mut ws = Workspace::default();
+    let path = stage(&mut ws, &mut drive, dir.path())?;
+    fs::write(&path, b"SQLite format 3\0protected content")?;
+    assert!(
+        ws.put(&mut drive, dir.path(), 1, "remote-one", &path)
+            .is_err()
+    );
+    assert_eq!(drive.sends, 0);
+    assert_eq!(fs::read(&path)?, b"SQLite format 3\0protected content");
     Ok(())
 }

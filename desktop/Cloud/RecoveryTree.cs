@@ -38,7 +38,8 @@ internal sealed record TreePlan(long Chat,long Author,TreeItem[] Files)
                 else if(item.Root!=item.Id) throw new InvalidDataException();
                 if(path==null) continue;
                 var parts=path.Split('/');
-                if(parts.Length is <2 or >65 || parts[^1]!=item.Name || !parts.All(DriveLink.ValidCatalogName))
+                if(parts.Length is <2 or >65 || parts[^1]!=item.Name || !DriveLink.HistoryName(item.Name) ||
+                    !parts.SkipLast(1).All(DriveLink.HistoryDirectory))
                     throw new InvalidDataException();
                 var record=item with{Tree=path};
                 if(known.TryGetValue(item.Id,out var prior) && prior!=record) throw new InvalidDataException();
@@ -60,7 +61,7 @@ internal sealed record TreePlan(long Chat,long Author,TreeItem[] Files)
 
     internal static bool BackupSegment(string part)
     {
-        if(!CloudDoc.PlainName(part) || part.Contains('\\') || part.Contains(':') || part.Any(char.IsControl)) return false;
+        if(!CloudDoc.PlainName(part,allowDot:true) || part.Contains('\\') || part.Contains(':') || part.Any(char.IsControl)) return false;
         string stem=part.Split('.')[0].TrimEnd().ToUpperInvariant();
         return stem is not ("CON" or "NUL" or "AUX" or "PRN" or "CONIN$" or "CONOUT$") &&
             !(stem.Length==4 && (stem.StartsWith("COM",StringComparison.Ordinal) || stem.StartsWith("LPT",StringComparison.Ordinal))

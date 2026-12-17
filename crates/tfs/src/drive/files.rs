@@ -61,7 +61,7 @@ fn guard(path: &Path) -> Result<File> {
     #[cfg(windows)]
     {
         use std::os::windows::fs::OpenOptionsExt;
-        // Hold the original against replacement or modification until send returns.
+        // Prevent replacement or writes while reading the source.
         options.share_mode(1).custom_flags(0x0020_0000); // FILE_SHARE_READ, OPEN_REPARSE_POINT
     }
     let file = options
@@ -72,6 +72,14 @@ fn guard(path: &Path) -> Result<File> {
 }
 
 pub(super) fn source(path: &Path) -> Result<(PathBuf, File)> {
+    selected_source(path, true)
+}
+
+pub(super) fn manual_source(path: &Path) -> Result<(PathBuf, File)> {
+    selected_source(path, false)
+}
+
+fn selected_source(path: &Path, automatic: bool) -> Result<(PathBuf, File)> {
     let path = selection(path)?;
     let name = path
         .file_name()
@@ -88,11 +96,24 @@ pub(super) fn source(path: &Path) -> Result<(PathBuf, File)> {
         ),
         "Служебные файлы TFS нельзя отправлять вручную."
     );
-    let reader = checked_source(&path)?;
+    let reader = open_checked(&path, automatic)?;
     Ok((path, reader))
 }
 
+#[derive(Debug)]
+pub(super) struct Database;
+impl std::fmt::Display for Database {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Для базы данных выберите зашифрованную копию")
+    }
+}
+impl std::error::Error for Database {}
+
 pub(super) fn checked_source(path: &Path) -> Result<File> {
+    open_checked(path, true)
+}
+
+fn open_checked(path: &Path, automatic: bool) -> Result<File> {
     let name = path
         .file_name()
         .and_then(|n| n.to_str())
@@ -100,12 +121,17 @@ pub(super) fn checked_source(path: &Path) -> Result<File> {
     let mut reader = guard(path)?;
     let size = reader.metadata()?.len();
     ensure!(size > 0, "Нельзя отправить пустой файл");
-    let mut magic = [0; 8];
+    let mut magic = [0; 16];
     if size >= 8 {
-        reader.read_exact(&mut magic)?;
+        reader.read_exact(&mut magic[..size.min(16) as usize])?;
+    }
+    // A changed extension must not send a SQLite database to a plain chat.
+    // Test the existing prefix read, before hashing or allocating a local copy.
+    if automatic && size >= 16 && &magic == b"SQLite format 3\0" {
+        return Err(Database.into());
     }
     ensure!(
-        !name.to_ascii_lowercase().ends_with(".tfskey") && &magic != b"TFSKEY01",
+        !name.to_ascii_lowercase().ends_with(".tfskey") && !magic.starts_with(b"TFSKEY01"),
         "Ключ восстановления TFS нельзя отправлять в Telegram"
     );
     Ok(reader)
@@ -137,6 +163,33 @@ pub(super) fn save(
     validate_name(&file.name)?;
     let folder = selection(folder)?;
     paths::check_folder(&folder)?;
+    save_in(&folder, profile, file, download)
+}
+
+// The sync root has already passed check_folder. Only a pinned child beneath
+// that root may contain an opted-in project directory such as .config.
+pub(super) fn save_synced(
+    root: &Path,
+    parent: &Path,
+    profile: &Path,
+    file: &DriveFile,
+    download: impl FnOnce(&Path) -> Result<()>,
+) -> Result<PathBuf> {
+    validate_name(&file.name)?;
+    let folder = selection(parent)?;
+    ensure!(
+        folder == parent && folder.starts_with(root),
+        "Недопустимый путь"
+    );
+    save_in(&folder, profile, file, download)
+}
+
+fn save_in(
+    folder: &Path,
+    profile: &Path,
+    file: &DriveFile,
+    download: impl FnOnce(&Path) -> Result<()>,
+) -> Result<PathBuf> {
     ensure!(folder.is_dir(), "Выберите папку");
     let dest = folder.join(&file.name);
     ensure!(
@@ -144,10 +197,10 @@ pub(super) fn save(
         "Такой файл уже есть. Выберите другую папку"
     );
     tfs_agent::check_space(profile, file.size)?;
-    tfs_agent::check_space(&folder, file.size)?;
+    tfs_agent::check_space(folder, file.size)?;
     let staging = tempfile::Builder::new()
         .prefix(".tfs-")
-        .tempdir_in(&folder)?;
+        .tempdir_in(folder)?;
     let part = staging.path().join("download.part");
     download(&part)?;
     downloaded(&part, file.size)?;

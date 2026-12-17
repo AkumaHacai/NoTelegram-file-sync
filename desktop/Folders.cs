@@ -228,6 +228,7 @@ public sealed partial class MainWindow
             if (mode == ContentDialogResult.Primary) { await CreateBackup(path); return; }
             if (mode != ContentDialogResult.Secondary) return;
         }
+        using var rootPin=CloudNative.LockRoot(path);
         await Task.Run(()=>CloudFolder.RequireLocalSource(path));
         if(await ChooseStorage(path) is not {} target) return;
         Progress.Visibility=Visibility.Collapsed;
@@ -235,6 +236,7 @@ public sealed partial class MainWindow
         panel.Children.Add(new TextBlock{Text=Destination(target),TextWrapping=TextWrapping.Wrap,FontWeight=Microsoft.UI.Text.FontWeights.SemiBold});
         panel.Children.Add(new TextBlock{Text=path,TextWrapping=TextWrapping.Wrap,FlowDirection=FlowDirection.LeftToRight,IsTextSelectionEnabled=true});
         panel.Children.Add(Note(T("TFS отправит файлы из этой папки и подпапок. Участники чата увидят их содержимое и пути.")));
+        ShowSelection(panel,_automation.SyncRules);
         panel.Children.Add(Note(SyncFrequency(),true));
         panel.Children.Add(Note(T(HistoryHint)));
         panel.Children.Add(new TextBlock{Text=T(target.Id==0 ?
@@ -249,6 +251,7 @@ public sealed partial class MainWindow
         if(Connected(target.Id)) throw new InvalidOperationException("К этому чату уже подключена папка.");
         UseStorage(target);
         CheckFolder(path);
+        _connections[target.Id]=(CloudNative.RootIdentity(rootPin),_automation.SyncRules);
         _folders.Add(target.Id,path);
         AttachWaits(target,path,null);
         if(_comparisonFolder!=path) ResetComparison();
@@ -290,6 +293,12 @@ public sealed partial class MainWindow
     }
 
     private static string SyncReason(string reason)=>T(reason switch {
+        "space"=>"Недостаточно места для временной копии. Освободите место на системном диске.",
+        "missing"=>"Файл перемещён или удалён. Проверьте путь.",
+        "denied"=>"Нет доступа к файлу. Проверьте разрешения Windows.",
+        "rules"=>"Файл исключён правилами синхронизации.",
+        "databaseType"=>"Для базы данных выберите зашифрованную копию",
+        "server"=>"Для папки серверной базы используйте экспорт базы данных.",
         "read"=>"Не удалось прочитать файл на компьютере.",
         "pending"=>"Нет подтверждения от Telegram. Повторная отправка заблокирована до проверки.",
         "verify"=>"Не удалось подтвердить размер или содержимое файла в Telegram.",
@@ -311,14 +320,16 @@ public sealed partial class MainWindow
         catch { Notify("Не удалось сохранить журнал синхронизации.",InfoBarSeverity.Warning); }
     }
 
-    private TransferJob QueueSync(Target target,string path,bool manual,string[]? retry=null)
+    private TransferJob QueueSync(Target target,string path,bool manual,WaitingFile[]? resumed=null)
     {
+        var retry=resumed?.Select(file=>file.Name).ToArray();
         var id=target.Id;
         if(_syncJobs.GetValueOrDefault(id) is {Active:true} current) return current;
         void Pause()
         {
             if(_folders.GetValueOrDefault(id)!=path) return;
             _folders.Remove(id);
+            _connections.Remove(id);
             ForgetBusy(id);
             if(_folders.Count==0) { _syncTimer?.Stop(); _syncTimer=null; }
             if(_destination.Id==id) { _rowStages.Clear(); Filter(); }
@@ -339,7 +350,10 @@ public sealed partial class MainWindow
             SyncResult result;
             try
             {
-                result=await Client.SyncAsync(path,id,((IProgress<SyncUpdate>)progress).Report,manual,retry:retry);
+                using var rootPin=CloudNative.LockRoot(path);
+                if(_connections.GetValueOrDefault(id).Identity!=CloudNative.RootIdentity(rootPin))
+                    throw new InvalidOperationException("Папка была заменена. Подключите её заново.");
+                result=await Client.SyncAsync(path,id,((IProgress<SyncUpdate>)progress).Report,manual,retry:retry,selection:SyncRules(id));
                 if(manual && id==0 && result is {Restricted.Length:>0,Token.Length:64})
                 {
                     await WaitForDialog(job.Token);
@@ -347,11 +361,27 @@ public sealed partial class MainWindow
                     job.Token.ThrowIfCancellationRequested();
                     if(choice==ContentDialogResult.Primary && _folders.GetValueOrDefault(id)==path)
                     {
-                        var next=await Client.SyncAsync(path,id,((IProgress<SyncUpdate>)progress).Report,true,result.Token);
+                        var next=await Client.SyncAsync(path,id,((IProgress<SyncUpdate>)progress).Report,true,result.Token,selection:SyncRules(id));
                         result=next with {Uploaded=result.Uploaded+next.Uploaded,Downloaded=result.Downloaded+next.Downloaded,
+                            Deferred=(result.Deferred??[]).Concat(next.Deferred??[]).Distinct().ToArray(),
+                            Revisit=(result.Revisit??[]).Concat(next.Revisit??[]).Distinct().ToArray(),
                             Issues=(result.Issues??[]).Concat(next.Issues??[]).Distinct().ToArray()};
                     }
                 }
+            }
+            catch(TemporaryDriveException ex)
+            {
+                if(_folders.GetValueOrDefault(id)!=path || !_connections.TryGetValue(id,out var connection)) return;
+                // Resume by reconciling the journal, never by repeating a raw send.
+                var now=DateTimeOffset.UtcNow;
+                foreach(var file in resumed??[])
+                    if(file.AfterOutage(connection.Identity,now) is {} later)
+                        ReportBusy(target,path,later.Name,null,null,restored:later);
+                job.Warning=T("Временная ошибка Telegram. Папка осталась подключённой.");
+                if(_destination.Id==id) { _rowStages.Clear(); Filter(); }
+                Notify(job.Warning,InfoBarSeverity.Warning,TargetLabel(target));
+                await RecordSyncIssues(profile,target,path,[new("",DriveClient.Display(ErrorMessage(ex)))]);
+                return;
             }
             catch(Exception ex) when(ex is not OperationCanceledException)
             {
@@ -365,26 +395,31 @@ public sealed partial class MainWindow
                 await RecordSyncIssues(profile,target,path,issues);
             }
             if(_folders.GetValueOrDefault(id)!=path) return;
+            foreach(var name in result.Deferred??[]) ReportBusy(target,path,name,null,null,edited:true,deferred:true);
+            foreach(var name in result.Revisit??[]) ReportBusy(target,path,name,null,null,edited:true);
             foreach(var name in result.Busy??[]) ReportBusy(target,path,name,null,null);
             if(_destination.Id==id)
             {
                 _rowStages.Clear();
                 SyncStatus.Text=T("Проверено в {0}",DateTime.Now.ToString("HH:mm"));
-                if(manual || result.Uploaded>0 || result.Downloaded>0) RequestReload(id);
-                else await UpdateComparison();
+                if(manual || result.Uploaded>0 || result.Downloaded>0) RequestReload(id,retry);
+                else await UpdateComparison(retry);
             }
             if(manual || result is not { Uploaded:0, Downloaded:0, Conflicts:0, Skipped:0 })
                 Notify(T("Отправлено {0}, скачано {1}, конфликтов {2}, пропущено {3}.",result.Uploaded,result.Downloaded,result.Conflicts,result.Skipped),
                     result.Conflicts+result.Skipped>0 ? InfoBarSeverity.Warning : InfoBarSeverity.Success,TargetLabel(target));
+            if(result.Exclusions is {Length:>0} excluded)
+                Status.ActionButton=SkippedFiles(excluded,result.Busy??[],result.ExcludedCount);
         },Pause);
     }
     private void StopSync(bool all=false)
     {
-        if(all) { _folders.Clear(); _syncJobs.Clear(); _pendingFiles.Clear(); _pendingTimer?.Stop(); }
+        if(all) { _folders.Clear(); _connections.Clear(); _syncJobs.Clear(); _pendingFiles.Clear(); _pendingTimer?.Stop(); }
         else
         {
             ForgetBusy(_destination.Id);
             _folders.Remove(_destination.Id);
+            _connections.Remove(_destination.Id);
             if(_syncJobs.Remove(_destination.Id,out var job)) _transfers.Cancel(job);
         }
         if (_folders.Count==0 && _syncTimer!=null) { _syncTimer.Stop(); _syncTimer.Tick-=SyncTick; _syncTimer=null; }

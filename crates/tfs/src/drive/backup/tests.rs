@@ -77,6 +77,7 @@ impl Transport for Store {
 fn job(root: &Path) -> Result<Job<'_>> {
     fs::create_dir(root)?;
     Ok(Job {
+        rules: sync::Rules::BACKUP,
         live_sqlite: false,
         pre_skipped: 0,
         profile: root,
@@ -401,11 +402,11 @@ fn plan_changes_require_confirmation_before_creating_a_key_or_uploading() -> Res
     fs::write(folder.join("test.txt"), b"sample")?;
     let free = Job {
         limit: tfs_telegram::FREE_LIMIT,
-        ..base
+        ..base.clone()
     };
     let premium = Job {
         limit: PREMIUM_LIMIT,
-        ..base
+        ..base.clone()
     };
     let key = dir.path().join("key.tfskey");
     let mut store = Store::default();
@@ -447,7 +448,10 @@ fn stale_preview_wrong_chat_failed_send_and_key_location() -> Result<()> {
         )
         .is_err()
     );
-    let other = Job { chat: 0, ..job };
+    let other = Job {
+        chat: 0,
+        ..job.clone()
+    };
     assert!(
         other
             .create(
@@ -819,6 +823,16 @@ fn live_wal_backup_restores_commits_without_the_uncommitted_transaction() -> Res
 
 #[test]
 fn verify_hot_wal_under_continuous_writes_and_detect_corruption() -> Result<()> {
+    check_live_writes("WAL")
+}
+
+#[test]
+#[cfg(windows)]
+fn verify_hot_rollback_during_continuous_commits() -> Result<()> {
+    check_live_writes("DELETE")
+}
+
+fn check_live_writes(mode: &str) -> Result<()> {
     use std::{sync::mpsc, thread, time::Duration};
     let dir = tempdir()?;
     let profile = dir.path().join("profile");
@@ -828,12 +842,12 @@ fn verify_hot_wal_under_continuous_writes_and_detect_corruption() -> Result<()> 
     fs::create_dir(&folder)?;
     let path = folder.join("ledger.sqlite");
     let source = rusqlite::Connection::open(&path)?;
-    source.execute_batch(
-        "PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0;
+    source.execute_batch(&format!(
+        "PRAGMA journal_mode={mode}; PRAGMA wal_autocheckpoint=0;
         CREATE TABLE balances(id INTEGER PRIMARY KEY,n INTEGER);
         INSERT INTO balances VALUES(1,0),(2,1000000);
         CREATE TABLE padding(data BLOB); INSERT INTO padding VALUES(randomblob(8388608));",
-    )?;
+    ))?;
     let (stop, waiting) = mpsc::channel::<()>();
     let (ready, started) = mpsc::sync_channel(0);
     let worker = thread::spawn(move || -> Result<()> {
@@ -852,6 +866,7 @@ fn verify_hot_wal_under_continuous_writes_and_detect_corruption() -> Result<()> 
     });
     started.recv_timeout(Duration::from_secs(10))?;
     let preview = job.preview(&folder)?;
+    assert_eq!(preview["sqlite"], json!(["ledger.sqlite"]));
     let key = || key::Key::Local(dir.path().join("test.tfskey"));
     let mut store = Store::default();
     let (_, root) = job.create(
@@ -1066,5 +1081,438 @@ fn backup_review_skip_and_consent_preserve_other_entries() -> Result<()> {
         assert_eq!(result["files"], if allow { 8 } else { 3 });
         assert_eq!(result["bytes"], if allow { 75 } else { 31 });
     }
+    Ok(())
+}
+
+#[test]
+fn optional_types_require_backup_consent_but_restore_after_rules_change() -> Result<()> {
+    let dir = tempdir()?;
+    let profile = dir.path().join("profile");
+    let mut job = job(&profile)?;
+    let folder = dir.path().join("input");
+    let optional = [
+        "setup.exe",
+        ".gitignore",
+        ".config/data.txt",
+        "test.ps1",
+        ".env.local",
+    ];
+    let never = [
+        ".ssh/config",
+        "session.session",
+        "credentials.json",
+        "key.tfskey",
+        "run.lnk",
+        "log.txt",
+        "test.sqlite",
+    ];
+    for name in optional
+        .iter()
+        .chain(never.iter())
+        .chain(["plain.bin"].iter())
+    {
+        let path = folder.join(name);
+        fs::create_dir_all(path.parent().unwrap())?;
+        fs::write(path, name)?;
+    }
+    job.rules = sync::Rules {
+        databases: false,
+        exclude: vec!["log.*".into()],
+        ..sync::Rules::READ_BACKUP
+    };
+    let plan = job.preview(&folder)?;
+    assert_eq!(plan["files"], 6, "{plan}");
+    let key = dir.path().join("key.tfskey");
+    let key = || key::Key::Local(key.clone());
+    let mut store = Store::default();
+    let token = plan["token"].as_str().unwrap();
+    let mut other = job.clone();
+    other.rules.exclude.push("no-matches".into());
+    assert!(
+        other
+            .create(&mut store, &folder, key(), token, &mut |_| Ok(()))
+            .is_err()
+    );
+    assert!(store.files.is_empty());
+    let (_, catalog) = job.create(&mut store, &folder, key(), token, &mut |_| Ok(()))?;
+    job.rules = sync::Rules::SYNC;
+    let dest = dir.path().join("refuse");
+    let prompt = job.restore(&mut store, &catalog, key(), &dest, None, &mut |_| Ok(()))?;
+    assert!(!dest.exists());
+    for name in optional {
+        assert!(
+            prompt["restricted"]
+                .as_array()
+                .unwrap()
+                .contains(&json!(name))
+        );
+    }
+    for allow in [false, true] {
+        let path = if allow {
+            dir.path().join("accept")
+        } else {
+            dest.clone()
+        };
+        let decision = super::super::Decision {
+            allow,
+            token: prompt["token"].as_str().unwrap().into(),
+        };
+        let r = job.restore(
+            &mut store,
+            &catalog,
+            key(),
+            &path,
+            Some(decision),
+            &mut |_| Ok(()),
+        )?;
+        assert_eq!(r["files"], if allow { 6 } else { 1 });
+        for name in never {
+            assert!(!path.join(name).exists(), "{name}");
+        }
+        for name in optional {
+            assert_eq!(path.join(name).exists(), allow);
+            if allow {
+                assert_eq!(fs::read(path.join(name))?, name.as_bytes());
+                #[cfg(windows)]
+                assert!(
+                    fs::read_to_string(path.join(format!("{name}:Zone.Identifier")))?
+                        .contains("ZoneId=3")
+                );
+            }
+        }
+        assert_eq!(fs::read(path.join("plain.bin"))?, b"plain.bin");
+    }
+    Ok(())
+}
+
+#[test]
+fn live_rollback_sqlite_restores_without_uncommitted_update_or_duplicate_sidecars() -> Result<()> {
+    for mode in ["DELETE", "TRUNCATE", "PERSIST"] {
+        let dir = tempdir()?;
+        let profile = dir.path().join("profile");
+        let mut job = job(&profile)?;
+        let folder = dir.path().join("documents");
+        fs::create_dir(&folder)?;
+        let db_path = folder.join("ledger.sqlite3");
+        let db = rusqlite::Connection::open(&db_path)?;
+        db.execute_batch(&format!(
+            "PRAGMA journal_mode={mode};
+            CREATE TABLE balances(id INTEGER PRIMARY KEY,amount INTEGER);
+            INSERT INTO balances VALUES(1,10),(2,90);
+            BEGIN IMMEDIATE; UPDATE balances SET amount=999 WHERE id=1;"
+        ))?;
+        assert!(job.preview(&folder).is_err());
+        job.live_sqlite = true;
+        let preview = job.preview(&folder)?;
+        assert_eq!(preview["sqlite"], json!(["ledger.sqlite3"]), "{mode}");
+        let mut store = Store::default();
+        let key = || key::Key::Local(dir.path().join("key.tfskey"));
+        let (_, catalog) = job.create(
+            &mut store,
+            &folder,
+            key(),
+            preview["token"].as_str().unwrap(),
+            &mut |e| {
+                if e["stage"] == "upload" && !db.is_autocommit() {
+                    db.execute_batch("COMMIT;")?;
+                }
+                Ok(())
+            },
+        )?;
+        job.verify(&mut store, &catalog, key(), &mut |_| Ok(()))?;
+        let dest = dir.path().join("restored");
+        let result = job.restore(&mut store, &catalog, key(), &dest, None, &mut |_| Ok(()))?;
+        assert_eq!(result["files"], 1);
+        assert_eq!(fs::read_dir(&dest)?.count(), 1);
+        let recovered = rusqlite::Connection::open(dest.join("ledger.sqlite3"))?;
+        assert_eq!(
+            recovered.query_row("PRAGMA integrity_check", [], |row| row.get::<_, String>(0))?,
+            "ok"
+        );
+        let sum = |c: &rusqlite::Connection| {
+            c.query_row("SELECT SUM(amount) FROM balances", [], |row| {
+                row.get::<_, i64>(0)
+            })
+        };
+        assert_eq!(sum(&recovered)?, 100);
+        assert_eq!(sum(&db)?, 1089);
+    }
+    Ok(())
+}
+
+#[test]
+#[cfg(windows)]
+fn idle_open_sqlite_is_recognized_but_closed_database_bytes_are_preserved() -> Result<()> {
+    let dir = tempdir()?;
+    let profile = dir.path().join("profile");
+    let mut job = job(&profile)?;
+    job.live_sqlite = true;
+    let folder = dir.path().join("docs");
+    fs::create_dir(&folder)?;
+    let path = folder.join("open.db");
+    let db = rusqlite::Connection::open(&path)?;
+    db.execute_batch("CREATE TABLE t(id INTEGER PRIMARY KEY);INSERT INTO t VALUES(71);")?;
+    fs::write(folder.join("other.db"), b"unrelated format")?;
+    assert_eq!(job.preview(&folder)?["sqlite"], json!(["open.db"]));
+    let before = fs::read(&path)?;
+    drop(db);
+    assert_eq!(job.preview(&folder)?["sqlite"], json!([]));
+    let mut store = Store::default();
+    let key = || key::Key::Local(dir.path().join("key.tfskey"));
+    let (_, catalog) = job.create(
+        &mut store,
+        &folder,
+        key(),
+        job.preview(&folder)?["token"].as_str().unwrap(),
+        &mut |_| Ok(()),
+    )?;
+    let dest = dir.path().join("out");
+    job.restore(&mut store, &catalog, key(), &dest, None, &mut |_| Ok(()))?;
+    assert_eq!(fs::read(dest.join("open.db"))?, before);
+    assert_eq!(fs::read(dest.join("other.db"))?, b"unrelated format");
+    Ok(())
+}
+
+#[test]
+fn backup_surfaces_server_database_and_respects_the_database_switch() -> Result<()> {
+    let dir = tempdir()?;
+    let profile = dir.path().join("profile");
+    let mut job = job(&profile)?;
+    let source = dir.path().join("example");
+    fs::create_dir_all(source.join("data/base"))?;
+    fs::write(source.join("data/base/135"), b"rows")?;
+    fs::write(source.join("data/PG_VERSION"), b"17")?;
+    fs::write(source.join("work.mdf"), b"data")?;
+    fs::write(source.join("app.txt"), b"ok")?;
+    let preview = job.preview(&source)?;
+    assert_eq!(preview["server"], true);
+    assert_eq!(preview["files"], 4);
+    // A user filter on the marker cannot silently opt a raw data
+    // directory into unattended backups.
+    job.rules.exclude = vec!["pg_version".into(), "*.mdf".into()];
+    assert_eq!(job.preview(&source)?["server"], true);
+    job.rules.exclude.clear();
+    job.rules.databases = false;
+    let preview = job.preview(&source)?;
+    assert_eq!(preview["files"], 1);
+    assert_eq!(preview["server"], false);
+    assert_eq!(preview["skipped"], 2);
+    Ok(())
+}
+
+#[test]
+fn sqlite_exclusive_transaction_skips_one_file_then_restores_after_unlock() -> Result<()> {
+    let dir = tempdir()?;
+    let profile = dir.path().join("profile");
+    let mut job = job(&profile)?;
+    job.live_sqlite = true;
+    let folder = dir.path().join("docs");
+    fs::create_dir(&folder)?;
+    let path = folder.join("locked.db");
+    let db = rusqlite::Connection::open(&path)?;
+    db.execute_batch("PRAGMA journal_mode=DELETE;CREATE TABLE t(id INTEGER PRIMARY KEY);INSERT INTO t VALUES(71);BEGIN EXCLUSIVE; INSERT INTO t VALUES(29);")?;
+    fs::write(folder.join("readme.txt"), b"always")?;
+    let mut store = Store::default();
+    for pass in 0..2 {
+        let key = || key::Key::Local(dir.path().join(format!("key{pass}.tfskey")));
+        let plan = job.preview(&folder)?;
+        let (result, catalog) = job.create(
+            &mut store,
+            &folder,
+            key(),
+            plan["token"].as_str().unwrap(),
+            &mut |_| Ok(()),
+        )?;
+        let dest = dir.path().join(format!("out{pass}"));
+        job.verify(&mut store, &catalog, key(), &mut |_| Ok(()))?;
+        job.restore(&mut store, &catalog, key(), &dest, None, &mut |_| Ok(()))?;
+        assert_eq!(fs::read(dest.join("readme.txt"))?, b"always");
+        assert_eq!(fs::read_dir(&dest)?.count(), pass + 1);
+        assert_eq!(result["files"], pass + 1);
+        if pass == 0 {
+            assert_eq!(result["busy"], json!(["locked.db"]));
+            assert!(!dest.join("locked.db").try_exists()?);
+            db.execute_batch("COMMIT;")?;
+        } else {
+            assert!(result["busy"].is_null());
+            let recovered = rusqlite::Connection::open(dest.join("locked.db"))?;
+            assert_eq!(
+                recovered.query_row("PRAGMA integrity_check", [], |row| row.get::<_, String>(0))?,
+                "ok"
+            );
+            assert_eq!(
+                recovered.query_row("SELECT SUM(id) FROM t", [], |row| row.get::<_, i64>(0))?,
+                100
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn live_wal_with_nonstandard_name_is_one_complete_database() -> Result<()> {
+    for name in ["index", "store.bin"] {
+        let dir = tempdir()?;
+        let profile = dir.path().join("profile");
+        let mut job = job(&profile)?;
+        let folder = dir.path().join("docs");
+        fs::create_dir(&folder)?;
+        let db = rusqlite::Connection::open(folder.join(name))?;
+        db.execute_batch("PRAGMA journal_mode=WAL;PRAGMA wal_autocheckpoint=0; CREATE TABLE t(n); INSERT INTO t VALUES(71);")?;
+        assert!(job.preview(&folder).is_err());
+        job.live_sqlite = true;
+        let preview = job.preview(&folder)?;
+        assert_eq!(preview["sqlite"], json!([name]));
+        assert_eq!(preview["files"], 1);
+        let key = || key::Key::Local(dir.path().join("key.tfskey"));
+        let mut store = Store::default();
+        let (_, catalog) = job.create(
+            &mut store,
+            &folder,
+            key(),
+            preview["token"].as_str().unwrap(),
+            &mut |_| Ok(()),
+        )?;
+        let dest = dir.path().join("out");
+        job.verify(&mut store, &catalog, key(), &mut |_| Ok(()))?;
+        job.restore(&mut store, &catalog, key(), &dest, None, &mut |_| Ok(()))?;
+        assert_eq!(fs::read_dir(&dest)?.count(), 1);
+        let recovered = rusqlite::Connection::open(dest.join(name))?;
+        assert_eq!(
+            recovered.query_row("SELECT n FROM t", [], |row| row.get::<_, i64>(0))?,
+            71
+        );
+        assert_eq!(
+            recovered.query_row("PRAGMA integrity_check", [], |row| row.get::<_, String>(0))?,
+            "ok"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn sqlite_refuses_linked_journal_without_publishing_a_catalog() -> Result<()> {
+    let dir = tempdir()?;
+    let profile = dir.path().join("profile");
+    let mut job = job(&profile)?;
+    job.live_sqlite = true;
+    let folder = dir.path().join("docs");
+    fs::create_dir(&folder)?;
+    let path = folder.join("ledger.db");
+    let db = rusqlite::Connection::open(&path)?;
+    db.execute_batch(
+        "PRAGMA journal_mode=DELETE;CREATE TABLE account(n);INSERT INTO account VALUES(31);",
+    )?;
+    let outside = dir.path().join("other.bin");
+    fs::write(&outside, b"unrelated private data")?;
+    fs::hard_link(&outside, folder.join("ledger.db-journal"))?;
+    let mut store = Store::default();
+    let preview = job.preview(&folder)?;
+    assert_eq!(preview["sqlite"], json!(["ledger.db"]));
+    let key = dir.path().join("key.tfskey");
+    assert!(
+        job.create(
+            &mut store,
+            &folder,
+            key::Key::Local(key.clone()),
+            preview["token"].as_str().unwrap(),
+            &mut |_| Ok(())
+        )
+        .is_err()
+    );
+    assert!(store.files.is_empty() && !key.try_exists()?);
+    assert_eq!(fs::read(outside)?, b"unrelated private data");
+    Ok(())
+}
+
+#[test]
+fn legacy_archives_still_validate_under_stricter_scan_preferences() {
+    let mut catalog = Catalog {
+        version: 1,
+        account: 3,
+        chat: 0,
+        tag: String::new(),
+        skipped: 0,
+        entries: Vec::new(),
+        parts: Vec::new(),
+    };
+    for (name, directory) in [
+        ("gcloud", true),
+        ("gcloud/profile.txt", false),
+        ("local.env", false),
+        ("_netrc", false),
+        ("cache.db3", true),
+        ("cache.db3/old.js", false),
+        ("data.sqlite3", true),
+        ("work.s3db-wal", false),
+        ("access.accdb", true),
+    ] {
+        catalog.entries.push(Entry {
+            path: name.into(),
+            directory,
+            size: 0,
+            blocks: vec![],
+        });
+        assert_eq!(catalog.validate().unwrap_or(u64::MAX), 0, "{name}");
+    }
+    for name in [
+        ".env",
+        ".git",
+        "../local.env",
+        "secrets.json",
+        "run.exe",
+        "identity.tfskey",
+        "name:stream.env",
+        "a.dll",
+        "dir.ps1",
+    ] {
+        catalog.entries.push(Entry {
+            path: name.into(),
+            directory: true,
+            size: 0,
+            blocks: vec![],
+        });
+        assert!(catalog.validate().is_err(), "{name}");
+        catalog.entries.pop();
+    }
+}
+
+#[test]
+#[cfg(windows)]
+fn declining_open_sqlite_snapshots_keeps_closed_databases_in_the_backup() -> Result<()> {
+    let dir = tempdir()?;
+    let profile = dir.path().join("profile");
+    let mut job = job(&profile)?;
+    let folder = dir.path().join("docs");
+    fs::create_dir(&folder)?;
+    let open = rusqlite::Connection::open(folder.join("idle.db"))?;
+    open.execute_batch(
+        "PRAGMA journal_mode=DELETE;CREATE TABLE account(n);INSERT INTO account VALUES(31);",
+    )?;
+    let wal = rusqlite::Connection::open(folder.join("active.sqlite"))?;
+    wal.execute_batch("PRAGMA journal_mode=WAL;CREATE TABLE t(n);INSERT INTO t VALUES(41);")?;
+    let closed = folder.join("closed.sqlite3");
+    rusqlite::Connection::open(&closed)?
+        .execute_batch("CREATE TABLE t(n);INSERT INTO t VALUES(51);")?;
+    job.live_sqlite = true;
+    let probe = job.preview(&folder)?;
+    assert_eq!(probe["sqlite"], json!(["active.sqlite", "idle.db"]));
+    job.live_sqlite = false;
+    let preview = job.preview(&folder)?;
+    assert_eq!(preview["files"], 1);
+    let mut store = Store::default();
+    let key = || key::Key::Local(dir.path().join("test.tfskey"));
+    let (_, catalog) = job.create(
+        &mut store,
+        &folder,
+        key(),
+        preview["token"].as_str().unwrap(),
+        &mut |_| Ok(()),
+    )?;
+    let dest = dir.path().join("restored");
+    let result = job.restore(&mut store, &catalog, key(), &dest, None, &mut |_| Ok(()))?;
+    assert_eq!(result["files"], 1);
+    assert_eq!(fs::read_dir(&dest)?.count(), 1);
+    assert_eq!(fs::read(&closed)?, fs::read(dest.join("closed.sqlite3"))?);
     Ok(())
 }

@@ -62,14 +62,65 @@ internal sealed class SyncLog(string directory,string profile)
     }
 }
 
+internal enum FileState { Ready, Busy, Missing, Denied, Unreadable, RootChanged, RootUnavailable }
+
 internal sealed record WaitingFile(long Chat,string Root,string Identity,string Name,BusyAction Action,
     bool Cloud,CloudFolder.Entry? Eviction,int Interval,DateTimeOffset Since)
 {
+    public FileRules Rules {get;init;}=FileRules.Sync;
+    [System.Text.Json.Serialization.JsonIgnore] internal DateTimeOffset NextProbe {get;init;}
+    [System.Text.Json.Serialization.JsonIgnore] internal bool Offered {get;init;}
+    internal bool CanSnapshot=>!Cloud && Eviction==null && Action==BusyAction.Wait && ShadowSnapshot.Candidate(Name);
+    internal bool ShouldOffer(DateTimeOffset now)=>CanSnapshot && !Offered && now-Since>=TimeSpan.FromMinutes(5);
+    [System.Text.Json.Serialization.JsonIgnore] internal int Delay {get;init;}
+
+    internal WaitingFile Later(DateTimeOffset now,int minimum=3)
+    {
+        int seconds=Math.Clamp(Delay*2,minimum,60);
+        return this with {NextProbe=now.AddSeconds(seconds),Delay=seconds};
+    }
+
+    // An explicit Retry is a single attempt. Only a Wait may be resumed
+    // automatically after a temporary network outage, for the same root.
+    internal WaitingFile? AfterOutage(string identity,DateTimeOffset now) =>
+        !Cloud && Identity==identity && Action==BusyAction.Wait ? Later(now,15) : null;
+
+    // Only loss of the root invalidates an entire batch. One inaccessible child
+    // must not suppress or remove the other waits in the same folder.
+    internal static Dictionary<WaitingFile,FileState> Check(IEnumerable<WaitingFile> pending)
+    {
+        var result=new Dictionary<WaitingFile,FileState>();
+        foreach(var group in pending.GroupBy(p=>p.Root))
+        {
+            try
+            {
+                using var pin=CloudNative.LockRoot(group.Key);
+                string identity=CloudNative.RootIdentity(pin);
+                foreach(var file in group)
+                {
+                    if(file.Identity!=identity) { result[file]=FileState.RootChanged; continue; }
+                    try { result[file]=CloudFolder.ProbeBusy(file.Root,file.Name,file.Cloud)?FileState.Busy:FileState.Ready; }
+                    catch(IOException e) when(CloudNative.Busy(e)) { result[file]=FileState.Busy; }
+                    catch(Exception e) when(e is IOException or InvalidDataException or UnauthorizedAccessException)
+                    {
+                        result[file]=(e.HResult&0xffff) switch {
+                            2 or 3=>FileState.Missing, 5=>FileState.Denied, _=>FileState.Unreadable };
+                    }
+                }
+            }
+            catch(Exception e) when(e is IOException or UnauthorizedAccessException)
+            {
+                foreach(var file in group) result[file]=FileState.RootUnavailable;
+            }
+        }
+        return result;
+    }
+
     internal bool Matches(long chat,string root,string identity,bool cloud,int minutes) =>
         Chat==chat && Root==root && Identity==identity && Cloud==cloud &&
         (Interval==0 || Interval==minutes && Eviction!=null) &&
         (Eviction==null || Cloud && Eviction.Name==Name && Eviction.Doc.Valid) &&
         Action is BusyAction.Ask or BusyAction.Retry or BusyAction.Wait &&
-        Name.Split('/').All(TreePlan.SafeSegment);
+        Rules?.Valid(false)==true && Name.Split('/').All(Cloud ? TreePlan.SafeSegment : DriveLink.HistoryName);
 }
 #endif

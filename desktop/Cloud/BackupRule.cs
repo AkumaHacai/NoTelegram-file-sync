@@ -4,6 +4,7 @@ internal sealed record BackupRule(Guid Id,Target Target,string Source,string Ide
     string Keys,string KeyIdentity,bool LiveSqlite,DateTimeOffset Due,int Attempts=0,string[]? Waiting=null,
     int Hours=0,bool RetryBusy=true,DatabaseSource? Database=null,bool Verify=false)
 {
+    public FileRules Rules {get;init;}=FileRules.Backup;
     internal static readonly int[] Periods=[0,1,6,12,24,168];
     internal BackupRule? Next(DateTimeOffset now)=>Hours==0 ? null :
         this with {Due=now.AddHours(Hours),Attempts=0,Waiting=null};

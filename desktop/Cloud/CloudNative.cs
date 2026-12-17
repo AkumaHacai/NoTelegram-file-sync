@@ -142,7 +142,7 @@ internal static class CloudNative
             int error=Marshal.GetLastWin32Error();
             h.Dispose();
             if(error is 2 or 3) throw new DirectoryNotFoundException();
-            throw new IOException();
+            throw new IOException("Cannot inspect folder",unchecked((int)(0x80070000 | (uint)error)));
         }
         return h;
     }
@@ -153,11 +153,32 @@ internal static class CloudNative
             throw new InvalidOperationException(CloudFolder.LocalOnly);
     }
 
+    private static string Identity(byte[] info)=>
+        Convert.ToHexString(info,28,4)+Convert.ToHexString(info,44,8)+Convert.ToHexString(info,4,8);
+
     internal static string RootIdentity(SafeFileHandle handle)
     {
         var info=new byte[52];
         if(!GetFileInformationByHandle(handle,info) || (info[0]&0x10)==0) throw new IOException();
-        return Convert.ToHexString(info,28,4)+Convert.ToHexString(info,44,8)+Convert.ToHexString(info,4,8);
+        return Identity(info);
+    }
+
+    // Metadata-only access works with a deny-read writer. No data are read
+    // through this handle. The snapshot itself still requires normal read ACLs.
+    internal static string OrdinaryIdentity(string path)
+    {
+        using var handle=CreateFileW(path,0,7,0,3,0x00200000,0);
+        if(handle.IsInvalid) throw new IOException("Cannot inspect file",Marshal.GetHRForLastWin32Error());
+        return OrdinaryIdentity(handle);
+    }
+
+    internal static string OrdinaryIdentity(SafeFileHandle handle)
+    {
+        var info=new byte[52];
+        const uint excluded=2|4|16|0x400|0x1000|0x40000|0x400000;
+        if(!GetFileInformationByHandle(handle,info) || (BitConverter.ToUInt32(info,0)&excluded)!=0 ||
+            BitConverter.ToUInt32(info,40)!=1) throw new IOException();
+        return Identity(info);
     }
 
     internal static bool IsCloudPath(string path)
@@ -255,7 +276,12 @@ internal static class CloudNative
     internal static bool InUse(string path,bool exclusive)
     {
         using var h=CreateFileW(path,0x80000000,exclusive?0:1,0,3,0x00200000,0);
-        if(h.IsInvalid) return Marshal.GetLastWin32Error() is 32 or 33;
+        if(h.IsInvalid)
+        {
+            var error=new IOException("Cannot inspect file",Marshal.GetHRForLastWin32Error());
+            if(Busy(error)) return true;
+            throw error;
+        }
         if(exclusive) return false;
         using var stream=new FileStream(h,FileAccess.Read);
         try { stream.Lock(0,long.MaxValue); }

@@ -19,11 +19,12 @@ public sealed partial class MainWindow
         SelectionPanel.Visibility = VisibleIf(file != null);
         FileSummary.Visibility = VisibleIf(file == null);
         SelectedFileName.Text = file?.DisplayName ?? "";
-        SaveButton.Visibility = VisibleIf(!backup && file?.LocalOnly!=true);
+        bool restricted=file is {LocalOnly:false,Restricted:true} && !backup;
+        SaveButton.Visibility = VisibleIf(!backup && !restricted && file?.LocalOnly!=true);
         SaveButton.IsEnabled = !_busy && !backup && file != null;
         OpenButton.IsEnabled = !_busy && file != null;
-        OpenButton.Content = T(file?.LocalOnly==true ? "Показать в папке" : backup ? "Восстановить…" : "Открыть");
-        ActionHint.Text = file?.LocalOnly==true ? DriveClient.Display(file.LocalPath) : backup ? T("Ключ ({0})", ModeText(file!.KeyMode)) : T("Временная копия. Правки не синхронизируются.");
+        OpenButton.Content = T(restricted ? "Скачать без запуска" : file?.LocalOnly==true ? "Показать в папке" : backup ? "Восстановить…" : "Открыть");
+        ActionHint.Text = restricted ? T("Файл можно сохранить. NoTFS не будет его запускать.") : file?.LocalOnly==true ? DriveClient.Display(file.LocalPath) : backup ? T("Ключ ({0})", ModeText(file!.KeyMode)) : T("Временная копия. Правки не синхронизируются.");
     }
 
     private ContentDialog FolderDialog(string title, StackPanel body, string primary)
@@ -204,7 +205,11 @@ public sealed partial class MainWindow
                 "attributes"=>"Скрытый или системный объект",
                 "depth"=>"Более 64 уровней вложенности",
                 "busy"=>"Файл занят другой программой",
-                "database"=>"Обнаружен журнал базы данных",
+                "database"=>"База открыта или найден её журнал",
+                "mask"=>"Совпадение с маской исключения",
+                "sensitive"=>"Файл с настройками окружения",
+                "databaseType"=>"Для базы данных выберите зашифрованную копию",
+                "server"=>"Для папки серверной базы используйте экспорт базы данных.",
                 _=>"Имя или тип исключён правилами копирования"
             });
             return e.Path.Replace('/','\\')+(e.Directory?"\\":"")+Environment.NewLine+reason;
@@ -212,12 +217,13 @@ public sealed partial class MainWindow
         return list;
     }
 
-    private Button SkippedFiles(BackupExclusion[] excluded,string[] busy)
+    private Button SkippedFiles(BackupExclusion[] excluded,string[] busy,int count=0)
     {
         var title=T("Показать пропуски");
         var panel=new StackPanel {Spacing=8,MaxWidth=340,FlowDirection=Manager.FlowDirection};
         if(busy.Length>0)
             panel.Children.Add(Note(T("Закройте программы, которые используют эти файлы, и создайте копию заново.")));
+        if(count>excluded.Length) panel.Children.Add(Note(T("Показаны первые {0} из {1} исключений.",excluded.Length,count)));
         var items=busy.Select(path=>new BackupExclusion(path,false,"busy")).Concat(excluded);
         panel.Children.Add(ExclusionPaths(items,title));
         return new Button {Content=title,Flyout=new Flyout {Content=panel}};
@@ -292,6 +298,41 @@ public sealed partial class MainWindow
         return new ScrollViewer {Content=body,MaxHeight=420,HorizontalScrollBarVisibility=ScrollBarVisibility.Disabled};
     }
 
+    private ContentDialog SqlitePrompt(BackupPlan plan)
+    {
+        var panel=new StackPanel {Spacing=8};
+        panel.Children.Add(Note(T("Обнаружены открытые базы SQLite. Сохранить подтверждённые изменения, пока приложения работают?")));
+        var files=new ListView {ItemsSource=plan.Sqlite,MaxHeight=136,SelectionMode=ListViewSelectionMode.None,
+            FlowDirection=FlowDirection.LeftToRight};
+        ScrollViewer.SetHorizontalScrollMode(files,ScrollMode.Enabled);
+        ScrollViewer.SetHorizontalScrollBarVisibility(files,ScrollBarVisibility.Auto);
+        AutomationProperties.SetName(files,T("Открытые базы SQLite"));
+        panel.Children.Add(files);
+        panel.Children.Add(Note(T("Для временной копии понадобится около {0}. Запись в базу может ненадолго приостановиться.",DriveFile.Bytes(plan.SqliteBytes))));
+        var prompt=FolderDialog("Создать снимки SQLite?",panel,"Создать");
+        if(plan.Files>plan.Sqlite!.Length)
+        {
+            panel.Children.Add(Note(T("Если пропустить открытые базы, закрытые останутся в копии.")));
+            prompt.SecondaryButtonText=T("Пропустить");
+        }
+        return prompt;
+    }
+
+    private ContentDialog ServerPrompt()
+    {
+        var panel=new StackPanel {Spacing=10};
+        panel.Children.Add(Note(T("В папке обнаружены файлы серверной базы. Для работающей базы используйте программу экспорта.")));
+        panel.Children.Add(Note(T("Копируйте файлы напрямую только после остановки сервера. Для такой копии расписание недоступно.")));
+        var stopped=new CheckBox {Content=Note(T("Сервер базы данных остановлен"))};
+        panel.Children.Add(stopped);
+        var dialog=FolderDialog("Как сохранить базу данных?",panel,"Экспорт…");
+        dialog.SecondaryButtonText=T("Копировать");
+        dialog.IsSecondaryButtonEnabled=false;
+        stopped.Checked+=(_,_)=>dialog.IsSecondaryButtonEnabled=true;
+        stopped.Unchecked+=(_,_)=>dialog.IsSecondaryButtonEnabled=false;
+        return dialog;
+    }
+
     private async Task PrepareBackup(string source,Target target,string description,TransferJob? preparation,bool shadow=false,DatabaseSource? database=null)
     {
         if (!target.Allowed) throw new InvalidOperationException(AccessChanged);
@@ -303,16 +344,40 @@ public sealed partial class MainWindow
             if(CloudRoots().Any(root=>Overlap(root,source))) throw new InvalidOperationException(CloudFolder.LocalOnly);
             await Task.Run(()=>CloudFolder.RequireLocalSource(source));
         }
-        var liveSqlite=database==null && (shadow || _automation.LiveSqlite);
+        var selection=database==null?_automation.BackupRules:FileRules.Backup;
+        bool probe=database==null && selection.Databases;
+        bool liveSqlite=probe && _automation.LiveSqlite;
+        // The preview reads only enough metadata to offer the database path.
+        // No SQLite backup, key or Telegram upload is created before consent.
         var plan = App.Preview ? new BackupPlan(2,8_594_128_935,0,_session.Limit,"",MaxParts:5,PremiumParts:3,PremiumLimit:3_990_000_000)
-            : await Client.PlanBackupAsync(source, chat,liveSqlite);
+            : await Client.PlanBackupAsync(source,chat,probe,selection);
+        if(plan.Server)
+        {
+            if(preparation!=null) await WaitForDialog(preparation.Token);
+            var choice=await ServerPrompt().ShowAsync();
+            if(choice==ContentDialogResult.Primary) { await CreateDatabaseBackup(target); return; }
+            if(choice!=ContentDialogResult.Secondary) throw new OperationCanceledException();
+        }
+        if(!liveSqlite && plan.Sqlite is {Length:>0})
+        {
+            if(preparation!=null) await WaitForDialog(preparation.Token);
+            var choice=await SqlitePrompt(plan).ShowAsync();
+            if(choice==ContentDialogResult.None) throw new OperationCanceledException();
+            liveSqlite=choice==ContentDialogResult.Primary;
+            if(!liveSqlite)
+            {
+                plan=await Client.PlanBackupAsync(source,chat,false,selection);
+            }
+        }
         using var stage=shadow ? new BackupStage(CloudRoots().Concat(_folders.Values)) : null;
         if(stage!=null)
         {
             preparation!.Report(T(ShadowTitle));
             var omitted=(plan.Exclusions??[]).Select(e=>e.Path).ToHashSet(StringComparer.OrdinalIgnoreCase);
             await Task.Run(()=>ShadowSnapshot.Capture(source,stage.Path,preparation.Token,omitted));
-            var captured=await Client.PlanBackupAsync(stage.Path,chat,liveSqlite);
+            var captured=await Client.PlanBackupAsync(stage.Path,chat,liveSqlite,selection);
+            if(captured.Server && !plan.Server)
+                throw new InvalidOperationException("Папка или лимит изменились. Проверьте состав копии заново.");
             plan=captured with {PreSkipped=omitted.Count,Skipped=captured.Skipped+omitted.Count,
                 Exclusions=[..plan.Exclusions??[],..captured.Exclusions??[]]};
             description+="  "+T(ShadowTitle);
@@ -327,6 +392,7 @@ public sealed partial class MainWindow
         var panel = new StackPanel { Spacing = 10 };
         panel.Children.Add(Note(description,true));
         panel.Children.Add(PathText(database?.Label??source));
+        if(selection.EnvironmentFiles) panel.Children.Add(Note(T("В копию могут попасть пароли из файлов .env."),true));
         panel.Children.Add(Note(T("Файлов в копии — {0} ({1})",plan.Files, DriveFile.Bytes(plan.Bytes)),true));
         if(plan.Sqlite is {Length:>0} databases)
         {
@@ -349,9 +415,9 @@ public sealed partial class MainWindow
         var periods=BackupRule.Periods.Select(h=>h==0?T("Однократно"):T("Каждые {0} ч",h)).ToArray();
         var interval=new ComboBox {Header=T("Расписание копий"),ItemsSource=periods,SelectedIndex=0,
             HorizontalAlignment=HorizontalAlignment.Stretch,IsEnabled=_ruleStore!=null};
-        if(!shadow) panel.Children.Add(interval);
+        if(!shadow && !plan.Server) panel.Children.Add(interval);
         var retry=new CheckBox{Content=Note(T(RetryCopy)),IsEnabled=_ruleStore!=null};
-        if(!shadow && database==null) panel.Children.Add(retry);
+        if(!shadow && database==null && !plan.Server) panel.Children.Add(retry);
         var verify=new CheckBox{Content=Note(T("Проверить восстановление после отправки. Архив будет скачан ещё раз.")),
             IsChecked=database!=null || plan.Sqlite is {Length:>0}};
         panel.Children.Add(verify);
@@ -385,7 +451,7 @@ public sealed partial class MainWindow
         var password=input.TakePassword();
         bool check=verify.IsChecked==true;
         var rule=Automatic() ? BackupRule.Create(target,source,mode,password,key,liveSqlite,database) with
-            {Hours=BackupRule.Periods[interval.SelectedIndex],RetryBusy=retry.IsChecked==true,Verify=check} : null;
+            {Rules=plan.Rules,Hours=BackupRule.Periods[interval.SelectedIndex],RetryBusy=retry.IsChecked==true,Verify=check} : null;
         if(rule is {Hours:>0})
         {
             if(_rules.Any(r=>r.Target.Id==target.Id && r.Hours>0 && r.Identity==rule.Identity))

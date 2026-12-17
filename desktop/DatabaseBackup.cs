@@ -16,7 +16,9 @@ public sealed partial class MainWindow
         return (await picker.PickSingleFileAsync())?.Path;
     }
 
-    private async Task CreateDatabaseBackup()
+    private Task CreateDatabaseBackup()=>CreateDatabaseBackup(null);
+
+    private async Task CreateDatabaseBackup(Target? selected)
     {
         Progress.Visibility=Visibility.Collapsed;
         var body=new StackPanel{Spacing=8};
@@ -74,7 +76,7 @@ public sealed partial class MainWindow
         if(await dialog.ShowAsync()!=ContentDialogResult.Primary || tool==null) return;
         var values=(name.Text.Trim(),endpoint.Text.Trim(),user.Text.Trim());
         var db=await Task.Run(()=>DatabaseSource.Select(tool,values.Item1,values.Item2,values.Item3,defaults));
-        if(await ChooseStorage(db.Label,backup:true) is not {} target) return;
+        if((selected??await ChooseStorage(db.Label,backup:true)) is not {} target) return;
         UseStorage(target);
         var description=Destination(target);
         Schedule(target,WithName(DatabaseTitle,db.Name),async job=>

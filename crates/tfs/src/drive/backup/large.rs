@@ -103,6 +103,7 @@ fn backup_over_8_gib() -> Result<()> {
     let expected = digest(&source)?;
 
     let job = Job {
+        rules: sync::Rules::BACKUP,
         live_sqlite: false,
         pre_skipped: 0,
         profile: &profile,
@@ -200,6 +201,7 @@ fn local_snapshot_round_trip() -> Result<()> {
     let profile = root.join("profile");
     fs::create_dir(&profile)?;
     let job = Job {
+        rules: sync::Rules::BACKUP,
         live_sqlite: false,
         pre_skipped: 0,
         profile: &profile,

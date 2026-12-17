@@ -32,7 +32,7 @@ public sealed record DriveFile(long Id, string Name, long Size, long Date, bool 
     [JsonInclude] internal long Parent {get;init;}
     [JsonInclude] internal string Digest {get;init;}="";
     internal CloudDoc? CatalogDocument => Version==null ? null : new(Id,Name,Size,Date,Version,Root,Parent,Digest,Mine,Tree);
-    internal bool HasHistory => CatalogDocument?.Valid==true && DriveLink.ValidCatalogName(Name);
+    internal bool HasHistory => CatalogDocument?.ValidRevision==true && DriveLink.HistoryName(Name);
     internal bool Restricted => (Tree ?? Name).Split('/').Any(DriveLink.RequiresConfirmation);
     internal static IEnumerable<DriveFile> Latest(IEnumerable<DriveFile> files)
     {
@@ -95,12 +95,13 @@ public sealed record DriveFile(long Id, string Name, long Size, long Date, bool 
 }
 
 internal sealed record TelegramProfile(string Name, string Username, string? Avatar);
-internal sealed record Session(long Account, long Limit, bool Premium = false, TelegramProfile? Profile = null);
+internal sealed record Session(long Account, long Limit, bool Premium = false, TelegramProfile? Profile = null, bool CleanupPending = false);
 internal sealed record BackupExclusion(string Path,bool Directory,string Reason);
 internal sealed record BackupPlan(long Files,long Bytes,long Skipped,long Limit,string Token,BackupExclusion[]? Exclusions=null,
-    bool Premium=false,long MaxParts=0,long PremiumParts=0,long PremiumLimit=0,string[]? Sqlite=null)
+    bool Premium=false,long MaxParts=0,long PremiumParts=0,long PremiumLimit=0,string[]? Sqlite=null,long SqliteBytes=0,bool Server=false)
 {
     internal int PreSkipped {get;init;}
+    internal FileRules Rules {get;init;}=FileRules.Backup;
     internal bool ComparePremium => !Premium && PremiumLimit>Limit && PremiumParts>0 && PremiumParts<MaxParts;
 }
 internal sealed record BackupProgress(string Stage, long Files, long Bytes, long Parts);
@@ -118,14 +119,27 @@ internal sealed record Target(long Id, string Title, string Kind)
         title==title.Trim() && title==DriveClient.Display(title,128) &&
         !title.Any(c=>c is '\u061c' or (>= '\u200b' and <= '\u200d') or '\ufeff');
 }
-internal sealed record Comparison(List<LocalEntry> Entries,long Skipped);
+internal sealed record Comparison(List<LocalEntry> Entries,long Skipped)
+{
+    // Keep the remaining rows from the last full comparison, including the
+    // folder-wide skip count. Missing files drop out of the selected subset.
+    internal Comparison Refresh(string[] paths,Comparison current)
+    {
+        var selected=paths.ToHashSet(StringComparer.OrdinalIgnoreCase);
+        if(current.Entries.Any(e=>!selected.Remove(e.Relative))) throw new InvalidDataException();
+        selected.UnionWith(paths);
+        return new([..Entries.Where(e=>!selected.Contains(e.Relative)),..current.Entries],Skipped);
+    }
+}
 internal sealed record LocalEntry(string Relative,long Size,long Date,long Message,string State);
 internal sealed record SyncUpdate(string Relative,string Stage);
+internal sealed class TemporaryDriveException(string message):InvalidOperationException(message);
+
 internal sealed record SyncIssue(string Relative,string Reason)
 {
-    internal bool Valid=>Relative is {Length:>0 and <=32767} && Reason is "read" or "send" or "pending" or "verify" or "download";
+    internal bool Valid=>Relative is {Length:>0 and <=32767} && Reason is "read" or "send" or "pending" or "verify" or "download" or "space" or "missing" or "rules" or "denied" or "databaseType" or "server";
 }
-internal sealed record SyncResult(int Uploaded, int Downloaded, int Conflicts, int Skipped,string[]? Restricted=null,string? Token=null,string[]? Busy=null,SyncIssue[]? Issues=null);
+internal sealed record SyncResult(int Uploaded, int Downloaded, int Conflicts, int Skipped,string[]? Restricted=null,string? Token=null,string[]? Busy=null,SyncIssue[]? Issues=null,string[]? Revisit=null,string[]? Deferred=null,BackupExclusion[]? Exclusions=null,int ExcludedCount=0);
 internal sealed record Listing(List<DriveFile> Files, long? Next);
 
 /// Each session has a single reader. Never echo requests, raw protocol lines,
@@ -220,8 +234,12 @@ internal sealed partial class DriveClient : IDisposable
         if(response.TryGetProperty("cancelled",out var cancelled) && cancelled.ValueKind==JsonValueKind.True)
             throw new OperationCanceledException();
         if (!response.GetProperty("ok").GetBoolean())
-            throw new InvalidOperationException(response.TryGetProperty("error", out var error)
-                ? Display(error.GetString()) : "TFS не смог выполнить операцию.");
+        {
+            string message=response.TryGetProperty("error",out var error) ? Display(error.GetString()) : "TFS не смог выполнить операцию.";
+            if(response.TryGetProperty("transient",out var temporary) && temporary.ValueKind==JsonValueKind.True)
+                throw new TemporaryDriveException(message);
+            throw new InvalidOperationException(message);
+        }
         return response;
     }
 
@@ -441,36 +459,48 @@ internal sealed partial class DriveClient : IDisposable
         return state is "new" or "known" or "existing" or "shared" or "conflict" ? state : throw new InvalidDataException();
     }
 
-    internal async Task<Comparison> CompareAsync(string folder,long chat) =>
-        (await RequestAsync(new { op="comparefolder",folder,chat })).Deserialize<Comparison>(Json)
+    internal async Task<Comparison> CompareAsync(string folder,long chat,FileRules? selection=null,string[]? paths=null) =>
+        (await RequestAsync(new { op="comparefolder",folder,chat,paths,rules=(selection??FileRules.Sync).Wire(false) })).Deserialize<Comparison>(Json)
             ?? throw new InvalidDataException();
 
-    internal async Task<SyncResult> SyncAsync(string folder,long chat,Action<SyncUpdate>? progress=null,bool repair=false,string? approval=null,string[]? retry=null)
+    internal async Task<SyncResult> SyncAsync(string folder,long chat,Action<SyncUpdate>? progress=null,bool repair=false,string? approval=null,string[]? retry=null,FileRules? selection=null)
     {
-        var result=(await RequestAsync(new {op="sync",folder,chat,repair,approval,retry},progress:progress ?? (_=>{})))
-            .Deserialize<SyncResult>(Json) ?? throw new InvalidDataException();
+        var rules=(selection??FileRules.Sync).Wire(false);
+        return ReadSync(await RequestAsync(new {op="sync",folder,chat,repair,approval,retry,rules},progress:progress ?? (_=>{})));
+    }
+
+    private static SyncResult ReadSync(JsonElement response)
+    {
+        var result=response.Deserialize<SyncResult>(Json) ?? throw new InvalidDataException();
+        if(result.ExcludedCount<0 || result.ExcludedCount>result.Skipped || result.Exclusions?.Length>200 ||
+            result.Exclusions?.Any(e=>e is not {Path.Length:>0,Reason.Length:>0})==true) throw new InvalidDataException();
         if(result.Issues is {} issues && (issues.Length>64 || issues.Length>result.Skipped || issues.Any(i=>i is not {Valid:true})))
             throw new InvalidDataException();
+        foreach(var list in new[]{result.Revisit,result.Deferred})
+            if(list!=null && (list.Length>100_000 || list.Any(p=>string.IsNullOrEmpty(p) || p.Length>32767)))
+                throw new InvalidDataException();
         if(result.Busy!=null && (result.Busy.Length>result.Skipped || result.Busy.Any(string.IsNullOrEmpty)))
             throw new InvalidDataException();
         return result;
     }
 
-    internal async Task<BackupPlan> PlanBackupAsync(string folder, long chat,bool liveSqlite=false)
+    internal async Task<BackupPlan> PlanBackupAsync(string folder, long chat,bool liveSqlite=false,FileRules? selection=null)
     {
         if (chat > 0) throw new InvalidDataException();
-        var plan = (await RequestAsync(new { op = "backupplan", folder, chat,live_sqlite=liveSqlite })).Deserialize<BackupPlan>(Json);
+        selection??=FileRules.Backup;
+        var plan = (await RequestAsync(new { op = "backupplan", folder, chat,live_sqlite=liveSqlite,rules=selection.Wire(true) })).Deserialize<BackupPlan>(Json);
         return plan is { Files: >= 0, Bytes: >= 0, Skipped: >= 0, Limit: > 0, Token.Length: 64 }
             && (plan.Bytes==0 ? plan.MaxParts==0 : plan.MaxParts>0 && plan.MaxParts<=plan.Bytes)
+            && plan.SqliteBytes>=0 && plan.SqliteBytes<=plan.Bytes
             && (plan.Sqlite is not {Length:>0} || liveSqlite && plan.Sqlite.Length<=plan.Files && plan.Sqlite.All(p=>p is {Length:>0}))
             && (plan.Exclusions==null || plan.Exclusions.Length==plan.Skipped &&
                 plan.Exclusions.All(e=>e is {Path.Length:>0,Reason.Length:>0}))
-            ? plan : throw new InvalidDataException();
+            ? plan with {Rules=selection} : throw new InvalidDataException();
     }
 
     internal Task<BackupResult> BackupAsync(string folder, string key, long chat, string token, Action<BackupProgress> progress,
-        string mode = "local", string password = "",bool liveSqlite=false,bool verify=false,int preSkipped=0) =>
-        BackupOperation(KeyRequest(new { op = "backup", folder, key, chat, token,verify,pre_skipped=preSkipped,live_sqlite=liveSqlite },key,mode,password), chat, progress);
+        string mode = "local", string password = "",bool liveSqlite=false,bool verify=false,int preSkipped=0,FileRules? selection=null) =>
+        BackupOperation(KeyRequest(new { op = "backup", folder, key, chat, token,verify,pre_skipped=preSkipped,live_sqlite=liveSqlite,rules=(selection??FileRules.Backup).Wire(true) },key,mode,password), chat, progress);
 
     internal async Task<BackupResult> RestoreBackupAsync(long id,string key,string dest,long chat,Action<BackupProgress> progress,
         string mode="local",string password="",Func<string[],Task<bool>>? confirm=null)

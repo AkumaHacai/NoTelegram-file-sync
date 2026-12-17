@@ -8,6 +8,14 @@ if(args is ["--read-fixture",var fixture])
 }
 
 #if WINDOWS
+if(args is ["--hold-fixture",var lockPath])
+{
+    using var handle=File.Open(lockPath,FileMode.Open,FileAccess.Read,FileShare.None);
+    Console.WriteLine("ready");
+    await Task.WhenAny(Console.In.ReadLineAsync(),Task.Delay(30000));
+    return;
+}
+
 if(args is ["--database-test",var dumpTool]) { await DatabaseTest.Run(dumpTool); return; }
 
 if(args is ["--vss-test"] || args is ["--copy-tree"])
@@ -22,10 +30,44 @@ if(args is ["--vss-test"] || args is ["--copy-tree"])
         using var snapshotWriter=new FileStream(snapshotPath,FileMode.CreateNew,FileAccess.Write,args[0]=="--vss-test"?FileShare.None:FileShare.Read);
         snapshotWriter.Write(snapshotSample);
         snapshotWriter.Flush(true);
-        if(args[0]=="--vss-test") await ShadowSnapshot.Capture(source,dest,default);
-        else { snapshotWriter.Dispose(); await ShadowSnapshot.CopyTree(source,dest,default); }
+        string nested=Path.Combine(Directory.CreateDirectory(Path.Combine(source,"docs")).FullName,"notes.txt");
+        File.WriteAllText(nested,"committed");
+        File.WriteAllText(Path.Combine(source,"unselected.txt"),"omit");
+        File.WriteAllText(Path.Combine(source,"test.db"),"skip");
+        string[] paths=["locked.bin","docs/notes.txt"];
+        long limit=snapshotSample.Length+new FileInfo(nested).Length;
+        var id=CloudNative.OrdinaryIdentity(snapshotPath);
+        if(args[0]=="--vss-test")
+        {
+            using var held=File.Open(nested,FileMode.Open,FileAccess.ReadWrite,FileShare.None);
+            var captured=await ShadowSnapshot.Capture(source,dest,default,paths:paths,budget:limit);
+            Check(CloudNative.InUse(snapshotPath,false) && CloudNative.InUse(nested,false));
+            Console.WriteLine($"VSS returned at {captured:O}. Removal verified by helper. Both original locks still held.");
+        }
+        else
+        {
+            snapshotWriter.Dispose();
+            var full=test.CreateSubdirectory("full").FullName;
+            await ShadowSnapshot.CopyTree(source,full,default);
+            Check(File.Exists(Path.Combine(full,"test.db")));
+            await ShadowSnapshot.CopySelection(source,source,dest,paths,limit,default);
+            foreach(string name in new[]{"../bad","bad.lnk","secret.tfskey","live.sqlite","script.ps1",".env","test.db-wal","disk.vhdx"})
+            {
+                try { ShadowSnapshot.ValidateSelection([name],limit); throw new Exception("unsafe VSS request"); }
+                catch(InvalidDataException){}
+            }
+            using var cancel=new CancellationTokenSource();
+            cancel.Cancel();
+            try { await ShadowSnapshot.CopySelection(source,source,dest,paths,limit,cancel.Token); throw new Exception("missing cancellation"); }
+            catch(OperationCanceledException){}
+            var small=test.CreateSubdirectory("small").FullName;
+            try { await ShadowSnapshot.CopySelection(source,source,small,paths,3,default); throw new Exception("space cap"); }
+            catch(InvalidDataException){}
+        }
         Check(File.ReadAllBytes(Path.Combine(dest,"locked.bin")).SequenceEqual(snapshotSample));
-        Console.WriteLine("Snapshot contents match, helper finished.");
+        Check(File.ReadAllText(Path.Combine(dest,"docs","notes.txt"))=="committed" &&
+            Directory.GetFiles(dest,"*",SearchOption.AllDirectories).Length==2 && CloudNative.OrdinaryIdentity(snapshotPath)==id);
+        Console.WriteLine("Passed: byte-for-byte match, nested selection, untouched source identity and no unrelated files.");
     }
     finally { test.Delete(true); }
     return;
@@ -81,7 +123,86 @@ if(OperatingSystem.IsWindows())
         Check((await new SyncLog(sibling,"account2").Read()).Length==0);
         var journal=new WorkJournal<WaitingFile>(sibling,"account1","wait");
         var entry=new WaitingFile(-2,nested,Identity(nested),"editing.docx",BusyAction.Wait,false,null,0,DateTimeOffset.UtcNow);
-        await journal.Save([entry]);
+        var checkAt=entry.Since;
+        var afterOutage=entry.AfterOutage(entry.Identity,checkAt);
+        Check(afterOutage!=null && afterOutage.Name==entry.Name && afterOutage.NextProbe==checkAt.AddSeconds(15));
+        Check(afterOutage!.AfterOutage(entry.Identity,checkAt)?.Delay==30 && entry.AfterOutage("different root",checkAt)==null);
+        foreach(var choice in new[]{BusyAction.Retry,BusyAction.Skip,BusyAction.Ask})
+            Check((entry with {Action=choice}).AfterOutage(entry.Identity,checkAt)==null);
+        Check(!new FileAutomation().OfferSnapshots && !entry.ShouldOffer(checkAt.AddMinutes(4)) && entry.ShouldOffer(checkAt.AddMinutes(5)));
+        foreach(var blocked in new[]{entry with {Cloud=true},entry with {Action=BusyAction.Ask},entry with {Offered=true},entry with {Name="open.db"}})
+            Check(!blocked.ShouldOffer(checkAt.AddMinutes(6)));
+        foreach(bool cancelSnapshot in new[]{false,true})
+        {
+            var shadowCommands=new StringWriter();
+            var shadowToken="sync-stage-test";
+            string marker=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"TFS-Telegram-Test",shadowToken,".notfs-stage");
+            var proof=JsonSerializer.Serialize(new{ok=true,token=shadowToken,marker,paths=new[]{"editing.docx"},bytes=8});
+            using var shadowClient=new DriveClient(new StringReader(proof+"\n"+(cancelSnapshot?"":"{\"ok\":true,\"uploaded\":1,\"skipped\":0}\n")+"{\"ok\":true}\n"),shadowCommands);
+            bool captured=false;
+            try
+            {
+                var response=await shadowClient.SyncShadowAsync(nested,-2,true,FileRules.Sync,["editing.docx"],(stage,paths,budget)=>
+                {
+                    Check(paths is ["editing.docx"] && budget==8 && stage==Path.GetDirectoryName(marker));
+                    if(cancelSnapshot) throw new OperationCanceledException();
+                    captured=true;
+                    return Task.CompletedTask;
+                },_=>{});
+                Check(response.Uploaded==1 && captured);
+            }
+            catch(OperationCanceledException) when(cancelSnapshot) {}
+            var snapshotOps=shadowCommands.ToString().Split('\n',StringSplitOptions.RemoveEmptyEntries).Select(l=>JsonDocument.Parse(l).RootElement.GetProperty("op").GetString()).ToArray();
+            Check(cancelSnapshot ? snapshotOps is ["shadowplan","shadowrelease"] : snapshotOps is ["shadowplan","shadowupload","shadowrelease"]);
+        }
+        Console.WriteLine("Passed: VSS requires explicit consent, ordinary files only, cancellation skips upload and releases staging.");
+        var held=entry with {Name="held.txt"};
+        var gone=entry with {Name="missing/gone.txt"};
+        var moved=entry with {Identity=Identity(sibling)};
+        var invalid=entry with {Name="../other.txt"};
+        File.WriteAllText(Path.Combine(nested,entry.Name),"ready");
+        using(var handle=File.Open(Path.Combine(nested,held.Name),FileMode.CreateNew,FileAccess.ReadWrite,FileShare.None))
+        {
+            var states=WaitingFile.Check([gone,held,invalid,moved,entry]);
+            Check(states[gone]==FileState.Missing && states[invalid]==FileState.Unreadable &&
+                states[moved]==FileState.RootChanged && states[held]==FileState.Busy && states[entry]==FileState.Ready);
+        }
+        Check(WaitingFile.Check([held])[held]==FileState.Ready);
+        var delayed=entry;
+        foreach(var seconds in new[]{3,6,12,24,48,60,60})
+        {
+            delayed=delayed.Later(checkAt);
+            Check(delayed.NextProbe==checkAt.AddSeconds(seconds));
+        }
+        var childInfo=new System.Diagnostics.ProcessStartInfo(Environment.ProcessPath!)
+        {
+            CreateNoWindow=true,UseShellExecute=false,RedirectStandardInput=true,RedirectStandardOutput=true
+        };
+        if(Path.GetFileNameWithoutExtension(childInfo.FileName)=="dotnet")
+            childInfo.ArgumentList.Add(System.Reflection.Assembly.GetExecutingAssembly().Location);
+        childInfo.ArgumentList.Add("--hold-fixture");
+        childInfo.ArgumentList.Add(Path.Combine(nested,held.Name));
+        using(var child=System.Diagnostics.Process.Start(childInfo)!)
+        {
+            try
+            {
+                Check(await child.StandardOutput.ReadLineAsync().WaitAsync(TimeSpan.FromSeconds(10))=="ready");
+                var names=FileOwners.Names(held);
+                Check(names.Length>0 && names.All(n=>!n.Contains(nested)) && !child.HasExited && CloudNative.InUse(Path.Combine(nested,held.Name),false));
+                Check(FileOwners.Names(held with {Identity=Identity(sibling)}).Length==0 && FileOwners.Names(invalid).Length==0);
+                Console.WriteLine($"Passed: Restart Manager identified {names[0]} and the external lock remains held.");
+            }
+            finally
+            {
+                await child.StandardInput.WriteLineAsync();
+                await child.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(12));
+            }
+        }
+        Check(WaitingFile.Check([held])[held]==FileState.Ready);
+        File.Delete(Path.Combine(nested,held.Name));
+        File.Delete(Path.Combine(nested,entry.Name));
+        Console.WriteLine("Passed: independent probes after a missing or invalid path, replaced directory, real sharing lock and bounded backoff.");
+        await journal.Save([delayed]);
         var reopened=await new WorkJournal<WaitingFile>(sibling,"account1","wait").Read();
         Check(reopened.Single()==entry && entry.Matches(-2,nested,Identity(nested),false,0));
         Check(!entry.Matches(-3,nested,entry.Identity,false,0) && !entry.Matches(-2,nested,Identity(sibling),false,0)
@@ -142,15 +263,32 @@ if(OperatingSystem.IsWindows())
 #endif
         var preferences=Path.Combine(nested,"automation.json");
         Check(FileAutomation.Load(preferences)==new FileAutomation(1,BusyAction.Ask));
+        File.WriteAllText(preferences,"{\"SyncMinutes\":5,\"Busy\":3}");
+        Check(FileAutomation.Load(preferences)==new FileAutomation(5,BusyAction.Wait));
+        var syncSelection=new FileRules(true,true,true,Masks:"*.LOG, cache,*.log");
+        Check(syncSelection.Valid(false) && syncSelection.Exclude.SequenceEqual(["*.log","cache"]));
+        Check(!FileRules.Backup.Valid(false) && !new FileRules(EnvironmentFiles:true).Valid(false) &&
+            !new FileRules(Masks:"../bad").Valid(true) && !new FileRules(Masks:new string('a',129)).Valid(true));
+        foreach(var name in new[]{"setup.exe","script.JS","build.ps1",".gitignore","install.cmd"})
+        {
+            var doc=new DriveFile(7,name,25,100000,true){Version="origin",Root=7};
+            Check(doc.HasHistory && doc.Restricted && !DriveLink.SafeDocument(name));
+        }
         foreach(var action in Enum.GetValues<BusyAction>())
         {
-            var value=new FileAutomation(0,action,true,15);
+            var value=new FileAutomation(0,action,true,15) {SyncRules=syncSelection,
+                BackupRules=FileRules.Backup with {EnvironmentFiles=true,Programs=true}};
             value.Save(preferences);
             Check(FileAutomation.Load(preferences)==value);
         }
         File.WriteAllText(preferences,"{\"SyncMinutes\":-2,\"Busy\":999}");
         Check(FileAutomation.Load(preferences)==new FileAutomation(0,BusyAction.Ask));
-        foreach(var name in new[]{"mail.pst","base.db-wal","changes.sqlite3","model.vhdx","lock.laccdb","editor.swp","draft.partial","x.ps1"})
+        foreach(string name in new[]{".ssh",".git",".netrc",".env.local.js",".codex",".aws",".notfs-stage",".env"})
+            Check(!DriveLink.HistoryName(name) && !DriveLink.HistoryDirectory(name));
+        Check(DriveLink.HistoryDirectory(".config") && DriveLink.HistoryName(".gitignore") &&
+            DriveLink.HistoryName("."+new string('a',254)) && !DriveLink.HistoryName("."+new string('a',255)));
+        Check(!DriveLink.HistoryDirectory("path.exe") && !DriveLink.HistoryDirectory(".bad.ps1"));
+        foreach(var name in new[]{"id_rsa","private.bin-shm","PG_VERSION","ibdata1","cache.frm","work.env","mail.pst","base.db-wal","changes.sqlite3","model.vhdx","lock.laccdb","editor.swp","draft.partial","x.ps1"})
             Check(!CloudFolder.Candidate(name));
         foreach(var name in new[]{"draft.docx","photos.zip","records.csv","movie.mkv","export.sql","work.psd","my-journal"})
             Check(CloudFolder.Candidate(name));
@@ -288,14 +426,29 @@ Check((await targetClient.UploadAsync(path,group.Id)).Name=="doc.txt");
 var syncEvents=new List<SyncUpdate>();
 Check(await targetClient.SyncAsync(@"C:\Тест",group.Id,syncEvents.Add,true)==new SyncResult(3,0,1,2));
 using(var issueClient=new DriveClient(new StringReader("""
-    {"ok":true,"uploaded":3,"downloaded":0,"conflicts":0,"skipped":1,"issues":[{"relative":"media/clip.mp4","reason":"pending"}]}
+    {"ok":true,"uploaded":3,"downloaded":0,"conflicts":0,"skipped":1,"issues":[{"relative":"media/clip.mp4","reason":"pending"}],"revisit":["doc/новый.txt"],"deferred":["full.txt"]}
     {"ok":true,"uploaded":0,"downloaded":0,"conflicts":0,"skipped":1,"issues":[{"relative":"a","reason":"arbitrary error"}]}
     """),new StringWriter()))
 {
     var partial=await issueClient.SyncAsync(@"C:\Test",group.Id);
+    Check(partial.Revisit is ["doc/новый.txt"] && partial.Deferred is ["full.txt"]);
     Check(partial.Uploaded==3 && partial.Issues is [{Relative:"media/clip.mp4",Reason:"pending"}]);
     try { await issueClient.SyncAsync(@"C:\Test",group.Id); throw new Exception("Invalid issue accepted"); }
     catch(InvalidDataException) {}
+}
+using(var errorPipe=new StringWriter())
+using(var interrupted=new DriveClient(new StringReader("""
+    {"ok":false,"error":"temporary","transient":true}
+    {"ok":false,"error":"permissions","transient":false}
+    {"ok":true,"uploaded":0,"downloaded":0,"conflicts":0,"skipped":0}
+    """),errorPipe))
+{
+    try { await interrupted.SyncAsync(@"C:\Test",group.Id); throw new Exception("missing network error"); }
+    catch(TemporaryDriveException e) { Check(e.Message=="temporary"); }
+    try { await interrupted.SyncAsync(@"C:\Test",group.Id); throw new Exception("missing permission error"); }
+    catch(InvalidOperationException e) { Check(e is not TemporaryDriveException && e.Message=="permissions"); }
+    Check((await interrupted.SyncAsync(@"C:\Test",group.Id)).Uploaded==0);
+    Check(errorPipe.ToString().Split('\n',StringSplitOptions.RemoveEmptyEntries).Length==3);
 }
 using(var retryPipe=new StringWriter())
 using(var retryClient=new DriveClient(new StringReader("""
@@ -315,6 +468,23 @@ using var comparer=new DriveClient(new StringReader("""
 var comparison=await comparer.CompareAsync(@"C:\Тест",group.Id);
 Check(comparison.Skipped==1 && comparison.Entries.Single()==new LocalEntry("док/一.txt",12,123,22,"synced"));
 Check(JsonSerializer.Deserialize<JsonElement>(compareOut.ToString()).GetProperty("op").GetString()=="comparefolder");
+using(var subsetOut=new StringWriter())
+using(var subsetClient=new DriveClient(new StringReader("""
+    {"ok":true,"entries":[{"relative":"док/一.txt","size":14,"date":124,"message":27,"state":"synced"}],"skipped":1}
+    """),subsetOut))
+{
+    var extra=new LocalEntry("keep.txt",24,212,90,"indexed");
+    comparison.Entries.AddRange([extra,new LocalEntry("removed.bin",1,100,2,"changed")]);
+    string[] paths=["ДОК/一.txt","removed.bin"];
+    var subset=await subsetClient.CompareAsync(@"C:\Тест",group.Id,paths:paths);
+    var updated=comparison.Refresh(paths,subset);
+    Check(updated.Entries.Count==2 && updated.Entries.Contains(extra) && updated.Entries.Single(e=>e.Message==27).Size==14);
+    Check(JsonSerializer.Deserialize<JsonElement>(subsetOut.ToString()).GetProperty("paths").GetArrayLength()==2);
+    try { comparison.Refresh(paths,new([extra],0)); throw new Exception("unrelated file accepted"); }
+    catch(InvalidDataException) {}
+    try { comparison.Refresh(paths,new([..subset.Entries,..subset.Entries],0)); throw new Exception("duplicate row accepted"); }
+    catch(InvalidDataException) {}
+}
 var hits=await targetClient.ListAsync(null,group.Id,"план 版本");
 Check(hits.Next==30);
 Check((await targetClient.ListAsync(hits.Next,group.Id,"план 版本")).Next==null);

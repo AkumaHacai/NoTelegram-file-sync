@@ -4,7 +4,7 @@ use std::collections::HashSet;
 impl Catalog {
     pub(super) fn validate(&self) -> Result<u64> {
         ensure!(
-            self.version == 1 && (1..=100_000).contains(&self.entries.len()),
+            matches!(self.version, 1 | 2) && (1..=100_000).contains(&self.entries.len()),
             "{INVALID}"
         );
         let mut ids = HashSet::new();
@@ -29,7 +29,7 @@ impl Catalog {
             let name = entry.path.rsplit('/').next().context(INVALID)?;
             ensure!(
                 entry.path.split('/').count() <= 64
-                    && sync::backup_allowed(name, entry.directory)
+                    && sync::backup_allowed(name, entry.directory, self.version == 2)
                     && paths.insert(entry.path.to_uppercase()),
                 "{INVALID}"
             );
@@ -145,12 +145,7 @@ impl Job<'_> {
         let restricted = catalog
             .entries
             .iter()
-            .filter(|e| {
-                super::super::cloud::restricted_path(&e.path)
-                    || e.path
-                        .rsplit_once('.')
-                        .is_some_and(|(_, ext)| sync::script_extension(&ext.to_ascii_lowercase()))
-            })
+            .filter(|e| super::super::cloud::restricted_path(&e.path))
             .map(|e| e.path.as_str())
             .collect::<HashSet<_>>();
         let skip = if verify || restricted.is_empty() {
@@ -269,6 +264,14 @@ impl Job<'_> {
             }
             if let Some(output) = out {
                 output.sync_all()?;
+                drop(output);
+                if restricted.contains(entry.path.as_str())
+                    && let Some(stage) = &stage
+                {
+                    let root = stage.staging_path();
+                    let (_dir, _pins) = sync::destination(root, &entry.path, false)?;
+                    files::downloaded(&root.join(&entry.path), entry.size)?;
+                }
                 counts.files += 1;
             }
         }

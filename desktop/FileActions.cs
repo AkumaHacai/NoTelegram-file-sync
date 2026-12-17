@@ -43,8 +43,12 @@ public sealed partial class MainWindow
         var busyPanel=new StackPanel {Spacing=8};
         busyPanel.Children.Add(busy);
         var wait=Minutes(busyPanel,"Ограничить время ожидания",_automation.WaitMinutes,5);
+        var snapshots=new CheckBox {Content=Note(T("Предлагать снимок Windows через 5 минут ожидания")),IsChecked=_automation.OfferSnapshots};
+        busyPanel.Children.Add(snapshots);
+        busyPanel.Children.Add(Note(T("Только при синхронизации обычных файлов. Снимок создаётся с вашего согласия.")));
         var section=new ComboBox {HorizontalAlignment=HorizontalAlignment.Stretch,Header=T("Настройки"),
-            ItemsSource=new[]{T("Синхронизация папок"),T("Экономия места"),T("Резервная копия"),T("Занятые файлы"),T("Журнал синхронизации")},
+            ItemsSource=new[]{T("Синхронизация папок"),T("Экономия места"),T("Резервная копия"),T("Занятые файлы"),T("Журнал синхронизации"),
+                T("Файлы для синхронизации"),T("Файлы для резервной копии")},
             SelectedIndex=folder!=null ? 1 : _backupsOnly ? 2 : 0};
         panel.Children.Add(section);
         var syncPanel=new StackPanel{Spacing=8};
@@ -60,9 +64,11 @@ public sealed partial class MainWindow
         }
         else cloudPanel.Children.Add(Note(T("Чтобы настроить таймер освобождения места, выберите чат с подключённой облачной папкой.")));
         var backupPanel=new StackPanel{Spacing=8};
-        var sqlite=new CheckBox {Content=Note(T("Создавать снимки открытых баз SQLite в режиме WAL")),IsChecked=_automation.LiveSqlite};
+        var sqlite=new CheckBox {Content=Note(T("Создавать снимки открытых баз SQLite")),IsChecked=_automation.LiveSqlite};
         backupPanel.Children.Add(sqlite);
         backupPanel.Children.Add(Note(T("Для каждой базы нужен временный файл на ПК. В архив попадут только подтверждённые изменения.")));
+        var syncTypes=new RuleEditor(_automation.SyncRules,false);
+        var backupTypes=new RuleEditor(_automation.BackupRules,true);
         var options=new ContentControl{HorizontalContentAlignment=HorizontalAlignment.Stretch};
         panel.Children.Add(options);
         var history=new TextBox{IsReadOnly=true,AcceptsReturn=true,TextWrapping=TextWrapping.Wrap,Height=210,
@@ -80,12 +86,24 @@ public sealed partial class MainWindow
         }
         void ShowSection()
         {
-            options.Content=section.SelectedIndex switch {1=>cloudPanel,2=>backupPanel,3=>busyPanel,4=>history,_=>syncPanel};
+            options.Content=section.SelectedIndex switch {1=>cloudPanel,2=>backupPanel,3=>busyPanel,4=>history,
+                5=>syncTypes.Panel,6=>backupTypes.Panel,_=>syncPanel};
             if(section.SelectedIndex==4) _=ReadLog();
         }
         section.SelectionChanged+=(_,_)=>ShowSection();
         ShowSection();
-        if(await FolderDialog("Работа с файлами",panel,"Применить").ShowAsync()!=ContentDialogResult.Primary) return;
+        var settings=FolderDialog("Работа с файлами",panel,"Применить");
+        var validation=Note(T("Проверьте правила выбора файлов."));
+        panel.Children.Add(validation);
+        validation.Visibility=Visibility.Collapsed;
+        settings.PrimaryButtonClick+=(_,args)=>
+        {
+            if(syncTypes.Read().Valid(false) && backupTypes.Read().Valid(true)) return;
+            args.Cancel=true;
+            section.SelectedIndex=!syncTypes.Read().Valid(false)?5:6;
+            validation.Visibility=Visibility.Visible;
+        };
+        if(await settings.ShowAsync()!=ContentDialogResult.Primary) return;
         if(folder!=null && free!=null && folder.FreeMinutes!=SelectedMinutes(free))
         {
             if(_spaces.GetValueOrDefault(chat)!=folder) throw new InvalidOperationException(AccessChanged);
@@ -94,7 +112,8 @@ public sealed partial class MainWindow
             folder.SetFreeInterval(minutes);
             ForgetBusy(chat,freeOnly:true);
         }
-        SaveAutomation(new(SelectedMinutes(sync),(BusyAction)busy.SelectedIndex,sqlite.IsChecked==true,SelectedMinutes(wait)));
+        SaveAutomation(new(SelectedMinutes(sync),(BusyAction)busy.SelectedIndex,sqlite.IsChecked==true,SelectedMinutes(wait))
+            {SyncRules=syncTypes.Read(),BackupRules=backupTypes.Read(),OfferSnapshots=snapshots.IsChecked==true});
         UpdateAccount();
     });
 
@@ -113,16 +132,18 @@ public sealed partial class MainWindow
     private bool StillConnected(PendingFile file)=>file.Folder==null ?
         _folders.GetValueOrDefault(file.Target.Id)==file.Root : _spaces.GetValueOrDefault(file.Target.Id)==file.Folder;
 
-    private void ReportBusy(Target target,string root,string name,CloudFolder? folder,CloudFolder.Entry? eviction,CloudFolder.Schedule? schedule=null,WaitingFile? restored=null)
+    private void ReportBusy(Target target,string root,string name,CloudFolder? folder,CloudFolder.Entry? eviction,CloudFolder.Schedule? schedule=null,WaitingFile? restored=null,bool edited=false,bool deferred=false)
     {
         var item=new PendingFile(target,root,name,folder,eviction,schedule);
-        if(_stopping || restored==null && _automation.Busy==BusyAction.Skip || !StillConnected(item) ||
-           !name.Split('/').All(TreePlan.SafeSegment) || _pendingFiles.ContainsKey(item)) return;
+        if(_stopping || !edited && restored==null && _automation.Busy==BusyAction.Skip || !StillConnected(item) ||
+           !name.Split('/').All(folder==null ? DriveLink.HistoryName : TreePlan.SafeSegment) || _pendingFiles.ContainsKey(item)) return;
         try
         {
             using var pin=CloudNative.LockRoot(root);
-            _pendingFiles.Add(item,restored ?? new(target.Id,root,CloudNative.RootIdentity(pin),name,_automation.Busy,
-                folder!=null,eviction,schedule?.Minutes??0,DateTimeOffset.UtcNow));
+            var now=DateTimeOffset.UtcNow;
+            var record=restored ?? new WaitingFile(target.Id,root,CloudNative.RootIdentity(pin),name,edited?BusyAction.Wait:_automation.Busy,
+                folder!=null,eviction,schedule?.Minutes??0,now) {Rules=folder==null?SyncRules(target.Id):FileRules.Sync};
+            _pendingFiles.Add(item,deferred?record.Later(now,60):record);
             WaitsChanged();
         }
         catch(IOException) { Notify(QueueFailure,InfoBarSeverity.Warning); return; }
@@ -136,11 +157,12 @@ public sealed partial class MainWindow
         if(!_pendingTimer.IsRunning) _pendingTimer.Start();
     }
 
-    private ContentDialog BusyDialog(PendingFile file,CheckBox remember)
+    private ContentDialog BusyDialog(PendingFile file,CheckBox remember,TextBlock? owner=null)
     {
         var panel=new StackPanel {Spacing=10};
         panel.Children.Add(Note(TargetLabel(file.Target),true));
         panel.Children.Add(PathText(Path.Combine(file.Root,file.Name.Replace('/','\\'))));
+        if(owner!=null) panel.Children.Add(owner);
         panel.Children.Add(Note(T(file.Eviction==null ?
             "Закройте файл и нажмите «Повторить». Если выбрать «Ждать», TFS отправит файл после закрытия." :
             "Файл остался на ПК. Если выбрать «Ждать», TFS проверит копию в Telegram и освободит место после закрытия файла.")));
@@ -157,7 +179,22 @@ public sealed partial class MainWindow
     {
         Progress.Visibility=Visibility.Collapsed;
         var remember=new CheckBox();
-        var dialog=BusyDialog(file,remember);
+        if(!_pendingFiles.TryGetValue(file,out var entry)) return;
+        var owner=Note("");
+        owner.Visibility=Visibility.Collapsed;
+        var dialog=BusyDialog(file,remember,owner);
+        async Task ShowOwners()
+        {
+            try
+            {
+                var names=await Task.Run(()=>FileOwners.Names(entry));
+                if(names.Length==0 || _stopping || _pendingFiles.GetValueOrDefault(file)!=entry) return;
+                owner.Text=T("Файл используется в {0}",string.Join(", ",names));
+                owner.Visibility=Visibility.Visible;
+            }
+            catch(Exception) { /* The choices remain available if Windows cannot identify the app. */ }
+        }
+        _=ShowOwners();
         bool skipped=false;
         dialog.CloseButtonClick+=(_,_)=>skipped=true;
         var answer=await dialog.ShowAsync();
@@ -178,40 +215,59 @@ public sealed partial class MainWindow
         try
         {
             if(_busy || _stopping || _transfers.Active) return;
-            var pending=_pendingFiles.Keys.ToArray();
-            int originalCount=pending.Length;
-            var saved=_pendingFiles.ToDictionary();
-            var invalid=new HashSet<PendingFile>();
-            var locked=await Task.Run(()=>
-            {
-                var busy=new HashSet<PendingFile>();
-                foreach(var group in pending.GroupBy(p=>p.Root))
-                {
-                    try
-                    {
-                        using var pin=CloudNative.LockRoot(group.Key);
-                        string identity=CloudNative.RootIdentity(pin);
-                        foreach(var p in group)
-                            if(identity!=saved[p].Identity) invalid.Add(p);
-                            else if(CloudFolder.ProbeBusy(p.Root,p.Name,p.Folder!=null)) busy.Add(p);
-                    }
-                    catch(IOException) { invalid.UnionWith(group); }
-                }
-                return busy;
-            });
+            var now=DateTimeOffset.UtcNow;
+            int originalCount=_pendingFiles.Count;
+            var pending=_pendingFiles.Where(p=>p.Value.NextProbe<=now).Take(256).ToArray();
+            if(pending.Length==0) return;
+            var states=await Task.Run(()=>WaitingFile.Check(pending.Select(p=>p.Value)));
             if(_stopping) return;
-            foreach(var file in invalid) _pendingFiles.Remove(file);
-            if(invalid.Count>0) Notify(QueueFailure,InfoBarSeverity.Warning);
             var ready=new List<PendingFile>();
-            foreach(var item in pending)
+            var offers=new List<PendingFile>();
+            var errors=new List<(PendingFile File,SyncIssue Issue)>();
+            foreach(var (item,saved) in pending)
             {
-                if(!_pendingFiles.TryGetValue(item,out var record)) continue;
+                if(!_pendingFiles.TryGetValue(item,out var record) || record!=saved) continue;
+                var state=states[saved];
+                if(state==FileState.RootUnavailable)
+                {
+                    if(record.Delay==0) Notify("Папка недоступна. Ожидание продолжится.",InfoBarSeverity.Warning,item.Root);
+                    _pendingFiles[item]=record.Later(now);
+                    continue;
+                }
+                if(state==FileState.RootChanged)
+                {
+                    long id=item.Target.Id;
+                    ForgetBusy(id);
+                    if(item.Folder==null && _connections.GetValueOrDefault(id).Identity==record.Identity)
+                    {
+                        _folders.Remove(id);
+                        _connections.Remove(id);
+                        UpdateSyncTimer();
+                        UpdateAccount();
+                    }
+                    else if(item.Folder!=null && _spaces.GetValueOrDefault(id)==item.Folder)
+                    {
+                        _spaces.Remove(id);
+                        await item.Folder.StopAsync();
+                        UpdateAccount();
+                    }
+                    Notify("Папка была заменена. Подключите её заново.",InfoBarSeverity.Warning,item.Root);
+                    continue;
+                }
+                if(state is FileState.Missing or FileState.Denied or FileState.Unreadable)
+                {
+                    _pendingFiles.Remove(item);
+                    string reason=state==FileState.Missing?"missing":state==FileState.Denied?"denied":"read";
+                    errors.Add((item,new(item.Name,reason)));
+                    continue;
+                }
+                bool locked=state==FileState.Busy;
                 var choice=record.Action;
                 if(!StillConnected(item)) { _pendingFiles.Remove(item); continue; }
                 if(choice==BusyAction.Ask)
                 {
                     choice=_automation.Busy;
-                    if(choice==BusyAction.Ask && !locked.Contains(item)) choice=BusyAction.Wait;
+                    if(choice==BusyAction.Ask && !locked) choice=BusyAction.Wait;
                     if(choice==BusyAction.Ask)
                     {
                         if(_busy || _transfers.Active) continue;
@@ -222,48 +278,61 @@ public sealed partial class MainWindow
                     else { _pendingFiles[item]=record with {Action=choice}; WaitsChanged(); }
                 }
                 if(choice==BusyAction.Skip) { _pendingFiles.Remove(item); continue; }
-                if(locked.Contains(item) && choice==BusyAction.Wait)
+                if(locked && choice==BusyAction.Wait)
                 {
                     if(_automation.WaitMinutes>0 && DateTimeOffset.UtcNow-record.Since>=TimeSpan.FromMinutes(_automation.WaitMinutes))
                     {
                         _pendingFiles.Remove(item);
                         Notify("Время ожидания истекло. Файл остался на ПК.",InfoBarSeverity.Warning,item.Name);
                     }
+                    else
+                    {
+                        var wait=_pendingFiles[item].Later(now);
+                        _pendingFiles[item]=wait;
+                        if(_automation.OfferSnapshots && wait.ShouldOffer(now)) offers.Add(item);
+                    }
                     continue;
                 }
                 ready.Add(item);
             }
-            foreach(var group in ready.Where(StillConnected).GroupBy(p=>(p.Target.Id,p.Folder,p.Timer,Free:p.Eviction!=null)))
+            if(errors.Count!=0)
+            {
+                Notify(SyncReason(errors[0].Issue.Reason),InfoBarSeverity.Warning,errors[0].File.Name);
+                foreach(var group in errors.GroupBy(e=>(e.File.Target,e.File.Root)))
+                    await RecordSyncIssues(Profile,group.Key.Target,group.Key.Root,group.Select(e=>e.Issue).ToArray());
+            }
+            if(originalCount!=_pendingFiles.Count) WaitsChanged();
+            if(offers.Count>0 && ready.Count==0 && !_busy && !_transfers.Active)
+            {
+                var first=offers[0];
+                await Run(ShadowTitle,()=>OfferShadow(first.Target,first.Root,offers));
+            }
+            foreach(var group in ready.Where(p=>StillConnected(p) && _pendingFiles.ContainsKey(p)).GroupBy(p=>(p.Target.Id,p.Folder,p.Timer,Free:p.Eviction!=null)))
             {
                 if(group.Key.Folder==null && _syncJobs.GetValueOrDefault(group.Key.Id) is {Active:true}) continue;
                 var batch=group.Take(64).ToArray();
                 using var pin=CloudNative.LockRoot(batch[0].Root);
-                if(batch.Any(p=>_pendingFiles[p].Identity!=CloudNative.RootIdentity(pin)))
-                {
-                    ForgetBusy(group.Key.Id);
-                    Notify(QueueFailure,InfoBarSeverity.Warning);
-                    continue;
-                }
+                var identity=CloudNative.RootIdentity(pin);
+                if(batch.Any(p=>_pendingFiles[p].Identity!=identity)) continue;
                 var records=batch.Select(p=>_pendingFiles[p]).ToArray();
                 foreach(var pendingFile in batch)
                 {
-                    if(locked.Contains(pendingFile) && _automation.Busy==BusyAction.Retry) _pendingFiles[pendingFile]=_pendingFiles[pendingFile] with {Action=BusyAction.Skip};
+                    if(_pendingFiles[pendingFile].Action==BusyAction.Retry) _pendingFiles[pendingFile]=_pendingFiles[pendingFile] with {Action=BusyAction.Skip};
                     else _pendingFiles.Remove(pendingFile);
                 }
                 WaitsChanged();
                 var item=batch[0];
                 var retry=item.Folder is not {} folder ?
-                    QueueSync(item.Target,item.Root,false,batch.Select(p=>p.Name).ToArray()) :
+                    QueueSync(item.Target,item.Root,false,records) :
                     Schedule(item.Target,T(group.Key.Free?"Освободить место":"Синхронизировать сейчас"),async _=>
                 {
                     if(!StillConnected(item)) throw new OperationCanceledException();
                     await Task.Run(()=>group.Key.Free ?
-                        folder.Scan(true,batch.Select(p=>p.Eviction!).ToArray(),true,item.Timer) : folder.Scan(automatic:true));
+                        folder.Scan(true,batch.Select(p=>p.Eviction!).ToArray(),true,item.Timer) : folder.Scan(automatic:true,retry:batch.Select(p=>p.Name).ToArray()));
                 });
                 _retrying[retry]=records;
                 FinishWaits();
             }
-            if(originalCount!=_pendingFiles.Count) WaitsChanged();
         }
         catch(Exception ex) { Notify(ErrorMessage(ex),InfoBarSeverity.Warning); }
         finally

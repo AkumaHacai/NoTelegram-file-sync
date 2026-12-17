@@ -580,8 +580,14 @@ internal sealed class ProviderTest(string temp) : ICloudStore
             provider.FileBusy+=(name,_,schedule)=>{ busy.Add(name); oldSchedule=schedule; };
             using(var held=File.Open(file,FileMode.Open,FileAccess.ReadWrite,FileShare.None))
                 if(await provider.Scan()!=0 || fake.imports!=0 || busy.Count!=1) throw new Exception("busy import");
-            if(await provider.Scan()!=1 || fake.imports!=1 || await File.ReadAllTextAsync(file)!="hello")
-                throw new Exception("retry after close");
+            string other=Path.Combine(root,"other.txt");
+            File.WriteAllText(other,"later");
+            try { await provider.Scan(automatic:true,retry:["../other.txt"]); throw new Exception("unsafe retry"); }
+            catch(InvalidDataException) {}
+            if(await provider.Scan(automatic:true,retry:[busy[0]])!=1 || fake.imports!=1 ||
+                await File.ReadAllTextAsync(file)!="hello" || CloudNative.Inspect(other).Identity!=null)
+                throw new Exception("targeted retry after close");
+            File.Delete(other);
             long now=Environment.TickCount64;
             if(await provider.FreeIfDue(now+900000)!=0 || CloudNative.Inspect(file).Offline) throw new Exception("timer enabled by default");
             provider.SetFreeInterval(1);
