@@ -44,7 +44,7 @@ public sealed partial class MainWindow
         busyPanel.Children.Add(busy);
         var wait=Minutes(busyPanel,"Ограничить время ожидания",_automation.WaitMinutes,5);
         var section=new ComboBox {HorizontalAlignment=HorizontalAlignment.Stretch,Header=T("Настройки"),
-            ItemsSource=new[]{T("Синхронизация папок"),T("Экономия места"),T("Резервная копия"),T("Занятые файлы")},
+            ItemsSource=new[]{T("Синхронизация папок"),T("Экономия места"),T("Резервная копия"),T("Занятые файлы"),T("Журнал синхронизации")},
             SelectedIndex=folder!=null ? 1 : _backupsOnly ? 2 : 0};
         panel.Children.Add(section);
         var syncPanel=new StackPanel{Spacing=8};
@@ -65,7 +65,24 @@ public sealed partial class MainWindow
         backupPanel.Children.Add(Note(T("Для каждой базы нужен временный файл на ПК. В архив попадут только подтверждённые изменения.")));
         var options=new ContentControl{HorizontalContentAlignment=HorizontalAlignment.Stretch};
         panel.Children.Add(options);
-        void ShowSection()=>options.Content=section.SelectedIndex switch {1=>cloudPanel,2=>backupPanel,3=>busyPanel,_=>syncPanel};
+        var history=new TextBox{IsReadOnly=true,AcceptsReturn=true,TextWrapping=TextWrapping.Wrap,Height=210,
+            Header=T("Последние ошибки синхронизации"),Text=T("Ошибок нет.")};
+        async Task ReadLog()
+        {
+            if(App.Preview || App.Smoke || _session==null) return;
+            try
+            {
+                var entries=await new SyncLog(PreferencesDirectory,Profile).Read();
+                if(entries.Length>0) history.Text=string.Join("\r\n\r\n",entries.Select(e=>
+                    $"{e.Time.LocalDateTime:g}   {e.Target}\r\n{Path.Combine(e.Folder,e.Relative.Replace('/','\\'))}\r\n{SyncReason(e.Reason)}"));
+            }
+            catch { history.Text=T("Не удалось прочитать журнал синхронизации."); }
+        }
+        void ShowSection()
+        {
+            options.Content=section.SelectedIndex switch {1=>cloudPanel,2=>backupPanel,3=>busyPanel,4=>history,_=>syncPanel};
+            if(section.SelectedIndex==4) _=ReadLog();
+        }
         section.SelectionChanged+=(_,_)=>ShowSection();
         ShowSection();
         if(await FolderDialog("Работа с файлами",panel,"Применить").ShowAsync()!=ContentDialogResult.Primary) return;

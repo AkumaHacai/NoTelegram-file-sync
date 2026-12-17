@@ -72,6 +72,13 @@ if(OperatingSystem.IsWindows())
         Check(!CloudNative.InUse(db,false) && !CloudNative.InUse(db,true));
 #if WINDOWS
         string Identity(string path) { using var root=CloudNative.LockRoot(path); return CloudNative.RootIdentity(root); }
+        var syncLog=new SyncLog(sibling,"account1");
+        await syncLog.Append(Enumerable.Range(1,200).Select(i=>new SyncLogEntry(DateTimeOffset.Now,"Group","Project",$"{i}.jpg","pending")).ToArray());
+        var latest=new SyncLogEntry(DateTimeOffset.Now,"Group","Project","sub/clip.mp4","verify");
+        await syncLog.Append([latest]);
+        var logItems=await new SyncLog(sibling,"account1").Read();
+        Check(logItems.Length==200 && logItems[0]==latest && logItems[^1].Relative=="199.jpg");
+        Check((await new SyncLog(sibling,"account2").Read()).Length==0);
         var journal=new WorkJournal<WaitingFile>(sibling,"account1","wait");
         var entry=new WaitingFile(-2,nested,Identity(nested),"editing.docx",BusyAction.Wait,false,null,0,DateTimeOffset.UtcNow);
         await journal.Save([entry]);
@@ -280,6 +287,16 @@ Check(group.Kind=="group" && group.Title=="Group");
 Check((await targetClient.UploadAsync(path,group.Id)).Name=="doc.txt");
 var syncEvents=new List<SyncUpdate>();
 Check(await targetClient.SyncAsync(@"C:\Тест",group.Id,syncEvents.Add,true)==new SyncResult(3,0,1,2));
+using(var issueClient=new DriveClient(new StringReader("""
+    {"ok":true,"uploaded":3,"downloaded":0,"conflicts":0,"skipped":1,"issues":[{"relative":"media/clip.mp4","reason":"pending"}]}
+    {"ok":true,"uploaded":0,"downloaded":0,"conflicts":0,"skipped":1,"issues":[{"relative":"a","reason":"arbitrary error"}]}
+    """),new StringWriter()))
+{
+    var partial=await issueClient.SyncAsync(@"C:\Test",group.Id);
+    Check(partial.Uploaded==3 && partial.Issues is [{Relative:"media/clip.mp4",Reason:"pending"}]);
+    try { await issueClient.SyncAsync(@"C:\Test",group.Id); throw new Exception("Invalid issue accepted"); }
+    catch(InvalidDataException) {}
+}
 using(var retryPipe=new StringWriter())
 using(var retryClient=new DriveClient(new StringReader("""
     {"ok":true,"uploaded":0,"downloaded":0,"conflicts":0,"skipped":1,"busy":["docs/book.xlsx"]}

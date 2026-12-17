@@ -10,6 +10,9 @@ struct Fake {
     chat: i64,
     pages: usize,
     lost: bool,
+    verifications: usize,
+    cancel: bool,
+    reject: bool,
     offline: bool,
 }
 
@@ -86,7 +89,13 @@ impl Drive for Fake {
         caption: &str,
         checkpoint: &mut dyn FnMut() -> Result<()>,
     ) -> Result<DriveFile> {
+        if std::mem::take(&mut self.reject) {
+            anyhow::bail!("staging failed");
+        }
         checkpoint()?;
+        if self.cancel {
+            anyhow::bail!(tfs_telegram::transfer::Cancelled);
+        }
         let (label, relative) = caption.split_once('\n').unwrap().1.split_once('/').unwrap();
         if self.rival_on_send {
             self.add(relative, b"concurrent edit");
@@ -95,15 +104,29 @@ impl Drive for Fake {
         let sent = &mut self.messages.last_mut().unwrap().0;
         sent.caption = super::caption(label, relative, &sent.unique_id);
         assert_eq!(sent.caption, caption);
-        ensure!(!self.lost, "lost acknowledgement");
+        ensure!(!std::mem::take(&mut self.lost), "lost acknowledgement");
         Ok(sent.clone())
     }
 
-    fn download(&mut self, file: &DriveFile, dest: &Path) -> Result<()> {
+    fn verify(&mut self, file: &DriveFile) -> Result<()> {
+        self.verifications += 1;
+        let (_, data) = self.messages.iter().find(|(f, _)| f == file).unwrap();
+        ensure!(
+            file.caption
+                .lines()
+                .next()
+                .unwrap()
+                .ends_with(&blake3::hash(data).to_string()),
+            "hash mismatch"
+        );
+        Ok(())
+    }
+
+    fn download(&mut self, file: &DriveFile, dest: &Path) -> Result<blake3::Hash> {
         let (expected, bytes) = &self.messages[file.id as usize - 1];
         assert_eq!(file, expected);
         fs::write(dest, bytes)?;
-        Ok(())
+        Ok(blake3::hash(bytes))
     }
 }
 
@@ -386,7 +409,16 @@ fn ignores_untagged_and_unsafe_input_and_validates_bytes_before_publication() ->
     assert_eq!(stats["downloaded"], 0);
     drive.add("bad.txt", b"abc");
     drive.messages.last_mut().unwrap().1 = b"xyz".to_vec();
-    assert!(run(&mut drive, &profile, 41, 0, &root, 100).is_err());
+    drive.add("valid.txt", b"data");
+    let result = run(&mut drive, &profile, 41, 0, &root, 100)?;
+    assert!(
+        result["issues"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|issue| issue["relative"] == "bad.txt" && issue["reason"] == "download")
+    );
+    assert_eq!(fs::read(root.join("valid.txt"))?, b"data");
     assert!(!root.join("bad.txt").exists());
     assert!(!root.parent().unwrap().join("outside").exists());
     Ok(())
@@ -401,11 +433,14 @@ fn group_push_is_scoped_and_uncertain_sends_are_not_repeated() -> Result<()> {
         ..Default::default()
     };
     fs::write(root.join("secret-name.txt"), b"document")?;
-    assert!(run(&mut drive, &profile, 41, -77, &root, 100).is_err());
+    assert_eq!(
+        run(&mut drive, &profile, 41, -77, &root, 100)?["issues"][0]["reason"],
+        "pending"
+    );
     drive.lost = false;
     assert_eq!(
         run(&mut drive, &profile, 41, -77, &root, 100)?["conflicts"],
-        1
+        0
     );
     assert_eq!(drive.messages.len(), 1);
     drive.messages[0].0.mine = false; // the other account is not the author
@@ -458,7 +493,7 @@ fn interrupted_send_is_recovered_by_caption_and_corrupt_index_fails_closed() -> 
         ..Default::default()
     };
     fs::write(root.join("a.txt"), b"file")?;
-    assert!(run(&mut drive, &profile, 41, 0, &root, 100).is_err());
+    assert_eq!(run(&mut drive, &profile, 41, 0, &root, 100)?["skipped"], 1);
     let log = index_path(&profile, 41, 0, &paths::resolve(&root)?)?.with_extension("log");
     fs::OpenOptions::new()
         .append(true)
@@ -789,9 +824,9 @@ fn cloud_recovers_nested_ambiguous_receipts_and_distinguishes_same_basename() ->
             &mut |_| Ok(()),
         )
     };
-    assert!(run(&mut drive, &mut paths).is_err());
-    drive.lost = false;
     assert_eq!(run(&mut drive, &mut paths)?["uploaded"], 1);
+    drive.lost = false;
+    assert_eq!(run(&mut drive, &mut paths)?["uploaded"], 0);
     assert_eq!(run(&mut drive, &mut paths)?["uploaded"], 0);
     for (path, id) in paths {
         let remote = &drive.messages[usize::try_from(id - 1)?].0;
@@ -996,5 +1031,159 @@ fn group_race_during_send_is_reported_without_retry() -> Result<()> {
         run(&mut group, &profile, 41, -7, &root, 100)?["uploaded"],
         0
     );
+    Ok(())
+}
+
+#[test]
+fn media_receipt_loss_does_not_stop_folder_or_duplicate_after_restart() -> Result<()> {
+    for chat in [0, -7] {
+        let (_temp, profile, root) = folder()?;
+        let mut drive = Fake {
+            chat,
+            lost: true,
+            ..Default::default()
+        };
+        for name in ["film.mp4", "still.jpg", "track.mp3", "notes.txt"] {
+            fs::write(root.join(name), name)?;
+        }
+        let first = run(&mut drive, &profile, 41, chat, &root, 100)?;
+        assert_eq!(first["uploaded"], 3);
+        assert_eq!(first["skipped"], 1);
+        assert_eq!(first["issues"][0]["relative"], drive.messages[0].0.name);
+        let original = drive.messages[0].1.clone();
+        drive.messages[0].1[0] ^= 1;
+        let failed = run(&mut drive, &profile, 41, chat, &root, 100)?;
+        assert_eq!(failed["issues"][0]["reason"], "verify");
+        assert_eq!(failed["uploaded"], 0);
+        drive.messages[0].1 = original;
+        let recovered = run(&mut drive, &profile, 41, chat, &root, 100)?;
+        assert_eq!(recovered["skipped"], 0);
+        assert_eq!(recovered["conflicts"], 0);
+        let checks = drive.verifications;
+        assert_eq!(
+            run(&mut drive, &profile, 41, chat, &root, 100)?["uploaded"],
+            0
+        );
+        assert_eq!(drive.verifications, checks);
+        assert_eq!(drive.messages.len(), 4);
+    }
+    Ok(())
+}
+
+#[test]
+fn pending_edit_cannot_repost_while_history_is_empty() -> Result<()> {
+    let (_temp, profile, root) = folder()?;
+    let mut drive = Fake {
+        chat: -7,
+        lost: true,
+        ..Default::default()
+    };
+    fs::write(root.join("a.jpg"), b"abc")?;
+    run(&mut drive, &profile, 41, -7, &root, 100)?;
+    drive.messages.clear();
+    fs::write(root.join("a.jpg"), b"edited")?;
+    let next = run(&mut drive, &profile, 41, -7, &root, 100)?;
+    assert_eq!(next["issues"][0]["reason"], "pending");
+    assert!(drive.messages.is_empty());
+    Ok(())
+}
+
+#[test]
+fn staging_failure_retries_only_unsent_file_and_cancel_keeps_checkpoint() -> Result<()> {
+    let (_temp, profile, root) = folder()?;
+    let mut drive = Fake {
+        chat: -7,
+        reject: true,
+        ..Default::default()
+    };
+    fs::write(root.join("a.jpg"), b"abc")?;
+    fs::write(root.join("b.mp4"), b"xyz")?;
+    let first = run(&mut drive, &profile, 41, -7, &root, 100)?;
+    assert_eq!(first["issues"][0]["reason"], "send");
+    assert_eq!(first["uploaded"], 1);
+    let second = run(&mut drive, &profile, 41, -7, &root, 100)?;
+    assert_eq!(second["uploaded"], 1);
+    assert_ne!(drive.messages[0].0.name, drive.messages[1].0.name);
+    fs::write(root.join("c.mp4"), b"ccc")?;
+    drive.cancel = true;
+    assert!(
+        run(&mut drive, &profile, 41, -7, &root, 100)
+            .unwrap_err()
+            .is::<tfs_telegram::transfer::Cancelled>()
+    );
+    drive.cancel = false;
+    assert_eq!(
+        run(&mut drive, &profile, 41, -7, &root, 100)?["issues"][0]["reason"],
+        "pending"
+    );
+    assert_eq!(drive.messages.len(), 2);
+    Ok(())
+}
+
+#[test]
+fn prior_journal_with_pending_media_and_torn_tail_recovers_without_resending() -> Result<()> {
+    let (_temp, profile, root) = folder()?;
+    let mut drive = Fake {
+        chat: -7,
+        ..Default::default()
+    };
+    let name = "sub/still.jpg";
+    fs::create_dir(root.join("sub"))?;
+    fs::write(root.join(name), b"abc")?;
+    drive.add(name, b"abc");
+    let path = index_path(&profile, 41, -7, &paths::resolve(&root)?)?;
+    let mut log = Journal::recover(&path, &mut Index::default())?;
+    log.save(
+        &key(name),
+        &Record {
+            id: 0,
+            local: blake3::hash(b"abc").to_string(),
+            remote: String::new(),
+            size: 3,
+            modified: None,
+        },
+    )?;
+    drop(log);
+    fs::OpenOptions::new()
+        .append(true)
+        .open(path.with_extension("log"))?
+        .write_all(b"partial")?;
+    let result = run(&mut drive, &profile, 41, -7, &root, 100)?;
+    assert_eq!(result["uploaded"], 0);
+    assert_eq!(drive.verifications, 1);
+    assert_eq!(Index::load(&path)?.records[&key(name)].id, 1);
+    assert_eq!(drive.messages.len(), 1);
+    Ok(())
+}
+
+#[test]
+fn recompressed_photo_in_history_is_not_adopted_or_reposted() -> Result<()> {
+    let (_temp, profile, root) = folder()?;
+    let mut drive = Fake {
+        chat: -7,
+        ..Default::default()
+    };
+    fs::write(root.join("still.jpg"), b"abc")?;
+    drive.add("still.jpg", b"abc");
+    drive.messages[0].0.size = 2;
+    let first = run(&mut drive, &profile, 41, -7, &root, 100)?;
+    assert_eq!(first["issues"][0]["reason"], "verify");
+    assert_eq!(drive.verifications, 0);
+    let status = compare(
+        &profile,
+        41,
+        -7,
+        &root,
+        std::iter::once(&drive.messages[0].0),
+        |_| None,
+    )?;
+    assert_eq!(status["entries"][0]["state"], "unknown");
+    drive.messages.clear();
+    assert_eq!(
+        run(&mut drive, &profile, 41, -7, &root, 100)?["uploaded"],
+        0
+    );
+    assert!(drive.messages.is_empty());
+    assert_eq!(fs::read(root.join("still.jpg"))?, b"abc");
     Ok(())
 }

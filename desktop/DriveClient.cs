@@ -121,7 +121,11 @@ internal sealed record Target(long Id, string Title, string Kind)
 internal sealed record Comparison(List<LocalEntry> Entries,long Skipped);
 internal sealed record LocalEntry(string Relative,long Size,long Date,long Message,string State);
 internal sealed record SyncUpdate(string Relative,string Stage);
-internal sealed record SyncResult(int Uploaded, int Downloaded, int Conflicts, int Skipped,string[]? Restricted=null,string? Token=null,string[]? Busy=null);
+internal sealed record SyncIssue(string Relative,string Reason)
+{
+    internal bool Valid=>Relative is {Length:>0 and <=32767} && Reason is "read" or "send" or "pending" or "verify" or "download";
+}
+internal sealed record SyncResult(int Uploaded, int Downloaded, int Conflicts, int Skipped,string[]? Restricted=null,string? Token=null,string[]? Busy=null,SyncIssue[]? Issues=null);
 internal sealed record Listing(List<DriveFile> Files, long? Next);
 
 /// Each session has a single reader. Never echo requests, raw protocol lines,
@@ -445,6 +449,8 @@ internal sealed partial class DriveClient : IDisposable
     {
         var result=(await RequestAsync(new {op="sync",folder,chat,repair,approval,retry},progress:progress ?? (_=>{})))
             .Deserialize<SyncResult>(Json) ?? throw new InvalidDataException();
+        if(result.Issues is {} issues && (issues.Length>64 || issues.Length>result.Skipped || issues.Any(i=>i is not {Valid:true})))
+            throw new InvalidDataException();
         if(result.Busy!=null && (result.Busy.Length>result.Skipped || result.Busy.Any(string.IsNullOrEmpty)))
             throw new InvalidDataException();
         return result;

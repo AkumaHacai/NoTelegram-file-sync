@@ -47,6 +47,7 @@ pub(super) struct Receipt {
     path: PathBuf,
     unique_id: String,
     digest: blake3::Hash,
+    media: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -144,6 +145,71 @@ fn sync_basename<'a>(wire: &'a str, caption: &'a str) -> &'a str {
     }
 }
 
+// Only the primary payload is eligible. A thumbnail, album cover or alternate
+// stream is never an acceptable replacement, even if its length happens to match.
+fn attachment(content: &Value) -> Option<(&Value, &str)> {
+    let key = match kind(content) {
+        "messageDocument" => "document",
+        "messageVideo" => "video",
+        "messageAnimation" => "animation",
+        "messageAudio" => "audio",
+        "messagePhoto" if kind(&content["photo"]) == "photo" => {
+            let size = content["photo"]["sizes"]
+                .as_array()?
+                .iter()
+                .filter(|s| kind(s) == "photoSize")
+                .max_by_key(|s| {
+                    u128::from(s["width"].as_u64().unwrap_or(0))
+                        * u128::from(s["height"].as_u64().unwrap_or(0))
+                })?;
+            if size["width"].as_u64()? == 0 || size["height"].as_u64()? == 0 {
+                return None;
+            }
+            return Some((&size["photo"], ""));
+        }
+        _ => return None,
+    };
+    let body = &content[key];
+    if kind(body) != key {
+        return None;
+    }
+    let name = match body.get("file_name") {
+        None if key != "document" => "",
+        name => name?.as_str()?,
+    };
+    Some((&body[key], name))
+}
+
+fn media_name<'a>(content: &Value, wire: &'a str, caption: &'a str) -> Option<&'a str> {
+    multipart::hash_in_caption(caption).ok()?;
+    let (_, path) = caption.split_once('\n')?;
+    if !path.contains('/')
+        || path.contains(['\\', ':'])
+        || path.chars().any(char::is_control)
+        || path
+            .split('/')
+            .any(|p| p.trim() != p || p.is_empty() || p.ends_with('.'))
+    {
+        return None;
+    }
+    let name = path.rsplit('/').next()?;
+    if !wire.is_empty() {
+        return (sync_basename(wire, caption) == name).then_some(name);
+    }
+    let ext = name.rsplit_once('.')?.1.to_ascii_lowercase();
+    let allowed = match kind(content) {
+        "messagePhoto" => matches!(
+            ext.as_str(),
+            "jpg" | "jpeg" | "png" | "webp" | "heic" | "avif"
+        ),
+        "messageVideo" => matches!(ext.as_str(), "mp4" | "m4v" | "mov" | "mkv" | "webm"),
+        "messageAudio" => matches!(ext.as_str(), "mp3" | "flac" | "m4a" | "ogg" | "wav" | "aac"),
+        "messageAnimation" => matches!(ext.as_str(), "gif" | "mp4"),
+        _ => false,
+    };
+    allowed.then_some(name)
+}
+
 impl Session {
     // Forwarded messages can have a different original sender. Their enclosing
     // message must still belong to this session's selected Drive chat.
@@ -155,13 +221,11 @@ impl Session {
     // author for the catalog and every part. Never grant a write capability.
     fn document_for(&self, chat: i64, message: &Value, author: i64) -> Option<DriveFile> {
         let content = &message["content"];
-        let document = &content["document"];
-        let file = &document["document"];
+        let (file, wire) = attachment(content)?;
         let id = message["id"].as_i64()?;
         let date = message["date"].as_i64()?;
         let size = file["size"].as_u64()?;
         let unique_id = file["remote"]["unique_id"].as_str()?;
-        let name = document["file_name"].as_str()?;
         if kind(message) != "message"
             || message["chat_id"] != chat
             || message["can_be_saved"] != true
@@ -171,15 +235,13 @@ impl Session {
             || !message["ephemeral_content"].is_null()
             || message["self_destruct_in"].as_f64() != Some(0.0)
             || message["auto_delete_in"].as_f64() != Some(0.0)
-            || kind(content) != "messageDocument"
-            || kind(document) != "document"
             || kind(file) != "file"
             || file["id"].as_i64()? <= 0
             || id <= 0
             || date <= 0
             || !(1..=DOWNLOAD_LIMIT).contains(&size)
             || unique_id.is_empty()
-            || name_ok(name)
+            || name_ok(wire)
         {
             return None;
         }
@@ -197,7 +259,14 @@ impl Session {
         } else {
             ""
         };
-        let name = sync_basename(name, caption);
+        let name = if kind(content) == "messageDocument" {
+            sync_basename(wire, caption)
+        } else {
+            media_name(content, wire, caption)?
+        };
+        if name_ok(name) {
+            return None;
+        }
         Some(DriveFile {
             id,
             chat_id: if chat == self.saved { 0 } else { chat },
@@ -287,7 +356,7 @@ impl Session {
         }
         self.sent_files
             .get(&(file.chat_id, file.id))
-            .filter(|r| r.unique_id == file.unique_id)
+            .filter(|r| !r.media && r.unique_id == file.unique_id)
             .map(|r| r.digest.to_string())
     }
 
@@ -409,7 +478,7 @@ impl Session {
     fn message_for(&mut self, chat: i64, id: i64, mode: Download) -> Result<(DriveFile, Value)> {
         ensure!(id > 0, "Неверный ID документа");
         self.check_read(chat, mode)?;
-        let mut message = self.client.call(
+        let message = self.client.call(
             json!({"@type":"getMessage","chat_id":chat,"message_id":id}),
             REQUEST,
         )?;
@@ -421,7 +490,9 @@ impl Session {
         }
         .context(crate::protocol::Unavailable::Document)?;
         ensure!(info.id == id, "Номер документа изменился");
-        Ok((info, message["content"]["document"]["document"].take()))
+        let (payload, _) =
+            attachment(&message["content"]).context(crate::protocol::Unavailable::Document)?;
+        Ok((info, payload.clone()))
     }
 
     pub fn drive_info(&mut self, id: i64) -> Result<DriveFile> {
@@ -609,6 +680,12 @@ impl Session {
         digest.update(&first[..n]);
         transfer::copy(reader, &mut digest)?;
         let digest = digest.finalize();
+        if let Ok(expected) = multipart::hash_in_caption(caption) {
+            ensure!(
+                digest == expected,
+                "Содержимое документа не совпадает с подписью TFS"
+            );
+        }
         if let Some(expected) = envelope {
             ensure!(
                 digest == blake3::hash(expected),
@@ -661,6 +738,7 @@ impl Session {
                 path,
                 unique_id: info.unique_id.clone(),
                 digest,
+                media: kind(&sent["content"]) != "messageDocument",
             },
         );
         Ok(info)
@@ -704,6 +782,30 @@ impl Session {
             return self.join_file(file, dest, Download::Fresh);
         }
         self.fresh_physical(file, dest)
+    }
+
+    /// Re-read uncertain deliveries and media independently of the upload path.
+    /// Ordinary document acknowledgements already carry a checked upload receipt.
+    pub fn drive_verify_sync(&mut self, file: &DriveFile) -> Result<()> {
+        let expected = multipart::hash_in_caption(&file.caption)?;
+        if self
+            .sent_files
+            .get(&(file.chat_id, file.id))
+            .is_some_and(|r| {
+                !r.media
+                    && ((r.unique_id == file.unique_id && r.digest == expected)
+                        || multipart::confirmed_join(file, r))
+            })
+        {
+            return Ok(());
+        }
+        let dir = tempfile::tempdir_in(&self.cache)?;
+        let digest = self.drive_download_fresh(file, &dir.path().join("check"))?;
+        ensure!(
+            digest == expected,
+            "Содержимое документа не совпадает с подписью TFS"
+        );
+        Ok(())
     }
 
     fn fresh_physical(&mut self, file: &DriveFile, dest: &Path) -> Result<blake3::Hash> {
@@ -796,7 +898,8 @@ impl Session {
             input.metadata()?.len() == file.size,
             "Неверный размер документа"
         );
-        let hash = if mode != Download::Ordinary || receipt.is_some() {
+        let declared = multipart::hash_in_caption(&file.caption).ok();
+        let hash = if mode != Download::Ordinary || receipt.is_some() || declared.is_some() {
             // Hash the bytes that actually reach the temporary file, so even
             // same-size changes to a recently uploaded original are detected.
             let mut reader = input.take(file.size + 1);
@@ -815,6 +918,10 @@ impl Session {
             ensure!(
                 digest.count() == file.size && receipt.is_none_or(|r| hash == r.digest),
                 "Локальный файл изменился. Обновите подключение и повторите загрузку"
+            );
+            ensure!(
+                declared.is_none_or(|expected| expected == hash),
+                "Содержимое документа не совпадает с подписью TFS"
             );
             Some(hash)
         } else {
@@ -901,6 +1008,96 @@ mod tests {
                 "document":{"@type":"file","id":44,"size":3,"remote":{"unique_id":"uid"},
                     "local":{"downloaded_size":0}}}}
         })
+    }
+
+    fn tagged_media(media: &str, name: &str) -> Value {
+        let mut reply = message(77);
+        let file = reply["content"]["document"]["document"].clone();
+        let caption = format!("#TFS1 {}\nProject/files/{name}", blake3::hash(b"abc"));
+        let mut body = json!({"@type":media,"file_name":name});
+        if media == "photo" {
+            let mut small = file.clone();
+            small["id"] = json!(12);
+            body = json!({"@type":"photo","sizes":[
+                {"@type":"photoSize","width":1200,"height":800,"photo":file},
+                {"@type":"photoSize","width":90,"height":60,"photo":small}
+            ]});
+        } else {
+            body[media] = file;
+        }
+        let ty = format!("message{}{}", media[..1].to_uppercase(), &media[1..]);
+        reply["content"] = json!({"@type":ty,"caption":{"@type":"formattedText","text":caption}});
+        reply["content"][media] = body;
+        reply
+    }
+
+    #[test]
+    fn tagged_delivery_and_history_use_the_same_original() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        for (media, name) in [
+            ("document", "a.pdf"),
+            ("video", "clip@12-16-42.mp4"),
+            ("photo", "still.jpg"),
+            ("audio", "track.mp3"),
+            ("animation", "loop.gif"),
+        ] {
+            let path = dir.path().join(name);
+            fs::write(&path, b"abc")?;
+            let reply = tagged_media(media, name);
+            let caption = reply["content"]["caption"]["text"].as_str().unwrap();
+            let (mut client, _) = fake(vec![
+                json!({"@type":"optionValueBoolean","value":false}),
+                saved(),
+                json!({"@type":"message","chat_id":ME,"id":2}),
+                json!({"@type":"updateMessageSendSucceeded","old_message_id":2,"message":reply}),
+                saved(),
+                reply.clone(),
+            ]);
+            let mut pending = false;
+            let info = client.send_at(ME, &path, caption, None, &mut || {
+                pending = true;
+                Ok(())
+            })?;
+            assert!(pending);
+            let (current, file) = client.drive_message(ME, 77)?;
+            assert_eq!(current, info);
+            assert_eq!(current.name, name);
+            assert_eq!(file["id"], 44);
+            let mut group = reply;
+            group["chat_id"] = json!(-5);
+            assert_eq!(client.drive_document(-5, &group).unwrap().chat_id, -5);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn media_requires_original_sender_safe_path_and_consistent_name() {
+        let (client, _) = fake(vec![]);
+        for (media, name) in [("photo", "a.jpg"), ("video", "clip.mp4")] {
+            let msg = tagged_media(media, name);
+            assert!(client.drive_document(ME, &msg).is_some());
+            for (field, value) in [
+                ("/content/caption/text", json!("private")),
+                (
+                    "/content/caption/text",
+                    json!(format!("#TFS1 {}\nProject/../{name}", blake3::hash(b"abc"))),
+                ),
+                ("/sender_id/user_id", json!(9_999)),
+                ("/auto_delete_in", json!(30)),
+            ] {
+                let mut bad = msg.clone();
+                *bad.pointer_mut(field).unwrap() = value;
+                assert!(client.drive_document(ME, &bad).is_none());
+            }
+        }
+        let mut changed = tagged_media("video", "clip.mp4");
+        changed["content"]["video"]["file_name"] = json!("other.mp4");
+        assert!(client.drive_document(ME, &changed).is_none());
+        assert!(
+            client
+                .drive_document(ME, &tagged_media("photo", "image.exe"))
+                .is_none()
+        );
     }
 
     #[test]
@@ -1021,6 +1218,49 @@ mod tests {
             merged.files.iter().map(|f| f.id).collect::<Vec<_>>(),
             [10, 8, 6]
         );
+        Ok(())
+    }
+
+    #[test]
+    fn altered_photo_and_video_are_never_committed_even_at_original_size() -> Result<()> {
+        for (media, name) in [
+            ("document", "sample.txt"),
+            ("photo", "sample.jpeg"),
+            ("video", "sample.mp4"),
+            ("audio", "sample.mp3"),
+            ("animation", "sample.gif"),
+        ] {
+            let dir = tempfile::tempdir()?;
+            let cache = dir.path().join("cache");
+            fs::create_dir(&cache)?;
+            let remote = cache.join("download");
+            let dest = dir.path().join("restored");
+            let msg = tagged_media(media, name);
+            let mut replies = Vec::new();
+            for valid in [false, false, true] {
+                replies.extend([saved(), msg.clone(), saved(), complete(&remote)]);
+                if valid {
+                    replies.extend([saved(), json!({"@type":"ok"})]);
+                }
+            }
+            let (mut client, requests) = fake(replies);
+            client.cache = cache.canonicalize()?;
+            let info = client.drive_document(ME, &msg).unwrap();
+            fs::write(&remote, b"xyz")?;
+            assert!(client.drive_verify_sync(&info).is_err());
+            assert!(client.drive_download(&info, &dest).is_err());
+            assert!(!dest.exists());
+            fs::write(&remote, b"abc")?;
+            client.drive_download(&info, &dest)?;
+            assert_eq!(fs::read(dest)?, b"abc");
+            assert!(
+                requests
+                    .borrow()
+                    .iter()
+                    .filter(|r| kind(r) == "downloadFile")
+                    .all(|r| r["file_id"] == 44)
+            );
+        }
         Ok(())
     }
 

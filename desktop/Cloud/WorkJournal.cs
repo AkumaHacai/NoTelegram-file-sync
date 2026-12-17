@@ -48,6 +48,20 @@ internal sealed class WorkJournal<T>(string directory,string profile,string name
     }
 }
 
+internal sealed record SyncLogEntry(DateTimeOffset Time,string Target,string Folder,string Relative,string Reason);
+
+internal sealed class SyncLog(string directory,string profile)
+{
+    private readonly WorkJournal<SyncLogEntry> store=new(directory,profile,"sync-errors");
+    internal Task<SyncLogEntry[]> Read()=>store.Read();
+    internal async Task Append(SyncLogEntry[] items)
+    {
+        if(items.Length==0) return;
+        var previous=await store.Read();
+        await store.Save(items.Concat(previous).Take(200).ToArray());
+    }
+}
+
 internal sealed record WaitingFile(long Chat,string Root,string Identity,string Name,BusyAction Action,
     bool Cloud,CloudFolder.Entry? Eviction,int Interval,DateTimeOffset Since)
 {

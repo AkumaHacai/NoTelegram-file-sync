@@ -15,6 +15,7 @@ mod target;
 pub mod transfer;
 pub use drive::{DriveFile, DrivePage, FREE_LIMIT, PREMIUM_LIMIT, UsedChats};
 pub use probe::RangeSample;
+pub use protocol::{SyncStop, stops_sync};
 pub use target::DriveTarget;
 #[cfg(test)]
 mod tests;

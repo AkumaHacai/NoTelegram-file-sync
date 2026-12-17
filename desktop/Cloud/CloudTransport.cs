@@ -21,7 +21,7 @@ internal sealed record CloudDoc(long Id,string Name,long Size,long Date,string V
 
 internal record CloudPage(List<CloudDoc> Files,long? Next);
 internal sealed record CloudAddition(string Relative,CloudDoc Doc);
-internal sealed record CloudImports(List<CloudAddition> Files,int Conflicts,string[]? Busy=null);
+internal sealed record CloudImports(List<CloudAddition> Files,int Conflicts,string[]? Busy=null,SyncIssue[]? Issues=null);
 internal interface ICloudStore
 {
     Task<CloudImports> Import(string folder,string[] paths,CancellationToken cancel,Action<SyncUpdate> progress);

@@ -289,6 +289,28 @@ public sealed partial class MainWindow
         return Task.CompletedTask;
     }
 
+    private static string SyncReason(string reason)=>T(reason switch {
+        "read"=>"Не удалось прочитать файл на компьютере.",
+        "pending"=>"Нет подтверждения от Telegram. Повторная отправка заблокирована до проверки.",
+        "verify"=>"Не удалось подтвердить размер или содержимое файла в Telegram.",
+        "send"=>"Не удалось подготовить файл к отправке.",
+        "download"=>"Не удалось скачать или проверить файл.",
+        _=>reason
+    });
+
+    private async Task RecordSyncIssues(string profile,Target target,string root,SyncIssue[] issues)
+    {
+        if(App.Smoke || App.Preview || issues.Length==0) return;
+        try
+        {
+            var now=DateTimeOffset.Now;
+            var log=new SyncLog(PreferencesDirectory,profile);
+            await log.Append(issues.Select(i=>new SyncLogEntry(now,TargetLabel(target),
+                DriveClient.Display(Path.GetFileName(root)),DriveClient.Display(i.Relative,1024),i.Reason)).ToArray());
+        }
+        catch { Notify("Не удалось сохранить журнал синхронизации.",InfoBarSeverity.Warning); }
+    }
+
     private TransferJob QueueSync(Target target,string path,bool manual,string[]? retry=null)
     {
         var id=target.Id;
@@ -313,6 +335,7 @@ public sealed partial class MainWindow
                 job.Report(WithName(update.Stage=="sent"?"Отправлен":"Отправляется",DriveClient.Display(update.Relative,55)));
                 if(_destination.Id==id && _folder==path) ShowFileProgress(update);
             });
+            var profile=Profile;
             SyncResult result;
             try
             {
@@ -325,11 +348,22 @@ public sealed partial class MainWindow
                     if(choice==ContentDialogResult.Primary && _folders.GetValueOrDefault(id)==path)
                     {
                         var next=await Client.SyncAsync(path,id,((IProgress<SyncUpdate>)progress).Report,true,result.Token);
-                        result=next with {Uploaded=result.Uploaded+next.Uploaded,Downloaded=result.Downloaded+next.Downloaded};
+                        result=next with {Uploaded=result.Uploaded+next.Uploaded,Downloaded=result.Downloaded+next.Downloaded,
+                            Issues=(result.Issues??[]).Concat(next.Issues??[]).Distinct().ToArray()};
                     }
                 }
             }
-            catch(Exception ex) when(ex is not OperationCanceledException) { Pause(); throw; }
+            catch(Exception ex) when(ex is not OperationCanceledException)
+            {
+                Pause();
+                await RecordSyncIssues(profile,target,path,[new("",DriveClient.Display(ErrorMessage(ex)))]);
+                throw;
+            }
+            if(result.Issues is {Length:>0} issues)
+            {
+                job.Warning=DriveClient.Display(issues[0].Relative,120)+"\n"+SyncReason(issues[0].Reason)+"\n"+T("Подробности в журнале синхронизации.");
+                await RecordSyncIssues(profile,target,path,issues);
+            }
             if(_folders.GetValueOrDefault(id)!=path) return;
             foreach(var name in result.Busy??[]) ReportBusy(target,path,name,null,null);
             if(_destination.Id==id)

@@ -351,6 +351,7 @@ internal sealed partial class CloudFolder : IDisposable
                     attempts.Remove(name);
                     FileBusy?.Invoke(name,null,null);
                 }
+            if(response.Issues is {Length:>0}) status(new InvalidOperationException("Не удалось проверить некоторые файлы. Оригиналы остались на компьютере."));
             if(response.Conflicts>0) status(new InvalidOperationException("Конфликт имён. Локальные файлы сохранены."));
             foreach(var item in response.Files)
             {

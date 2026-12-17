@@ -124,7 +124,56 @@ fn reason(message: &str) -> &'static str {
     }
 }
 
+// Preserve the sanitized user-facing error while allowing the folder worker
+// to distinguish a session-wide failure from an individual rejected file.
+#[derive(Debug)]
+pub struct SyncStop {
+    message: String,
+    pub transient: bool,
+}
+impl std::fmt::Display for SyncStop {
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        out.write_str(&self.message)
+    }
+}
+impl std::error::Error for SyncStop {}
+
+pub fn stops_sync(error: &anyhow::Error) -> bool {
+    error.is::<super::transfer::Cancelled>()
+        || error.is::<SyncStop>()
+        || matches!(error.downcast_ref::<Unavailable>(), Some(Unavailable::Chat))
+}
+
 fn error(event: &Value, operation: &'static str) -> anyhow::Error {
+    let err = sanitized_error(event, operation);
+    let code = event["code"].as_i64().unwrap_or(0);
+    if matches!(code, 401 | 403 | 420 | 429 | 500..=599)
+        || matches!(
+            event["message"].as_str(),
+            Some(
+                "SESSION_REVOKED"
+                    | "SESSION_EXPIRED"
+                    | "AUTH_KEY_UNREGISTERED"
+                    | "AUTH_KEY_INVALID"
+                    | "CHAT_ADMIN_REQUIRED"
+                    | "CHANNEL_PRIVATE"
+                    | "CHANNEL_INVALID"
+                    | "CHAT_ID_INVALID"
+                    | "PEER_ID_INVALID"
+                    | "CHAT_WRITE_FORBIDDEN"
+            )
+        )
+    {
+        let message = err.to_string();
+        return err.context(SyncStop {
+            message,
+            transient: matches!(code, 500..=599),
+        });
+    }
+    err
+}
+
+fn sanitized_error(event: &Value, operation: &'static str) -> anyhow::Error {
     // Whitelist known labels. Never forward a TDLib message, even on login failure.
     let code = event["code"].as_i64().unwrap_or(0);
     let message = event["message"].as_str().unwrap_or_default();
@@ -192,9 +241,21 @@ impl Client {
     }
 
     fn poll(&mut self, end: Instant, interval: Duration) -> Result<Option<Value>> {
-        ensure!(!self.closed, "сессия TDLib закрыта");
+        ensure!(
+            !self.closed,
+            SyncStop {
+                message: "сессия TDLib закрыта".into(),
+                transient: false
+            }
+        );
         let left = end.saturating_duration_since(Instant::now());
-        ensure!(!left.is_zero(), "истекло время ожидания TDLib");
+        ensure!(
+            !left.is_zero(),
+            SyncStop {
+                message: "истекло время ожидания TDLib".into(),
+                transient: true
+            }
+        );
         let mut reply = self.wire.receive(left.min(interval))?;
         if let Some(event) = &mut reply
             && kind(event) == "updateAuthorizationState"
@@ -225,7 +286,13 @@ impl Client {
     }
 
     fn start(&mut self, mut request: Value) -> Result<()> {
-        ensure!(!self.closed, "сессия TDLib закрыта");
+        ensure!(
+            !self.closed,
+            SyncStop {
+                message: "сессия TDLib закрыта".into(),
+                transient: false
+            }
+        );
         self.seq += 1;
         request["@extra"] = json!(self.seq);
         let result = self.wire.send(&request);
@@ -308,10 +375,13 @@ impl Client {
                     .as_f64()
                     .unwrap_or(0.);
                 if retry > 0. {
-                    bail!(
-                        "TDLib отклонила отправку. Повторите через {} с",
-                        retry.ceil()
-                    );
+                    bail!(SyncStop {
+                        message: format!(
+                            "TDLib отклонила отправку. Повторите через {} с",
+                            retry.ceil()
+                        ),
+                        transient: false
+                    });
                 }
                 return Err(error(&event["error"], SEND));
             }
@@ -340,6 +410,29 @@ impl Drop for Client {
     fn drop(&mut self) {
         if !self.closed {
             let _ = self.shutdown("close", Duration::from_secs(5));
+        }
+    }
+}
+
+#[cfg(test)]
+mod sync_tests {
+    use super::*;
+    use serde_json::json;
+    #[test]
+    fn scope_of_sync_errors_does_not_depend_on_translated_text() {
+        for (code, message, fatal, transient) in [
+            (400, "FILE_PART_INVALID", false, false),
+            (400, "CHAT_ADMIN_REQUIRED", true, false),
+            (401, "SESSION_REVOKED", true, false),
+            (429, "FLOOD_WAIT_60", true, false),
+            (503, "unavailable", true, true),
+        ] {
+            let err = error(&json!({"code":code,"message":message}), "send");
+            assert_eq!(stops_sync(&err), fatal);
+            assert_eq!(
+                err.downcast_ref::<SyncStop>().is_some_and(|e| e.transient),
+                transient
+            );
         }
     }
 }

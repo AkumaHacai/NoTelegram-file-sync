@@ -45,7 +45,13 @@ pub(super) fn joined(file: &DriveFile) -> bool {
     file.unique_id.starts_with(VERSION)
 }
 
-fn hash_in_caption(caption: &str) -> Result<blake3::Hash> {
+// A newly published catalog was validated against the digests of all its
+// parts. Bind that proof to this session's exact physical message.
+pub(super) fn confirmed_join(file: &DriveFile, receipt: &Receipt) -> bool {
+    joined(file) && file.unique_id == format!("{VERSION}{}:{}", receipt.digest, receipt.unique_id)
+}
+
+pub(super) fn hash_in_caption(caption: &str) -> Result<blake3::Hash> {
     let hex = if let Some(tag) = caption.strip_prefix("#TFS1 ") {
         tag.split_once('\n').context(INVALID)?.0
     } else {

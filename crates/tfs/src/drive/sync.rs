@@ -30,7 +30,8 @@ pub(super) trait Drive {
         caption: &str,
         checkpoint: &mut dyn FnMut() -> Result<()>,
     ) -> Result<DriveFile>;
-    fn download(&mut self, file: &DriveFile, dest: &Path) -> Result<()>;
+    fn verify(&mut self, file: &DriveFile) -> Result<()>;
+    fn download(&mut self, file: &DriveFile, dest: &Path) -> Result<blake3::Hash>;
 }
 
 impl Drive for Session {
@@ -56,8 +57,12 @@ impl Drive for Session {
         self.drive_send_sync(path, caption, checkpoint)
     }
 
-    fn download(&mut self, file: &DriveFile, dest: &Path) -> Result<()> {
-        self.drive_download(file, dest)
+    fn verify(&mut self, file: &DriveFile) -> Result<()> {
+        self.drive_verify_sync(file)
+    }
+
+    fn download(&mut self, file: &DriveFile, dest: &Path) -> Result<blake3::Hash> {
+        self.drive_download_for_read(file, dest)
     }
 }
 
@@ -114,7 +119,9 @@ pub(super) fn import(
             seen.insert(id, remote.file);
         }
     }
-    Ok(json!({"ok":true,"files":files,"conflicts":result["conflicts"],"busy":result["busy"]}))
+    Ok(
+        json!({"ok":true,"files":files,"conflicts":result["conflicts"],"busy":result["busy"],"issues":result["issues"]}),
+    )
 }
 
 struct Policy<'a> {
@@ -895,18 +902,42 @@ pub(super) fn restore_version(
     Ok(sent)
 }
 
+// Only idempotent reads may be repeated. Never reissue sendMessage here.
+fn read_retry<T>(mut read: impl FnMut() -> Result<T>) -> Result<T> {
+    match read() {
+        Err(err)
+            if err
+                .downcast_ref::<tfs_telegram::SyncStop>()
+                .is_some_and(|s| s.transient) =>
+        {
+            for _ in 0..10 {
+                tfs_telegram::transfer::check()?;
+                std::thread::sleep(std::time::Duration::from_millis(100));
+            }
+            read()
+        }
+        result => result,
+    }
+}
+
 fn changes(
     drive: &mut impl Drive,
     root: &str,
     cursor: i64,
+    recent: bool,
 ) -> Result<(i64, BTreeMap<String, Remote>)> {
     let mut changes = BTreeMap::<String, Remote>::new();
     let mut high = cursor;
     let mut before = None;
     loop {
-        let page = drive.page(before)?;
+        let mut page = read_retry(|| drive.page(before))?;
+        // The recent history can be ahead of the search index. Only advance
+        // the search cursor from actual search results.
+        high = high.max(page.files.iter().map(|f| f.id).max().unwrap_or(0));
+        if recent && before.is_none() {
+            page.files.extend(read_retry(|| drive.recent())?);
+        }
         for file in page.files {
-            high = high.max(file.id);
             if let Some(item) = parse(root, file) {
                 let id = key(&item.relative);
                 if changes
@@ -936,6 +967,8 @@ fn changes(
 
 #[derive(Default)]
 struct Stats {
+    issues: Vec<Value>,
+    unreadable: BTreeSet<String>,
     audited: i64,
     exclusions: Option<Vec<Exclusion>>,
     unresolved_cloud: bool,
@@ -954,6 +987,22 @@ pub(super) struct Exclusion {
 }
 
 impl Stats {
+    fn issue(&mut self, relative: &str, reason: &str) {
+        self.skipped += 1;
+        if self.issues.len() < 64 {
+            self.issues
+                .push(json!({"relative":relative,"reason":reason}));
+        }
+    }
+
+    fn failure(&mut self, relative: &str, reason: &str, error: anyhow::Error) -> Result<()> {
+        if tfs_telegram::stops_sync(&error) {
+            return Err(error);
+        }
+        self.issue(relative, reason);
+        Ok(())
+    }
+
     fn skip(&mut self, path: String, meta: &Metadata, reason: &'static str) {
         self.skipped += 1;
         if let Some(items) = &mut self.exclusions {
@@ -992,7 +1041,22 @@ fn scan(
                 "Для синхронизации выберите папку до 100 000 элементов"
             );
             let item = item?;
-            let meta = item.metadata()?;
+            let leaf = item.file_name();
+            let name = leaf.to_string_lossy();
+            let meta = match item.metadata() {
+                Ok(meta) => meta,
+                Err(e) if backup => return Err(e.into()),
+                Err(_) => {
+                    let relative = if parent.is_empty() {
+                        name.into_owned()
+                    } else {
+                        format!("{parent}/{name}")
+                    };
+                    stats.unreadable.insert(key(&relative));
+                    stats.issue(&relative, "read");
+                    continue;
+                }
+            };
             #[cfg(windows)]
             {
                 use std::os::windows::fs::MetadataExt;
@@ -1001,8 +1065,6 @@ fn scan(
                 stats.unresolved_cloud |=
                     meta.file_attributes() & (0x400 | 0x1000 | 0x40000 | 0x400000) != 0;
             }
-            let leaf = item.file_name();
-            let name = leaf.to_string_lossy();
             let reason = if leaf.to_str().is_none() {
                 Some("name")
             } else if backup && meta.is_file() && database_journal(&name).is_some() {
@@ -1235,7 +1297,9 @@ pub(super) fn compare<'a>(
         };
         if let Some((file, hash)) = remote.get(&id) {
             message = file.id;
-            state = if item.size != file.size {
+            state = if index.records.get(&id).is_some_and(|r| r.id == 0) {
+                "unknown"
+            } else if item.size != file.size {
                 "changed"
             } else if let Some(expected) = hash {
                 let read = || -> Result<String> {
@@ -1306,9 +1370,9 @@ fn audit_group(
     loop {
         pages += 1;
         ensure!(pages <= 10_000, "Не удалось проверить всю историю чата.");
-        let mut page = drive.group_page(before)?;
+        let mut page = read_retry(|| drive.group_page(before))?;
         if before.is_none() {
-            page.files.extend(drive.recent()?);
+            page.files.extend(read_retry(|| drive.recent())?);
         }
         for file in page.files {
             if file.chat_id != chat || !file.mine || file.id <= 0 {
@@ -1365,7 +1429,7 @@ fn audit_group(
     let missing = if ids.is_empty() {
         BTreeSet::new()
     } else {
-        drive.missing(&ids)?
+        read_retry(|| drive.missing(&ids))?
     };
     // Remove stale links only in memory. An upload must be acknowledged
     // and checkpointed before replacing the persisted index entry.
@@ -1446,7 +1510,10 @@ fn run_progress(
         local.retain(|_, item| wanted.contains(&item.relative));
     }
     let mut oldest_edit = None;
-    let mut full = repair;
+    let pending = local
+        .keys()
+        .any(|id| index.records.get(id).is_some_and(|r| r.id == 0));
+    let mut full = repair || pending;
     if !repair && imports.is_none() {
         let mut changed = 0;
         for (id, item) in &local {
@@ -1474,15 +1541,7 @@ fn run_progress(
         };
         (index.cursor, tagged)
     } else if chat == 0 {
-        changes(
-            drive,
-            label,
-            if repair && index.deferred {
-                0
-            } else {
-                index.cursor
-            },
-        )?
+        changes(drive, label, if full { 0 } else { index.cursor }, full)?
     } else {
         let tagged = if full || oldest_edit.is_some() {
             let since = oldest_edit.filter(|_| !full).map(|id| id.max(index.cursor));
@@ -1497,7 +1556,23 @@ fn run_progress(
         "{TAKEN}"
     );
     let mut dirty = false;
-    let mut retry_page = retry.is_some();
+    let mut retry_page = retry.is_some() || !stats.unreadable.is_empty();
+    if !stats.unreadable.is_empty() {
+        // An unreadable entry is not a missing file. Don't restore over it
+        // or into an uninspected subtree.
+        remote.retain(|_, item| {
+            let mut path = item.relative.as_str();
+            loop {
+                if stats.unreadable.contains(&key(path)) {
+                    return false;
+                }
+                let Some((parent, _)) = path.rsplit_once('/') else {
+                    return true;
+                };
+                path = parent;
+            }
+        });
+    }
     let mut busy = Vec::new();
     let mut published = BTreeMap::new();
     for (id, item) in local {
@@ -1518,6 +1593,15 @@ fn run_progress(
                 item.file.id > r.id || (item.file.id == r.id && item.hash != r.remote)
             })
         });
+        // A missing search result is not proof that a send failed. This also
+        // covers a local edit made while the original receipt was outstanding.
+        if let Some(r) = old
+            && r.id == 0
+            && newer.as_ref().is_none_or(|n| n.hash != r.local)
+        {
+            stats.issue(&relative, "pending");
+            continue;
+        }
         if let Some(record) = old
             && imports.is_none()
             && (!repair || approval.is_some())
@@ -1544,7 +1628,11 @@ fn run_progress(
             retry_page |= newer.is_some();
             continue;
         };
-        let meta = fs::symlink_metadata(&file)?;
+        let Ok(meta) = fs::symlink_metadata(&file) else {
+            stats.issue(&relative, "read");
+            retry_page |= newer.is_some();
+            continue;
+        };
         if !meta.is_file()
             || unsafe_meta(&meta)
             || meta.len() == 0
@@ -1566,8 +1654,10 @@ fn run_progress(
             other => {
                 if matches!(other, Ok(None)) {
                     busy.push(relative);
+                    stats.skipped += 1;
+                } else {
+                    stats.issue(&relative, "read");
                 }
-                stats.skipped += 1;
                 retry_page |= newer.is_some();
                 continue;
             }
@@ -1576,13 +1666,54 @@ fn run_progress(
             file.starts_with(&root),
             "Исходный файл вышел за пределы папки"
         );
-        if unsafe_meta(&guard.metadata()?) || !super::cloud::single_link(&guard)? {
-            stats.skipped += 1;
-            retry_page |= newer.is_some();
-            continue;
+        let checked = (|| -> Result<_> {
+            let meta = guard.metadata()?;
+            ensure!(
+                !unsafe_meta(&meta) && super::cloud::single_link(&guard)?,
+                "Недопустимый файл"
+            );
+            Ok((meta, digest(guard.try_clone()?)?))
+        })();
+        let (meta, local) = match checked {
+            Ok(pair) => pair,
+            Err(e) => {
+                stats.failure(&relative, "read", e)?;
+                retry_page |= newer.is_some();
+                continue;
+            }
+        };
+        if let Some(remote) = &newer
+            && (remote.hash == local || old.is_some_and(|r| r.id == 0))
+        {
+            let expected = old.filter(|r| r.id == 0).map_or(meta.len(), |r| r.size);
+            let verified = (|| -> Result<()> {
+                ensure!(remote.file.size == expected, "Неверный размер документа");
+                read_retry(|| drive.verify(&remote.file))
+            })();
+            if let Err(e) = verified {
+                stats.failure(&relative, "verify", e)?;
+                if old.is_none_or(|r| r.id != 0) {
+                    // The message exists but its contents were not proven. Don't
+                    // repost it if Telegram search temporarily loses the result.
+                    ensure!(
+                        old.is_some() || index.records.len() < MAX_ENTRIES,
+                        "Переполнен индекс синхронизации"
+                    );
+                    let pending = Record {
+                        id: 0,
+                        remote: String::new(),
+                        local,
+                        size: meta.len(),
+                        modified: timestamp(&meta),
+                    };
+                    journal.save(&id, &pending)?;
+                    index.records.insert(id, pending);
+                    dirty = true;
+                }
+                retry_page = true;
+                continue;
+            }
         }
-        let meta = guard.metadata()?;
-        let local = digest(guard.try_clone()?)?;
         let mut record = Record {
             id: newer
                 .as_ref()
@@ -1611,15 +1742,52 @@ fn run_progress(
             report(json!({"event":"sync","relative":relative,"stage":"sending"}))?;
             // A part is not a committed file. If staging or chunk transport
             // fails, allow a retry until the logical document is about to send.
-            let sent = drive.send(
-                &file,
-                &caption(label, &relative, &record.local),
-                &mut || journal.save(&id, &record),
-            )?;
-            ensure!(
-                sent.chat_id == chat && sent.id > 0 && sent.size == record.size,
-                "Проверьте отправленный документ"
-            );
+            let mut pending = false;
+            let mut journal_failed = false;
+            let tag = caption(label, &relative, &record.local);
+            let sent = drive.send(&file, &tag, &mut || {
+                journal_failed = true;
+                journal.save(&id, &record)?;
+                journal_failed = false;
+                pending = true;
+                Ok(())
+            });
+            let mut reason = if pending { "pending" } else { "send" };
+            let checked = sent.and_then(|sent| {
+                reason = "verify";
+                ensure!(
+                    sent.chat_id == chat
+                        && sent.id > 0
+                        && sent.mine
+                        && sent.caption == tag
+                        && sent.name == relative.rsplit('/').next().unwrap_or_default()
+                        && sent.size == record.size,
+                    "Проверьте отправленный документ"
+                );
+                read_retry(|| drive.verify(&sent))?;
+                Ok(sent)
+            });
+            let sent = match checked {
+                Ok(sent) => sent,
+                Err(e) if journal_failed => return Err(e),
+                Err(e) => {
+                    if e.downcast_ref::<tfs_telegram::SyncStop>()
+                        .is_some_and(|s| s.transient)
+                    {
+                        // Only probe the connection. The send may already have succeeded.
+                        read_retry(|| drive.recent())?;
+                        stats.issue(&relative, reason);
+                    } else {
+                        stats.failure(&relative, reason, e)?;
+                    }
+                    if pending {
+                        // Keep the checkpoint in the final index before clearing the journal.
+                        index.records.insert(id, record);
+                        dirty = true;
+                    }
+                    continue;
+                }
+            };
             record.id = sent.id;
             record.remote.clone_from(&record.local);
             journal.save(&id, &record)?;
@@ -1648,7 +1816,7 @@ fn run_progress(
         "Группа доступна только для отправки"
     );
     if !published.is_empty() {
-        for file in drive.recent()? {
+        for file in read_retry(|| drive.recent())? {
             if let Some(item) = parse_in(label, chat, file) {
                 let id = key(&item.relative);
                 if let Some(&(base, sent)) = published.get(&id)
@@ -1727,14 +1895,22 @@ fn run_progress(
             continue;
         }
         let saved = files::save(&parent, &profile, &item.file, |part| {
-            drive.download(&item.file, part)?;
+            let digest = read_retry(|| drive.download(&item.file, part))?;
             ensure!(
-                digest(File::open(part)?)? == item.hash,
+                digest.to_hex().as_str() == item.hash,
                 "Содержимое документа не совпадает с подписью TFS"
             );
             Ok(())
-        })?;
-        let meta = fs::metadata(saved)?;
+        })
+        .and_then(|path| Ok(fs::metadata(path)?));
+        let meta = match saved {
+            Ok(meta) => meta,
+            Err(e) => {
+                stats.failure(&item.relative, "download", e)?;
+                retry_page = true;
+                continue;
+            }
+        };
         let record = Record {
             id: item.file.id,
             local: item.hash.clone(),
@@ -1758,6 +1934,9 @@ fn run_progress(
     }
     journal.clear()?;
     result["ok"] = json!(true);
+    if !stats.issues.is_empty() {
+        result["issues"] = Value::Array(stats.issues);
+    }
     result["uploaded"] = json!(stats.uploaded);
     result["downloaded"] = json!(stats.downloaded);
     result["conflicts"] = json!(stats.conflicts);
