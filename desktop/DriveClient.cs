@@ -198,14 +198,14 @@ internal sealed partial class DriveClient : IDisposable
     {
         var options = Options(pair, test);
         if (!File.Exists(options.FileName) || !File.Exists(options.Environment["TFS_TDJSON"]))
-            throw new InvalidOperationException("Не найдены компоненты TFS. Повторите сборку приложения.");
+            throw new InvalidOperationException("Не найдены компоненты NoTFS. Повторите сборку приложения.");
         var name=@"Local\TfsCancel-"+Guid.NewGuid().ToString("N");
         var signal=new EventWaitHandle(false,EventResetMode.ManualReset,name,out var created);
         try
         {
             if(!created) throw new IOException();
             options.Environment["TFS_CANCEL_EVENT"]=name;
-            return new DriveClient(Process.Start(options) ?? throw new InvalidOperationException("Не удалось запустить TFS."),signal);
+            return new DriveClient(Process.Start(options) ?? throw new InvalidOperationException("Не удалось запустить NoTFS."),signal);
         }
         catch { signal.Dispose(); throw; }
     }
@@ -228,14 +228,14 @@ internal sealed partial class DriveClient : IDisposable
     private async Task<JsonElement> ReadAsync()
     {
         string? line = await _reader.ReadLineAsync().ConfigureAwait(false);
-        if (line is null) throw new IOException("Соединение с TFS закрыто. Повторите вход.");
+        if (line is null) throw new IOException("Соединение с NoTFS закрыто. Повторите вход.");
         var response = JsonSerializer.Deserialize<JsonElement>(line);
         if (response.TryGetProperty("event", out _)) return response;
         if(response.TryGetProperty("cancelled",out var cancelled) && cancelled.ValueKind==JsonValueKind.True)
             throw new OperationCanceledException();
         if (!response.GetProperty("ok").GetBoolean())
         {
-            string message=response.TryGetProperty("error",out var error) ? Display(error.GetString()) : "TFS не смог выполнить операцию.";
+            string message=response.TryGetProperty("error",out var error) ? Display(error.GetString()) : "NoTFS не смог выполнить операцию.";
             if(response.TryGetProperty("transient",out var temporary) && temporary.ValueKind==JsonValueKind.True)
                 throw new TemporaryDriveException(message);
             throw new InvalidOperationException(message);

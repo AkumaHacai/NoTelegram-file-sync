@@ -1,0 +1,28 @@
+name: Feature request / Предложение
+description: Describe a workflow that NoTFS could improve. Можно писать по-русски.
+labels: [enhancement]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Please check the [roadmap](https://github.com/AkumaHacai/NoTelegram-file-sync/blob/main/ROADMAP.md) and existing issues first.
+        Use examples without personal information, credentials or real files.
+  - type: textarea
+    id: goal
+    attributes:
+      label: What are you trying to do? / Какую задачу хотите решить?
+      description: What do you do today and where do you get stuck?
+    validations:
+      required: true
+  - type: textarea
+    id: outcome
+    attributes:
+      label: What would a good result look like? / Какой результат вам нужен?
+      description: If this affects files, describe what should remain on disk and in the chat.
+    validations:
+      required: true
+  - type: textarea
+    id: context
+    attributes:
+      label: Alternatives or constraints / Ограничения и другие варианты
+      description: Consider offline use, bandwidth, disk space and privacy.

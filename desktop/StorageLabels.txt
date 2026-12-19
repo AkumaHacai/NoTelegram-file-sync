@@ -19,10 +19,10 @@
 Не удалось подтвердить отправку защищённого ключа.|Could not confirm the encrypted key upload.|ارسال کلید رمزگذاری‌شده تأیید نشد.|无法确认已上传加密密钥。
 Защищённый ключ не найден. Проверьте место хранения и доступ к чату.|Encrypted key not found. Check the key location and chat access.|کلید رمزگذاری‌شده پیدا نشد. محل کلید و دسترسی به گفتگو را بررسی کنید.|未找到加密密钥。请检查存储位置和聊天权限。
 Неверный пароль или повреждённый ключ.|Incorrect password or damaged key.|رمز اشتباه است یا کلید آسیب دیده است.|密码错误或密钥损坏。
-Служебные файлы TFS нельзя отправлять вручную.|Internal TFS files cannot be uploaded manually.|فایل‌های داخلی TFS را نمی‌توان دستی ارسال کرد.|无法手动上传 TFS 内部文件。
-Открыть TFS|Open TFS|باز کردن TFS|打开 TFS
+Служебные файлы NoTFS нельзя отправлять вручную.|Internal NoTFS files cannot be uploaded manually.|فایل‌های داخلی NoTFS را نمی‌توان دستی ارسال کرد.|无法手动上传 NoTFS 内部文件。
+Открыть NoTFS|Open NoTFS|باز کردن NoTFS|打开 NoTFS
 Документ Telegram|Telegram document|سند تلگرام|Telegram 文档
-Все файлы в TFS|All files in TFS|همهٔ فایل‌ها در TFS|TFS 中的所有文件
+Все файлы в NoTFS|All files in NoTFS|همهٔ فایل‌ها در NoTFS|NoTFS 中的所有文件
 Ссылка относится к другому аккаунту или сети.|This link belongs to another account or network.|این پیوند مربوط به حساب یا شبکهٔ دیگری است.|此链接属于其他账号或网络。
 Войдите, чтобы перейти к файлам.|Sign in to browse your files.|برای مرور فایل‌ها وارد شوید.|登录以查看文件。
 Показана часть чатов. Нажмите «Обновить», чтобы найти остальные.|Some chats are shown. Refresh to find more.|بخشی از گفتگوها نمایش داده شد. برای دیدن بقیه تازه‌سازی کنید.|仅显示部分聊天。刷新以查找更多。

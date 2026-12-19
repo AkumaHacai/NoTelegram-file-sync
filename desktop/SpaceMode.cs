@@ -206,14 +206,14 @@ public sealed partial class MainWindow
         var panel=new StackPanel{Spacing=10};
         panel.Children.Add(Note(Destination(_destination),true));
         panel.Children.Add(PathText(path));
-        panel.Children.Add(Note(T("TFS отправит файлы из этой папки и подпапок. Участники чата увидят их содержимое и пути.")));
+        panel.Children.Add(Note(T("NoTFS отправит файлы из этой папки и подпапок. Участники чата увидят их содержимое и пути.")));
         if(!reconnect)
         {
             panel.Children.Add(Note(T("После проверки копии в Telegram Windows освободит место. Файлы останутся видны здесь и скачаются при открытии.")));
         }
-        panel.Children.Add(Note(T("Новые файлы и правки отправляются автоматически, пока TFS открыт.")));
+        panel.Children.Add(Note(T("Новые файлы и правки отправляются автоматически, пока NoTFS открыт.")));
         panel.Children.Add(Note(T(HistoryHint)));
-        panel.Children.Add(Note(T("При следующем запуске TFS подключит эту папку. Чтобы остановить отправку, выберите «Отключить папку».")));
+        panel.Children.Add(Note(T("При следующем запуске NoTFS подключит эту папку. Чтобы остановить отправку, выберите «Отключить папку».")));
         var dialog=FolderDialog("Экономия места",panel,reconnect ? "Подключить папку" : "Отправить и освободить");
         var result=await dialog.ShowAsync();
         Progress.Visibility=Visibility.Visible;
@@ -295,11 +295,11 @@ public sealed partial class MainWindow
         {
             var panel=new StackPanel{Spacing=12};
             panel.Children.Add(Note(Destination(_destination),true));
-            panel.Children.Add(Note(T("Освобождает место только в облачной папке TFS. Исходная папка на ПК не изменится.")));
-            panel.Children.Add(Note(T("В Проводнике появятся ваши документы из этого чата. При открытии TFS скачает файл целиком.")));
+            panel.Children.Add(Note(T("Освобождает место только в облачной папке NoTFS. Исходная папка на ПК не изменится.")));
+            panel.Children.Add(Note(T("В Проводнике появятся ваши документы из этого чата. При открытии NoTFS скачает файл целиком.")));
             panel.Children.Add(Note(T("Правки автоматически отправляются в этот чат новой версией. Участники видят содержимое."),true));
             panel.Children.Add(Note(T(HistoryHint)));
-            panel.Children.Add(Note(T("TFS подключит эту папку при запуске. Для новых файлов используйте «Загрузить».")));
+            panel.Children.Add(Note(T("NoTFS подключит эту папку при запуске. Для новых файлов используйте «Загрузить».")));
             panel.Children.Add(PathText(path));
             var dialog=FolderDialog("Экономия места",panel,"Подключить папку");
             if(await dialog.ShowAsync()!=ContentDialogResult.Primary || App.Preview || App.Smoke) return;

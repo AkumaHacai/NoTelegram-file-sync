@@ -48,7 +48,7 @@ public sealed partial class MainWindow
                 });
                 string hint=state switch
                 {
-                    "multipart"=>T("Файлы больше {0} TFS разделит на части и соберёт при скачивании.",DriveFile.Bytes(_session!.Limit)),
+                    "multipart"=>T("Файлы больше {0} NoTFS разделит на части и соберёт при скачивании.",DriveFile.Bytes(_session!.Limit)),
                     "indexed"=>T("Есть запись о синхронизации. В загруженном списке чата файла нет."),
                     "similar"=>T("Совпали имя и размер. Содержимое не проверено."),
                     "changed"=>T("Версия в Telegram отличается от копии в выбранной папке."),

@@ -60,7 +60,7 @@ public sealed partial class MainWindow
         {
             cloudPanel.Children.Add(PathText(folder.Root));
             free=Minutes(cloudPanel,"Освобождать место в этой папке по таймеру",folder.FreeMinutes,15);
-            cloudPanel.Children.Add(Note(T("TFS повторно скачает файлы для сверки. Открытые, изменённые и закреплённые файлы останутся на ПК.")));
+            cloudPanel.Children.Add(Note(T("NoTFS повторно скачает файлы для сверки. Открытые, изменённые и закреплённые файлы останутся на ПК.")));
         }
         else cloudPanel.Children.Add(Note(T("Чтобы настроить таймер освобождения места, выберите чат с подключённой облачной папкой.")));
         var backupPanel=new StackPanel{Spacing=8};
@@ -164,8 +164,8 @@ public sealed partial class MainWindow
         panel.Children.Add(PathText(Path.Combine(file.Root,file.Name.Replace('/','\\'))));
         if(owner!=null) panel.Children.Add(owner);
         panel.Children.Add(Note(T(file.Eviction==null ?
-            "Закройте файл и нажмите «Повторить». Если выбрать «Ждать», TFS отправит файл после закрытия." :
-            "Файл остался на ПК. Если выбрать «Ждать», TFS проверит копию в Telegram и освободит место после закрытия файла.")));
+            "Закройте файл и нажмите «Повторить». Если выбрать «Ждать», NoTFS отправит файл после закрытия." :
+            "Файл остался на ПК. Если выбрать «Ждать», NoTFS проверит копию в Telegram и освободит место после закрытия файла.")));
         panel.Children.Add(Note(T("Остальные файлы обрабатываются независимо. Пропущенный файл проверим при следующем запуске операции.")));
         remember.Content=T("Запомнить мой выбор");
         panel.Children.Add(remember);

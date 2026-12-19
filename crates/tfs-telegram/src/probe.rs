@@ -34,7 +34,7 @@ impl Session {
         })
     }
 
-    /// Fetch one exact ciphertext range from a self-sent TFS document and
+    /// Fetch one exact ciphertext range from a self-sent NoTFS document and
     /// compare it to a locally authenticated record before reporting success.
     pub fn probe(
         &mut self,

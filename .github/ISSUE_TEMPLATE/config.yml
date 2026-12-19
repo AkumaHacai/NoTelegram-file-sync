@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Security and sensitive reports / Конфиденциальные сообщения
+    url: https://github.com/AkumaHacai/NoTelegram-file-sync/security/policy
+    about: Do not describe security incidents in a public issue.
+  - name: User guide / Руководство
+    url: https://github.com/AkumaHacai/NoTelegram-file-sync/blob/main/docs/desktop.md
+    about: Setup, sync, recovery and troubleshooting in Russian.

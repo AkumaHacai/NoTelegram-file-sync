@@ -1,72 +1,142 @@
 name: Check Windows installers
+
 on:
   release:
     types: [published]
   workflow_dispatch:
     inputs:
       tag:
-        description: Published release tag
-        required: true
+        description: Published tag to check. Leave empty to build and test this ref.
+        required: false
+        type: string
+      keep_packages:
+        description: Retain tested candidate packages as Actions artifacts for one day
+        required: false
+        type: boolean
+        default: false
+
 permissions:
   contents: read
 
 jobs:
   install:
+    name: Install, upgrade and remove (${{ matrix.arch }})
     strategy:
       fail-fast: false
       matrix:
         include:
-          - { os: windows-latest, arch: x64 }
-          - { os: windows-11-arm, arch: arm64 }
+          - { os: windows-2025, arch: x64, rust: x86_64-pc-windows-msvc }
+          - { os: windows-11-arm, arch: arm64, rust: aarch64-pc-windows-msvc }
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 10
+    timeout-minutes: 35
+    env:
+      ARCH: ${{ matrix.arch }}
+      TAG: ${{ inputs.tag || github.event.release.tag_name }}
     steps:
-      - name: Verify release checksum
-        shell: pwsh
+      - name: Check CPU and tag
+        run: |
+          if ([Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString() -ne $env:ARCH) { throw 'Wrong runner CPU' }
+          if ($env:TAG -and $env:TAG -cnotmatch '^v[0-9]+\.[0-9]+\.[0-9]+$') { throw 'Expected a vX.Y.Z tag' }
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: env.TAG == ''
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        if: env.TAG == ''
+        with:
+          dotnet-version: '10.0.x'
+      - name: Build candidate from the selected commit
+        if: env.TAG == ''
+        run: |
+          $version = ([xml](Get-Content desktop/TfsDesktop.csproj -Raw)).Project.PropertyGroup.Version
+          if ($env:GITHUB_REF_TYPE -eq 'tag' -and $env:GITHUB_REF_NAME -cne "v$version") { throw 'Ref and version differ' }
+          rustup default stable
+          rustup target add ${{ matrix.rust }}
+          if ($LASTEXITCODE) { throw 'Rust target unavailable' }
+          dotnet tool install wix --version 4.0.6 --tool-path target/wix
+          if ($LASTEXITCODE) { throw 'WiX install failed' }
+          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products '*' -property installationPath
+          $crt = Get-ChildItem "$vs\VC\Redist\MSVC\*\$env:ARCH\Microsoft.VC14*.CRT" -Directory |
+            Sort-Object { [version]$_.Parent.Parent.Name } -Descending | Select-Object -First 1
+          if (!$crt) { throw 'MSVC redistributable not found' }
+          ./tools/package.ps1 -Arch $env:ARCH -Wix ./target/wix/wix.exe -Crt $crt.FullName -Destination current
+      - name: Verify the current package and download the last earlier release
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ inputs.tag || github.event.release.tag_name }}
         run: |
-          gh release download "$env:TAG" --repo "$env:GITHUB_REPOSITORY" -p '*-win-${{ matrix.arch }}.msi' -p SHA256SUMS.txt
-          if ($LASTEXITCODE) { throw 'Download failed' }
-          $msi = Get-Item *.msi
-          $sha = (Get-FileHash $msi).Hash
-          if ((Get-Content SHA256SUMS.txt) -notcontains "$sha  $($msi.Name)") { throw 'Checksum mismatch' }
-          # Exercise the actual upgrade path on a disposable runner when a previous package exists.
+          function Confirm-NoTFSFile([string]$name) {
+            $file = Get-Item -LiteralPath $name
+            $sha = (Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash
+            if ((Get-Content -LiteralPath "$($file.DirectoryName)/SHA256SUMS.txt") -notcontains "$sha  $($file.Name)") {
+              throw "Checksum mismatch for $name"
+            }
+          }
+          function Save-NoTFSRelease([string]$tag, [string]$folder) {
+            gh release download $tag --repo "$env:GITHUB_REPOSITORY" -D $folder -p "NoTFS-$($tag.Substring(1))-win-$env:ARCH.msi" -p SHA256SUMS.txt
+            if ($LASTEXITCODE) { throw 'Cannot download installer' }
+            Confirm-NoTFSFile "$folder/NoTFS-$($tag.Substring(1))-win-$env:ARCH.msi"
+          }
+          if ($env:TAG) {
+            $version = $env:TAG.Substring(1)
+            Save-NoTFSRelease $env:TAG current
+          } else {
+            $version = ([xml](Get-Content desktop/TfsDesktop.csproj -Raw)).Project.PropertyGroup.Version
+            Confirm-NoTFSFile "current/NoTFS-$version-win-$env:ARCH.msi"
+            Confirm-NoTFSFile "current/NoTFS-$version-win-$env:ARCH.zip"
+          }
           $releases = gh release list --repo "$env:GITHUB_REPOSITORY" --exclude-drafts --exclude-pre-releases --json tagName | ConvertFrom-Json
           if ($LASTEXITCODE) { throw 'Cannot list releases' }
-          $older = $releases.tagName | Where-Object { $_ -match '^v\d+\.\d+\.\d+$' -and [version]$_.Substring(1) -lt [version]$env:TAG.Substring(1) } |
+          $older = $releases.tagName | Where-Object { $_ -cmatch '^v[0-9]+\.[0-9]+\.[0-9]+$' -and [version]$_.Substring(1) -lt [version]$version } |
             Sort-Object { [version]$_.Substring(1) } -Descending | Select-Object -First 1
-          if ($older) {
-            gh release download $older --repo "$env:GITHUB_REPOSITORY" -D previous -p '*-win-${{ matrix.arch }}.msi' -p SHA256SUMS.txt
-            if ($LASTEXITCODE) { throw 'Cannot download previous installer' }
-            $old = Get-Item previous/*.msi
-            if ((Get-Content previous/SHA256SUMS.txt) -notcontains "$((Get-FileHash $old).Hash)  $($old.Name)") { throw 'Previous installer checksum mismatch' }
-          }
-      - name: Install, upgrade, start without an account, and uninstall
-        shell: pwsh
+          if ($older) { Save-NoTFSRelease $older previous }
+      - name: Test portable startup, installation, upgrade and removal without an account
         run: |
-          if ([Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString() -ne '${{ matrix.arch }}') { throw 'Wrong runner CPU' }
-          $msi = (Get-Item *.msi).FullName
+          $msi = (Get-Item current/*.msi).FullName
           $app = "$env:LOCALAPPDATA\Programs\NoTFS"
-          function Invoke-TfsMsi([string]$action, [string]$package=$msi, [string]$ui='/qn') {
+          function Invoke-NoTFSInstaller([string]$action, [string]$package=$msi, [string]$ui='/qn') {
             $p = Start-Process msiexec.exe -ArgumentList "/$action `"$package`" $ui /norestart /l*v setup.log" -Wait -PassThru -WindowStyle Hidden
             if ($p.ExitCode) { Get-Content setup.log -Tail 60; throw "MSI returned $($p.ExitCode)" }
           }
-          if (Test-Path previous/*.msi) {
-            Invoke-TfsMsi i (Get-Item previous/*.msi).FullName
-            Invoke-TfsMsi i $msi '/passive'
-          } else { Invoke-TfsMsi i }
-          try {
-            $version = [Reflection.AssemblyName]::GetAssemblyName("$app\TfsDesktop.dll").Version.ToString(3)
-            if ((Split-Path -Leaf $msi) -ne "NoTFS-$version-win-${{ matrix.arch }}.msi") { throw 'Wrong installed version' }
-            $env:TFS_TDJSON = "$app\tdlib\tdjson.dll"
-            & "$app\tfs.exe" telegram inspect
+          function Confirm-NoTFSApp([string]$folder) {
+            $version = [Reflection.AssemblyName]::GetAssemblyName("$folder\TfsDesktop.dll").Version.ToString(3)
+            if ((Split-Path -Leaf $msi) -cne "NoTFS-$version-win-$env:ARCH.msi") { throw 'Wrong installed version' }
+            if (!$env:TAG) {
+              foreach ($file in 'LICENSE','THIRD-PARTY-NOTICES.txt','THIRD_PARTY_NOTICES.md','Brand\NoTFS.ico') {
+                if (!(Test-Path -LiteralPath "$folder\$file" -PathType Leaf)) { throw "Missing $file" }
+              }
+            }
+            $env:TFS_TDJSON = "$folder\tdlib\tdjson.dll"
+            & "$folder\tfs.exe" telegram inspect
             if ($LASTEXITCODE) { throw 'TDLib check failed' }
-            $gui = Start-Process "$app\TfsDesktop.exe" -ArgumentList '--smoke-test' -PassThru -WindowStyle Hidden
+            $gui = Start-Process "$folder\TfsDesktop.exe" -ArgumentList '--smoke-test' -PassThru -WindowStyle Hidden
             if (!$gui.WaitForExit(30000) -or $gui.ExitCode -ne 0) {
-              Get-Content "$app\startup-test.log" -ErrorAction Continue
+              Get-Content "$folder\startup-test.log" -ErrorAction Continue
               throw 'Startup check failed'
             }
-          } finally { Invoke-TfsMsi x }
+          }
+          if (!$env:TAG) {
+            Expand-Archive -LiteralPath (Get-Item current/*.zip).FullName -DestinationPath portable
+            Confirm-NoTFSApp (Resolve-Path portable).Path
+          }
+          if (Test-Path previous/*.msi) {
+            Invoke-NoTFSInstaller i (Get-Item previous/*.msi).FullName
+            Invoke-NoTFSInstaller i $msi '/passive'
+          } else { Invoke-NoTFSInstaller i }
+          try {
+            Confirm-NoTFSApp $app
+            if (!$env:TAG -and !(Test-Path "$([Environment]::GetFolderPath('Programs'))\NoTFS.lnk")) { throw 'Missing shortcut' }
+          } finally { Invoke-NoTFSInstaller x }
           if (Test-Path "$app\TfsDesktop.exe") { throw 'Uninstall failed' }
+          if (!$env:TAG) {
+            Invoke-NoTFSInstaller i
+            try { Confirm-NoTFSApp $app } finally { Invoke-NoTFSInstaller x }
+            if (Test-Path "$app\TfsDesktop.exe") { throw 'Clean uninstall failed' }
+          }
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: env.TAG == '' && inputs.keep_packages
+        with:
+          name: NoTFS-${{ matrix.arch }}-${{ github.sha }}
+          path: current/
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0

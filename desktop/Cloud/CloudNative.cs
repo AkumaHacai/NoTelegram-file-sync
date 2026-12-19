@@ -210,7 +210,7 @@ internal static class CloudNative
         var pin=GCHandle.Alloc(tag,GCHandleType.Pinned);
         try
         {
-            var reg=new Registration { Size=Marshal.SizeOf<Registration>(),Name="NotTelegram File Sync",Version="1.0",
+            var reg=new Registration { Size=Marshal.SizeOf<Registration>(),Name="NoTFS",Version="1.0",
                 Provider=ProviderId,Root=pin.AddrOfPinnedObject(),RootLength=tag.Length };
             // FULL hydration, eagerly populated names, no auto-dehydration or hardlinks.
             var policies=new Policies { Size=Marshal.SizeOf<Policies>(),Hydration=2,Population=3,InSync=0x100 };

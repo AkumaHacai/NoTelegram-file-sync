@@ -3,6 +3,8 @@ name = "transfer-lab"
 version = "0.1.0"
 edition = "2024"
 publish = false
+license.workspace = true
+repository.workspace = true
 
 [dependencies]
 lz4_flex = { version = "0.14", default-features = false, features = ["std", "safe-encode", "safe-decode", "checked-decode"] }

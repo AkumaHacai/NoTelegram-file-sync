@@ -151,7 +151,7 @@ pub(super) fn run(opts: Options, repo: Option<PathBuf>, key: Option<PathBuf>) ->
         "тестовая"
     };
     eprintln!(
-        "NotTelegram File Sync использует Telegram API ({network} сеть). У сессии есть права аккаунта. Архивы хранятся в личном Избранном."
+        "NoTFS использует Telegram API ({network} сеть). У сессии есть права аккаунта. Архивы хранятся в личном Избранном."
     );
     let mut session = if matches!(opts.action, Action::Login) {
         Session::connect(profile.path(), !opts.production)?

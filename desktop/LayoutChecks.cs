@@ -26,6 +26,8 @@ public sealed partial class MainWindow
     private void CheckLoadingGeometry()
     {
         if (!App.Smoke || _client != null) throw new InvalidOperationException("Expected offline smoke mode");
+        if (Title != "NoTFS" || WelcomeTitle.Text != Title || BrandTitle.Text != Title)
+            throw new InvalidOperationException("Inconsistent application title");
         const string installed=@"C:\Programs\NoTFS", portable=@"D:\out\TfsDesktop.exe";
         var exe=Path.Combine(installed,"TfsDesktop.exe");
         if(!ExplorerIntegration.CanRepair(exe,ExplorerIntegration.Command(portable,"Directory"),installed) ||

@@ -59,7 +59,7 @@ public sealed partial class MainWindow
         var panel = new StackPanel { Spacing = 12 };
         panel.Children.Add(PathText(path));
         panel.Children.Add(Note(T("Копия — один зашифрованный архив. Для восстановления нужен ключ.")));
-        panel.Children.Add(Note(T("TFS отправит файлы из этой папки и подпапок. Участники чата увидят их содержимое и пути.")));
+        panel.Children.Add(Note(T("NoTFS отправит файлы из этой папки и подпапок. Участники чата увидят их содержимое и пути.")));
         panel.Children.Add(Note(SyncFrequency()));
         var dialog = FolderDialog("Что сделать с папкой?", panel, "Создать копию");
         dialog.SecondaryButtonText = T("Синхронизация");

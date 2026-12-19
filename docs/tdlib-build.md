@@ -4,7 +4,7 @@
 
 ## Подготовка x64
 
-Для локального испытания Telegram File Sync закреплён пакет [tdlib.native.win-x64 1.8.71](https://www.nuget.org/packages/tdlib.native.win-x64/1.8.71). Это сторонняя сборка ForNeVeR из открытых исходников TDLib. Проверку можно повторить без учётной записи Telegram и запуска DLL.
+Для локального испытания NoTFS закреплён пакет [tdlib.native.win-x64 1.8.71](https://www.nuget.org/packages/tdlib.native.win-x64/1.8.71). Это сторонняя сборка ForNeVeR из открытых исходников TDLib. Проверку можно повторить без учётной записи Telegram и запуска DLL.
 
 ## Установка в этот проект
 
@@ -38,6 +38,6 @@ $env:TFS_TDJSON = (Resolve-Path -LiteralPath .\target\tdlib\tdjson.dll).Path
 
 13 декабря 2026 года проверены чистая и повторная подготовка, отказ при изменённой копии пакета и отказ при изменённой копии DLL. Статический анализ через `dumpbin` подтвердил архитектуру x64 всех четырёх библиотек, таблицы зависимостей и наличие экспортов `td_create_client_id`, `td_execute`, `td_receive`, `td_send` у tdjson. Успешная подготовка библиотеки не подтверждает подключение к Telegram.
 
-Для пакета указана лицензия `BSL-1.0 AND Apache-2.0 AND Zlib`. Перед распространением двоичных сборок подготовить полный набор уведомлений по [TDLib](https://github.com/tdlib/td/blob/f10611ee1f03f91ddae8185483a1ccfd3d664668/LICENSE_1_0.txt), [OpenSSL](https://github.com/openssl/openssl/blob/openssl-3.6.5/LICENSE.txt) и [zlib](https://zlib.net/zlib_license.html). Включённый в пакет файл LICENSE.txt содержит только Boost Software License.
+Для пакета указана лицензия `BSL-1.0 AND Apache-2.0 AND Zlib`. [Скрипт упаковки](../tools/package-notices.ps1) включает в MSI и ZIP уведомления по [TDLib](https://github.com/tdlib/td/blob/f10611ee1f03f91ddae8185483a1ccfd3d664668/LICENSE_1_0.txt), [OpenSSL](https://github.com/openssl/openssl/blob/openssl-3.6.5/LICENSE.txt) и [zlib](https://zlib.net/zlib_license.html). Исходный файл LICENSE.txt из NuGet содержит только Boost Software License. [Сведения о компонентах и лицензиях](../THIRD_PARTY_NOTICES.md) нужно сверять при обновлении пакета.
 
 Для обновления заново проверить владельца, исходники, подмодуль TDLib, сертификат, версии OpenSSL и zlib, схему API, состав пакета и контрольные суммы. Изменять версию и хеши совместно с проверками загрузчика. Выпуск собственных бинарных сборок требует отдельной сборки и контроля зависимостей.

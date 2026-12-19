@@ -49,7 +49,7 @@ pub(super) fn validate_selection(path: PathBuf) -> Result<PathBuf> {
     if desktop.try_exists()? {
         ensure!(
             !paths::overlaps(&path, &paths::resolve(&desktop)?),
-            "Служебная папка TFS"
+            "Служебная папка NoTFS"
         );
     }
     Ok(path)
@@ -94,7 +94,7 @@ fn selected_source(path: &Path, automatic: bool) -> Result<(PathBuf, File)> {
                 .as_deref(),
             Some("tfslink" | "tfswrapped")
         ),
-        "Служебные файлы TFS нельзя отправлять вручную."
+        "Служебные файлы NoTFS нельзя отправлять вручную."
     );
     let reader = open_checked(&path, automatic)?;
     Ok((path, reader))
@@ -132,7 +132,7 @@ fn open_checked(path: &Path, automatic: bool) -> Result<File> {
     }
     ensure!(
         !name.to_ascii_lowercase().ends_with(".tfskey") && !magic.starts_with(b"TFSKEY01"),
-        "Ключ восстановления TFS нельзя отправлять в Telegram"
+        "Ключ восстановления NoTFS нельзя отправлять в Telegram"
     );
     Ok(reader)
 }

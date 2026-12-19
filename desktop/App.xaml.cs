@@ -19,7 +19,7 @@ public partial class App : Application
     private static extern int MessageBox(nint owner, string message, string title, uint flags);
 
     internal static void InstallerFailed() =>
-        MessageBox(0,Locale.T("Не удалось запустить установщик. Скачайте обновление с GitHub."),"NotTelegram File Sync",0x10);
+        MessageBox(0,Locale.T("Не удалось запустить установщик. Скачайте обновление с GitHub."),"NoTFS",0x10);
 
     internal static void Record(string message)
     {
@@ -29,13 +29,13 @@ public partial class App : Application
     private static void StartupFailure(Exception error)
     {
         Record(error.ToString());
-        if (!Smoke) MessageBox(0, Locale.T("Не удалось открыть окно TFS.") + $" (0x{error.HResult:X8})", "NotTelegram File Sync", 0x10);
+        if (!Smoke) MessageBox(0, Locale.T("Не удалось открыть окно NoTFS.") + $" (0x{error.HResult:X8})", "NoTFS", 0x10);
         Environment.Exit(1);
     }
 
     public App()
     {
-        if (Smoke) File.WriteAllText(LogPath, "Starting TFS desktop smoke test\n");
+        if (Smoke) File.WriteAllText(LogPath, "Starting NoTFS desktop smoke test\n");
         UnhandledException += (_, e) =>
         {
             if (Smoke) StartupFailure(e.Exception);

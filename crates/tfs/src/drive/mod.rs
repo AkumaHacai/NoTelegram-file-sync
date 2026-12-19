@@ -222,7 +222,7 @@ impl<R: BufRead, W: Write> Pipe<R, W> {
         // Never echo JSON, including malformed credentials.
         serde_json::from_str(&line)
             .map(Some)
-            .map_err(|_| anyhow::anyhow!("Неверная команда TFS"))
+            .map_err(|_| anyhow::anyhow!("Неверная команда NoTFS"))
     }
 
     fn send(&mut self, value: Value) -> Result<()> {

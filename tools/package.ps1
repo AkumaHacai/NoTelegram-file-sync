@@ -2,7 +2,8 @@
 param(
     [Parameter(Mandatory)][ValidateSet('x64','arm64')][string]$Arch,
     [Parameter(Mandatory)][string]$Crt,
-    [string]$Wix = 'wix'
+    [string]$Wix = 'wix',
+    [string]$Destination = (Join-Path $PSScriptRoot '../target/dist')
 )
 $ErrorActionPreference='Stop'
 $Arch=$Arch.ToLowerInvariant()
@@ -11,7 +12,7 @@ $version=([xml](Get-Content "$repo/desktop/TfsDesktop.csproj" -Raw)).Project.Pro
 $name="NoTFS-$version-win-$Arch"
 $work=New-Item -ItemType Directory -Path "$repo/target/$name-$([guid]::NewGuid())"
 $stage="$work/app"
-$dist=New-Item -ItemType Directory -Force -Path "$repo/target/dist"
+$dist=New-Item -ItemType Directory -Force -Path $Destination
 $flags=$env:CARGO_ENCODED_RUSTFLAGS
 try {
     $remap="--remap-path-prefix=$env:USERPROFILE=/build"
@@ -20,6 +21,7 @@ try {
 } finally { $env:CARGO_ENCODED_RUSTFLAGS=$flags }
 if (Test-Path "$stage/startup-test.log") { Remove-Item -LiteralPath "$stage/startup-test.log" }
 Copy-Item -LiteralPath "$repo/LICENSE" -Destination $stage
+& "$repo/tools/package-notices.ps1" -Arch $Arch -Stage $stage
 if ((Split-Path -Leaf (Split-Path -Parent (Resolve-Path $Crt))) -ne $Arch) { throw 'Wrong CRT architecture directory' }
 foreach ($dll in 'msvcp140','msvcp140_1','msvcp140_2','msvcp140_atomic_wait','msvcp140_codecvt_ids','vcruntime140','vcruntime140_1','concrt140') {
     $source=Join-Path $Crt "$dll.dll"
@@ -55,7 +57,7 @@ $refs=[Collections.Generic.List[string]]::new()
 $directories=Write-TfsDirectory $stage
 $xml=@"
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
-  <Package Name="NotTelegram File Sync" Manufacturer="NoTFS" Version="$version"
+  <Package Name="NoTFS" Manufacturer="NoTFS" Version="$version"
            Scope="perUser" UpgradeCode="65A320AF-50EC-49CA-9F52-E6EE7E07BC91" InstallerVersion="500">
     <MajorUpgrade DowngradeErrorMessage="A newer version of NoTFS is already installed." />
     <MediaTemplate EmbedCab="yes" />
@@ -64,7 +66,7 @@ $xml=@"
     </StandardDirectory>
     <StandardDirectory Id="ProgramMenuFolder">
       <Component Id="StartMenu" Guid="*">
-        <Shortcut Id="Launch" Name="NotTelegram File Sync" Target="[INSTALLFOLDER]TfsDesktop.exe" WorkingDirectory="INSTALLFOLDER" />
+        <Shortcut Id="Launch" Name="NoTFS" Target="[INSTALLFOLDER]TfsDesktop.exe" WorkingDirectory="INSTALLFOLDER" />
         <RegistryValue Root="HKCU" Key="Software\NoTFS\Installer" Name="StartMenu" Type="integer" Value="1" KeyPath="yes" />
       </Component>
     </StandardDirectory>
@@ -77,6 +79,11 @@ $xml | Set-Content "$work/app.wxs" -Encoding utf8NoBOM
 if ($LASTEXITCODE) { throw 'Installer build failed' }
 & $Wix msi decompile "$work/$name.msi" -x "$work/check" -o "$work/check.wxs"
 if ($LASTEXITCODE) { throw 'Cannot extract installer' }
+$package=([xml](Get-Content -Raw -LiteralPath "$work/check.wxs")).Wix.Package
+if ($package.Name -ne 'NoTFS' -or $package.Version -ne $version -or
+    !$package.SelectSingleNode(".//*[local-name()='Shortcut' and @Name='NoTFS']")) {
+    throw 'Unexpected installer name, version or Start menu shortcut'
+}
 foreach ($entry in ([xml]$xml).SelectNodes("//*[local-name()='File']")) {
     if ((Get-FileHash -LiteralPath $entry.Source).Hash -ne (Get-FileHash -LiteralPath "$work/check/File/$($entry.Id)").Hash) {
         throw "Installer payload mismatch: $($entry.Id)"

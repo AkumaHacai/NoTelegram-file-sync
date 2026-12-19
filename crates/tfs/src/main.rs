@@ -1,4 +1,4 @@
-//! NotTelegram File Sync. The native drive and the optional backup CLI share TDLib.
+//! NoTFS. The native drive and the optional backup CLI share TDLib.
 mod drive;
 mod engine;
 mod paths;
@@ -23,7 +23,7 @@ use tfs_archive::Archive;
 #[command(
     name = "tfs",
     version,
-    about = "NotTelegram File Sync — неофициальный файловый менеджер для Telegram с резервным копированием"
+    about = "NoTFS — неофициальный файловый менеджер для Telegram с резервным копированием"
 )]
 struct Options {
     /// Каталог независимого архива
@@ -32,7 +32,7 @@ struct Options {
     /// Отдельный файл восстановления. Храните его отдельно от архива
     #[arg(long, global = true)]
     key: Option<PathBuf>,
-    /// Папка журнала NotTelegram File Sync. По умолчанию %LOCALAPPDATA%/TFS-agent
+    /// Папка журнала NoTFS. По умолчанию %LOCALAPPDATA%/TFS-agent
     #[arg(long)]
     state: Option<PathBuf>,
     #[command(subcommand)]
@@ -198,8 +198,7 @@ fn run(options: Options) -> Result<()> {
         command: options.command,
     };
     let state = paths::prepare(&mut cli)?;
-    let mut agent =
-        Agent::open(&state).context("Не удалось открыть журнал профиля NotTelegram File Sync")?;
+    let mut agent = Agent::open(&state).context("Не удалось открыть журнал профиля NoTFS")?;
     if matches!(cli.command, Command::Init) {
         return job(&mut agent, "init", || {
             tfs_archive::init(&cli.repo, &cli.key)?;
@@ -253,7 +252,7 @@ fn run(options: Options) -> Result<()> {
 
 fn main() -> std::process::ExitCode {
     if let Err(error) = run(Options::parse()) {
-        eprintln!("Ошибка NotTelegram File Sync: {error:#}");
+        eprintln!("Ошибка NoTFS: {error:#}");
         std::process::ExitCode::FAILURE
     } else {
         std::process::ExitCode::SUCCESS

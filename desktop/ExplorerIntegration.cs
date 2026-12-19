@@ -17,10 +17,12 @@ internal static class ExplorerIntegration
     private const string ClassKey = @"Software\Classes\CLSID\" + ClassId;
     private const string NamespaceKey = Explorer + @"Desktop\NameSpace\" + ClassId;
     private const string HideKey = Explorer + @"HideDesktopIcons\NewStartPanel";
-    private const string Name = "NotTelegram File Sync";
+    private const string Name = "NoTFS";
     internal const string ChooseFolder = "--choose-folder";
     private const string LinkExtension = @"Software\Classes\.tfslink";
-    private const string LinkType = @"Software\Classes\NotTelegramFileSync.Link";
+    // Keep the registered ProgID and verb keys stable for existing .tfslink files.
+    private const string LinkProgId = "NotTelegramFileSync.Link";
+    private const string LinkType = @"Software\Classes\" + LinkProgId;
     private const string OpenLink = LinkType + @"\shell\open\command";
     private static string Browse => $"\"{Exe}\" --browse \"%1\"";
     private static readonly string[] Types = ["*", "Directory", @"Directory\Background", "DesktopBackground"];
@@ -52,7 +54,7 @@ internal static class ExplorerIntegration
         _ => throw new ArgumentOutOfRangeException(nameof(type))
     };
 
-    private static string Icon => Path.Combine(AppContext.BaseDirectory, "Brand", "NotTelegramFileSync.ico");
+    private static string Icon => Path.Combine(AppContext.BaseDirectory, "Brand", "NoTFS.ico");
 
     // A portable build must never take the installed application's verbs.
     internal static bool CanRepair(string exe,string? command,string installDir)
@@ -74,10 +76,12 @@ internal static class ExplorerIntegration
         var command=owner?.GetValue("") as string;
         var installDir=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"Programs","NoTFS");
         if (!CanRepair(Exe,command,installDir)) return;
+        using var registeredClass = Registry.CurrentUser.OpenSubKey(ClassKey);
         using var oldIcon = Registry.CurrentUser.OpenSubKey(ClassKey + @"\DefaultIcon");
         using var desktop = Registry.CurrentUser.OpenSubKey(Verb("DesktopBackground"));
         using var link = Registry.CurrentUser.OpenSubKey(OpenLink);
         if (!string.Equals(command, Command(Exe,"Directory"), StringComparison.OrdinalIgnoreCase)
+            || registeredClass?.GetValue("") as string != Name
             || oldIcon?.GetValue("") as string != Icon + ",0" || desktop?.GetValue("") as string != folderLabel
             || !string.Equals(link?.GetValue("") as string, Browse, StringComparison.OrdinalIgnoreCase))
             Set(true, fileLabel, folderLabel);
@@ -108,7 +112,7 @@ internal static class ExplorerIntegration
             if (File.GetAttributes(Root).HasFlag(FileAttributes.ReparsePoint))
                 throw new IOException();
             foreach (var key in owned) Put(key, "TfsOwner", ClassId);
-            Put(LinkExtension, null, "NotTelegramFileSync.Link");
+            Put(LinkExtension, null, LinkProgId);
             Put(LinkType, null, Locale.T("Документ Telegram"));
             Put(LinkType + @"\DefaultIcon", null, Icon + ",0");
             Put(OpenLink, null, Browse);
@@ -154,7 +158,7 @@ internal static class ExplorerIntegration
            path.AsSpan(3).IndexOfAny(":\r\n\0\"".AsSpan()) < 0;
 }
 
-// A menu click while TFS is open must use the existing account and its selected chat.
+// A menu click while NoTFS is open must use the existing account and its selected chat.
 // A received path only presents a local confirmation, never an upload command.
 internal sealed class Activation : IDisposable
 {

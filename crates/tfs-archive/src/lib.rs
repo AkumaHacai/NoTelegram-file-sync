@@ -1,4 +1,4 @@
-//! Portable local TFS archive and a repository-free backup codec.
+//! Portable local NoTFS archive and a repository-free backup codec.
 //! The caller serializes writers and validates restore paths.
 mod codec;
 mod crypto;

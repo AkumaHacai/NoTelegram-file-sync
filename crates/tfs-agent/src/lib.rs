@@ -1,4 +1,4 @@
-//! Local job journal, source traversal and transactional restore for TFS.
+//! Local job journal, source traversal and transactional restore for NoTFS.
 use std::fs::{self, File};
 use std::io;
 use std::path::{Path, PathBuf};

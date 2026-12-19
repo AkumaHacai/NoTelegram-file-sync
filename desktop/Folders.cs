@@ -32,7 +32,7 @@ public sealed partial class MainWindow
                 bool enable = !ExplorerIntegration.Installed;
                 ExplorerIntegration.Set(enable,T("Синхронизировать с NoTFS"),T("Синхронизировать с NoTFS"));
                 UpdateSettings();
-                Notify(enable ? "TFS добавлен в меню и боковую панель Проводника." : "Команды убраны. Файлы сохранены.");
+                Notify(enable ? "NoTFS добавлен в меню и боковую панель Проводника." : "Команды убраны. Файлы сохранены.");
             }
             catch { Notify("Не удалось изменить меню Проводника.",InfoBarSeverity.Error); }
         };
@@ -235,15 +235,15 @@ public sealed partial class MainWindow
         var panel=new StackPanel{Spacing=12};
         panel.Children.Add(new TextBlock{Text=Destination(target),TextWrapping=TextWrapping.Wrap,FontWeight=Microsoft.UI.Text.FontWeights.SemiBold});
         panel.Children.Add(new TextBlock{Text=path,TextWrapping=TextWrapping.Wrap,FlowDirection=FlowDirection.LeftToRight,IsTextSelectionEnabled=true});
-        panel.Children.Add(Note(T("TFS отправит файлы из этой папки и подпапок. Участники чата увидят их содержимое и пути.")));
+        panel.Children.Add(Note(T("NoTFS отправит файлы из этой папки и подпапок. Участники чата увидят их содержимое и пути.")));
         ShowSelection(panel,_automation.SyncRules);
         panel.Children.Add(Note(SyncFrequency(),true));
         panel.Children.Add(Note(T(HistoryHint)));
         panel.Children.Add(new TextBlock{Text=T(target.Id==0 ?
-            "Новые файлы из одноимённой папки TFS в Избранном будут скачаны. Существующие файлы останутся на месте." :
+            "Новые файлы из одноимённой папки NoTFS в Избранном будут скачаны. Существующие файлы останутся на месте." :
             "В этом чате работает только отправка. Файлы других участников не скачиваются."), TextWrapping=TextWrapping.Wrap});
-        if(target.Id!=0) panel.Children.Add(Note(T("При запуске TFS проверит журнал и отправит заново файлы, которых больше нет в чате.")));
-        panel.Children.Add(Note(T("Файлы больше {0} TFS разделит на части и соберёт при скачивании.",DriveFile.Bytes(_session.Limit))));
+        if(target.Id!=0) panel.Children.Add(Note(T("При запуске NoTFS проверит журнал и отправит заново файлы, которых больше нет в чате.")));
+        panel.Children.Add(Note(T("Файлы больше {0} NoTFS разделит на части и соберёт при скачивании.",DriveFile.Bytes(_session.Limit))));
         var dialog=FolderDialog("Синхронизация папки",panel,"Начать");
         if (await dialog.ShowAsync()!=ContentDialogResult.Primary) return;
         Progress.Visibility=Visibility.Visible;

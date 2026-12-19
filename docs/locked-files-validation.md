@@ -54,7 +54,7 @@
 $env:TFS_TDJSON = (Resolve-Path desktop/out/tdlib/tdjson.dll).Path
 cargo fmt --all -- --check
 cargo clippy --locked --workspace --all-targets -- -D warnings
-cargo test --locked --workspace --release -- --include-ignored
+cargo test --locked --workspace --release -- --include-ignored --skip database_export_roundtrip
 ```
 
-Сценарии с блокировками и повторной отправкой находятся в [тестах синхронизации](../crates/tfs/src/drive/sync/tests.rs). Работающие базы проверяют [тесты SQLite](../crates/tfs/src/drive/backup/tests.rs) и [отдельный стенд серверных баз](../desktop/tests/DatabaseTest.cs). Для серверов нужны штатные средства экспорта и импорта. Проверка [VSS и Cloud Files](../desktop/tests/Program.cs) запускается отдельно от Rust. Для VSS требуется согласие на повышение прав.
+Сценарии с блокировками и повторной отправкой находятся в [тестах синхронизации](../crates/tfs/src/drive/sync/tests.rs). Работающие базы проверяют [тесты SQLite](../crates/tfs/src/drive/backup/tests.rs) и [отдельный стенд серверных баз](../desktop/tests/DatabaseTest.cs). Тест database_export_roundtrip требует внешней фикстуры. Его запускает [отдельная проверка](status.md#extended-local-checks) с помощью штатных средств экспорта и импорта. Проверка [VSS и Cloud Files](../desktop/tests/Program.cs) запускается отдельно от Rust. Для VSS требуется согласие на повышение прав.

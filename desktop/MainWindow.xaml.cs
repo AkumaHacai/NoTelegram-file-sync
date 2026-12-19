@@ -39,7 +39,7 @@ public sealed partial class MainWindow : Window
     public MainWindow()
     {
         InitializeComponent();
-        AppWindow.SetIcon(Path.Combine(AppContext.BaseDirectory, "Brand", "NotTelegramFileSync.ico"));
+        AppWindow.SetIcon(Path.Combine(AppContext.BaseDirectory, "Brand", "NoTFS.ico"));
         App.Record("Main window XAML ready");
         ExtendsContentIntoTitleBar = true;
         SetTitleBar(DragArea);
@@ -109,9 +109,9 @@ public sealed partial class MainWindow : Window
         InvalidOperationException or InvalidDataException when Locale.Current==0 || Locale.Known(error.Message) => T(error.Message),
         InvalidOperationException when error.Message.StartsWith("ошибка TDLib ",StringComparison.Ordinal)
             => "TDLib " + error.Message.Split(' ')[^1],
-        JsonException or FormatException => "Не удалось прочитать ответ TFS. Проверьте версию приложения.",
+        JsonException or FormatException => "Не удалось прочитать ответ NoTFS. Проверьте версию приложения.",
         UnauthorizedAccessException => "Нет доступа к выбранному файлу или папке.",
-        IOException => "Не удалось завершить операцию. Проверьте доступ к файлам и соединение с TFS.",
+        IOException => "Не удалось завершить операцию. Проверьте доступ к файлам и соединение с NoTFS.",
         _ => T("Не удалось выполнить операцию. Повторите попытку.")
     };
 
@@ -648,7 +648,7 @@ public sealed partial class MainWindow : Window
         foreach (string path in paths)
         {
             if(Path.GetExtension(path).ToLowerInvariant() is ".tfsjoin" or ".tfschunk")
-                throw new InvalidOperationException(T("Служебные файлы TFS нельзя загружать вручную."));
+                throw new InvalidOperationException(T("Служебные файлы NoTFS нельзя загружать вручную."));
             if (new FileInfo(path).Length > _session.Limit)
                 throw new InvalidOperationException(T("Файл {0} превышает лимит {1}.",Path.GetFileName(path), DriveFile.Bytes(_session.Limit))+
                     " "+T("Для отправки по частям используйте синхронизацию папки."));

@@ -1,0 +1,63 @@
+name: Bug report / Ошибка
+description: Help reproduce a problem with NoTFS. Можно писать по-русски.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        For security, wrong-recipient or data exposure reports, follow the [private reporting instructions](https://github.com/AkumaHacai/NoTelegram-file-sync/security/policy).
+        If data is at risk, pause transfers and preserve originals. Do not retry on your only copy.
+        Не публикуйте коды, QR, API Hash, ключи, содержимое чатов, реальные пути и полные журналы.
+  - type: input
+    id: version
+    attributes:
+      label: NoTFS version and install type / Версия и способ установки
+      placeholder: 0.7.0, x64, portable ZIP
+    validations:
+      required: true
+  - type: input
+    id: windows
+    attributes:
+      label: Windows version and architecture / Версия Windows и архитектура
+      placeholder: Windows 11, build 26100, ARM64
+    validations:
+      required: true
+  - type: dropdown
+    id: feature
+    attributes:
+      label: Where did it happen? / Где возникла ошибка?
+      options:
+        - Setup, updates or login
+        - Upload, download or browsing
+        - Folder sync or version history
+        - Files on demand or File Explorer
+        - Backup, scheduling or restore
+        - CLI
+        - Other
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Reproduction steps / Как повторить
+      description: Use made-up files. Include the chat type only, never its title or ID.
+      placeholder: |
+        1. Create a test folder with sample.txt.
+        2. Connect it to Saved Messages.
+        3. ...
+    validations:
+      required: true
+  - type: textarea
+    id: result
+    attributes:
+      label: Expected and actual results / Что ожидали и что произошло
+      description: Include a short sanitized error message, if relevant.
+    validations:
+      required: true
+  - type: checkboxes
+    id: privacy
+    attributes:
+      label: Privacy / Конфиденциальность
+      options:
+        - label: I removed credentials, account details, personal files and raw logs. Личные данные удалены.
+          required: true

@@ -3,7 +3,7 @@
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
     xmlns:local="using:TfsDesktop"
     xmlns:media="using:Microsoft.UI.Xaml.Media"
-    Title="NotTelegram File Sync">
+    Title="NoTFS">
     <Grid Background="{ThemeResource PageBrush}">
     <Viewbox Stretch="Uniform" HorizontalAlignment="Center" VerticalAlignment="Center">
     <Grid x:Name="PageRoot" Width="1000" Height="675" Background="{ThemeResource PageBrush}" RowDefinitions="48,*">
@@ -37,7 +37,7 @@
                               Data="M10 14 H22 M19.5 11.5 L22 14 19.5 16.5 M22 20 H10 M12.5 17.5 L10 20 12.5 22.5"/>
                     </Canvas>
                 </Viewbox>
-                <TextBlock Grid.Column="1" Text="NotTelegram File Sync" VerticalAlignment="Center" FontWeight="SemiBold"
+                <TextBlock x:Name="BrandTitle" Grid.Column="1" Text="NoTFS" VerticalAlignment="Center" FontWeight="SemiBold"
                     Foreground="{ThemeResource HeadingBrush}" TextTrimming="CharacterEllipsis" />
                 <Grid Grid.Column="2" x:Name="Progress" Visibility="Collapsed" VerticalAlignment="Center"
                       HorizontalAlignment="Center" ColumnDefinitions="18,Auto" MaxWidth="450" ColumnSpacing="10" Height="36" IsHitTestVisible="False">
@@ -54,8 +54,8 @@
                 <Grid x:Name="Welcome" MinHeight="507" RowDefinitions="*,Auto">
                     <Grid ColumnDefinitions="*,352" ColumnSpacing="8" Margin="0,0,0,16">
                         <StackPanel Spacing="14" VerticalAlignment="Center">
-                            <TextBlock Text="NotTelegram&#x0a;File Sync" Style="{StaticResource Heading}" FontSize="52" LineHeight="56" CharacterSpacing="-25" FlowDirection="LeftToRight" TextAlignment="Left"/>
-                            <TextBlock Text="Неофициальный файловый менеджер для Telegram" Style="{StaticResource Detail}" FontSize="17"/>
+                            <TextBlock x:Name="WelcomeTitle" Text="NoTFS" Style="{StaticResource Heading}" FontSize="64" LineHeight="76" CharacterSpacing="-30" FlowDirection="LeftToRight" TextAlignment="Left"/>
+                            <TextBlock Text="Неофициальный клиент для синхронизации папок с Telegram" Style="{StaticResource Detail}" FontSize="17"/>
                             <StackPanel Orientation="Horizontal" Spacing="10" Margin="0,17,0,0">
                                 <Button x:Name="SignIn" Style="{StaticResource Primary}" Click="BeginLogin" Content="Войти в Telegram" MinHeight="46" FontSize="15" Padding="23,9"/>
                                 <Button x:Name="Configure" Style="{StaticResource Secondary}" Click="SettingsClick" Content="Настройки" MinHeight="46"/>
@@ -103,7 +103,7 @@
                     <Grid Grid.Row="1" ColumnDefinitions="Auto,*" ColumnSpacing="13" Padding="0,20,0,10"
                           BorderBrush="{ThemeResource PanelEdge}" BorderThickness="0,1,0,0">
                         <FontIcon Glyph="&#xE946;" FontSize="17" VerticalAlignment="Top" Margin="0,2,0,0" Foreground="{ThemeResource SubtleBrush}"/>
-                        <TextBlock Grid.Column="1" Text="Telegram API даёт доступ к чатам и отправке сообщений. Файлы без сквозного шифрования."
+                        <TextBlock Grid.Column="1" Text="NoTFS использует Telegram API и получает доступ к вашим чатам. При синхронизации файлы и пути видны участникам чата. Только резервные копии шифруются перед отправкой."
                             Style="{StaticResource Detail}" FontSize="14"/>
                     </Grid>
                 </Grid>

@@ -39,14 +39,14 @@
 Начать синхронизацию|Start sync|شروع همگام‌سازی|开始同步
 Проверено в {0}|Checked at {0}|بررسی در {0}|上次检查 {0}
 Проверить сейчас|Check now|اکنون بررسی شود|立即检查
-При запуске TFS проверит журнал и отправит заново файлы, которых больше нет в чате.|When you start sync, TFS checks the log and resends files missing from the chat.|در شروع همگام‌سازی، فایل‌هایی که دیگر در گفتگو نیستند دوباره ارسال می‌شوند.|启动时会检查记录并重新上传聊天中已不存在的文件。
+При запуске NoTFS проверит журнал и отправит заново файлы, которых больше нет в чате.|When you start sync, NoTFS checks the log and resends files missing from the chat.|در شروع همگام‌سازی، فایل‌هایی که دیگر در گفتگو نیستند دوباره ارسال می‌شوند.|启动时会检查记录并重新上传聊天中已不存在的文件。
 Для отправки по частям используйте синхронизацию папки.|Use folder sync to send this file in parts.|برای ارسال چندبخشی از همگام‌سازی پوشه استفاده کنید.|请使用文件夹同步来分块上传。
-Служебные файлы TFS нельзя загружать вручную.|TFS service files cannot be uploaded manually.|فایل‌های داخلی TFS را نمی‌توان دستی بارگذاری کرد.|无法手动上传 TFS 内部文件。
+Служебные файлы NoTFS нельзя загружать вручную.|NoTFS service files cannot be uploaded manually.|فایل‌های داخلی NoTFS را نمی‌توان دستی بارگذاری کرد.|无法手动上传 NoTFS 内部文件。
 Резервная копия папки|Back up folder|پشتیبان‌گیری از پوشه|备份文件夹
 Облачный пароль Telegram|Telegram cloud password|گذرواژهٔ ابری تلگرام|Telegram 云密码
 Облачный пароль|Cloud password|گذرواژهٔ ابری|云密码
 Введите пароль двухэтапной аутентификации, который вы задали в Telegram.|Enter the two-step verification password you set in Telegram.|گذرواژهٔ تأیید دومرحله‌ای را که در تلگرام تعیین کرده‌اید وارد کنید.|请输入你在 Telegram 中设置的两步验证密码。
-Освобождает место только в облачной папке TFS. Исходная папка на ПК не изменится.|Only the TFS cloud folder can free up space. Your original folder stays unchanged.|فقط فضای پوشهٔ ابری آزاد می‌شود. پوشهٔ اصلی تغییر نمی‌کند.|仅释放 TFS 云文件夹中的空间，不会改动原始文件夹。
+Освобождает место только в облачной папке NoTFS. Исходная папка на ПК не изменится.|Only the NoTFS cloud folder can free up space. Your original folder stays unchanged.|فقط فضای پوشهٔ ابری آزاد می‌شود. پوشهٔ اصلی تغییر نمی‌کند.|仅释放 NoTFS 云文件夹中的空间，不会改动原始文件夹。
 Версия на ПК|PC version|نسخهٔ محلی|本机版本
 В журнале|In sync log|در گزارش|同步记录
 Есть запись о синхронизации. В загруженном списке чата файла нет.|A sync was recorded. This file is missing from the loaded chat results.|همگام‌سازی ثبت شده است. این فایل در فهرست بارگیری‌شدهٔ گفتگو نیست.|有同步记录，但已加载的聊天列表中没有此文件。
@@ -74,7 +74,7 @@
 Сначала отключите синхронизацию или экономию места.|Stop sync or disconnect the cloud folder first.|ابتدا همگام‌سازی یا اتصال پوشهٔ ابری را متوقف کنید.|请先停止同步或断开云文件夹。
 Чат скрыт. Вернуть его можно через «+».|Chat hidden. Use + to add it back.|گفتگو پنهان شد. با + آن را برگردانید.|聊天已隐藏。点击 + 即可重新添加。
 По частям|In parts|چندبخشی|分块
-Файлы больше {0} TFS разделит на части и соберёт при скачивании.|TFS splits files over {0} and rejoins them on download.|TFS فایل‌های بزرگ‌تر از {0} را تقسیم و هنگام دانلود دوباره ترکیب می‌کند.|TFS 会拆分超过 {0} 的文件，下载时自动合并。
+Файлы больше {0} NoTFS разделит на части и соберёт при скачивании.|NoTFS splits files over {0} and rejoins them on download.|NoTFS فایل‌های بزرگ‌تر از {0} را تقسیم و هنگام دانلود دوباره ترکیب می‌کند.|NoTFS 会拆分超过 {0} 的文件，下载时自动合并。
 Резервные копии|Backups|نسخه‌های پشتیبان|备份
 Выберите копию и нажмите «Восстановить».|Select a backup and click Restore.|نسخه‌ای را انتخاب و روی بازیابی کلیک کنید.|选择备份并点击“恢复”。
 Файлы скачиваются при открытии.|Files download when opened.|فایل‌ها هنگام باز کردن دانلود می‌شوند.|打开时下载文件。
@@ -85,9 +85,9 @@
 Отдельная папка TFS Cloud|Separate TFS Cloud folder|پوشهٔ جداگانهٔ TFS Cloud|单独的 TFS Cloud 文件夹
 Добавить новые файлы…|Add new files…|افزودن فایل‌های جدید…|添加新文件…
 Чтобы открыть облачные файлы, снова подключите эту папку в том же чате.|To open cloud files, reconnect this folder in the same chat.|برای باز کردن فایل‌های ابری، پوشه را در همان گفتگو دوباره متصل کنید.|要打开云文件，请在同一聊天中重新连接此文件夹。
-TFS отправит файлы из этой папки и подпапок. Участники чата увидят их содержимое и пути.|TFS will upload this folder and its subfolders. Chat members can see file contents and paths.|فایل‌های این پوشه و زیرپوشه‌ها ارسال می‌شوند. اعضای گفتگو محتوا و مسیرها را می‌بینند.|TFS 将上传该文件夹及子文件夹中的文件。聊天成员可查看文件内容和路径。
-После проверки копии в Telegram Windows освободит место. Файлы останутся видны здесь и скачаются при открытии.|Windows frees space after TFS verifies the Telegram copy. Files stay visible and download when opened.|پس از بررسی نسخهٔ تلگرام، ویندوز فضا را آزاد می‌کند. فایل‌ها دیده می‌شوند و هنگام باز شدن دانلود می‌شوند.|核对 Telegram 副本后，Windows 将释放空间。文件仍然可见，打开时自动下载。
-Оставьте TFS открытым. Правки отправляются автоматически. Для новых файлов выберите «Добавить новые файлы…».|Keep TFS open. Edits upload automatically. For new files, choose Add new files…|TFS را باز نگه دارید. ویرایش‌ها خودکار ارسال می‌شوند. برای فایل جدید از «افزودن فایل‌های جدید» استفاده کنید.|请保持 TFS 运行。编辑会自动上传。要上传新文件，请选择“添加新文件…”。
+NoTFS отправит файлы из этой папки и подпапок. Участники чата увидят их содержимое и пути.|NoTFS will upload this folder and its subfolders. Chat members can see file contents and paths.|فایل‌های این پوشه و زیرپوشه‌ها ارسال می‌شوند. اعضای گفتگو محتوا و مسیرها را می‌بینند.|NoTFS 将上传该文件夹及子文件夹中的文件。聊天成员可查看文件内容和路径。
+После проверки копии в Telegram Windows освободит место. Файлы останутся видны здесь и скачаются при открытии.|Windows frees space after NoTFS verifies the Telegram copy. Files stay visible and download when opened.|پس از بررسی نسخهٔ تلگرام، ویندوز فضا را آزاد می‌کند. فایل‌ها دیده می‌شوند و هنگام باز شدن دانلود می‌شوند.|核对 Telegram 副本后，Windows 将释放空间。文件仍然可见，打开时自动下载。
+Оставьте NoTFS открытым. Правки отправляются автоматически. Для новых файлов выберите «Добавить новые файлы…».|Keep NoTFS open. Edits upload automatically. For new files, choose Add new files…|NoTFS را باز نگه دارید. ویرایش‌ها خودکار ارسال می‌شوند. برای فایل جدید از «افزودن فایل‌های جدید» استفاده کنید.|请保持 NoTFS 运行。编辑会自动上传。要上传新文件，请选择“添加新文件…”。
 После перезапуска выберите этот чат и ту же папку в «Экономии места».|After restarting, select this chat and the same folder in Save disk space.|پس از راه‌اندازی دوباره، همین گفتگو و پوشه را در بخش کاهش مصرف فضا انتخاب کنید.|重启后，请在此聊天的“节省磁盘空间”中选择同一个文件夹。
 Отправить и освободить|Upload and free space|ارسال و آزاد کردن فضا|上传并释放空间
 Проверяем копии в Telegram…|Verifying Telegram copies…|بررسی نسخه‌های تلگرام…|正在验证 Telegram 副本…

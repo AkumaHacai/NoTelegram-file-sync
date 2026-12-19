@@ -69,7 +69,7 @@ impl Agent {
         for entry in fs::read_dir(root.path())? {
             ensure!(
                 entry?.file_name() == "profile",
-                "state must be a dedicated TFS directory"
+                "state must be a dedicated NoTFS directory"
             );
         }
         root.private("profile")?;
@@ -118,7 +118,7 @@ impl Agent {
                 PRAGMA user_version=1;
             ")?,
             1 => {}
-            _ => bail!("unsupported TFS journal schema"),
+            _ => bail!("unsupported NoTFS journal schema"),
         }
         tx.execute(
             "UPDATE jobs SET status='interrupted', finished_at=unixepoch() WHERE status='running'",

@@ -179,7 +179,7 @@ public sealed partial class MainWindow
             .OrderByDescending(p=>p.Author==_session!.Account).ThenBy(p=>p.Author).ToArray();
         if(plans.Length==0)
         {
-            Notify("В доступной истории нет папок TFS. Для архивов откройте «Резервные копии».",InfoBarSeverity.Informational);
+            Notify("В доступной истории нет папок NoTFS. Для архивов откройте «Резервные копии».",InfoBarSeverity.Informational);
             return;
         }
         await WaitForDialog(job.Token);

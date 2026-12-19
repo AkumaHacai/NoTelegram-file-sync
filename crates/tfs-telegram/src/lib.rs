@@ -194,7 +194,7 @@ impl Session {
         })
     }
 
-    /// Validate the neutral TFS object name. The caller supplies verified ciphertext.
+    /// Validate the neutral NoTFS object name. The caller supplies verified ciphertext.
     pub fn send(&mut self, path: &Path) -> Result<i64> {
         let path = path.canonicalize()?;
         let name = path
@@ -204,7 +204,7 @@ impl Session {
         let meta = path.metadata()?;
         ensure!(
             name_ok(name) && meta.is_file() && (1..=MAX_FILE).contains(&meta.len()),
-            "недопустимый документ TFS"
+            "недопустимый документ NoTFS"
         );
         let chat = self
             .client
@@ -261,7 +261,7 @@ impl Session {
                 }
                 cursor = id;
                 if let Some(doc) = self.document(m).filter(|d| d.name.starts_with(prefix)) {
-                    ensure!(result.len() < 1_000_000, "слишком много документов TFS");
+                    ensure!(result.len() < 1_000_000, "слишком много документов NoTFS");
                     result.push(doc);
                 }
             }

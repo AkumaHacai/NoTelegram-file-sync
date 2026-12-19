@@ -114,7 +114,7 @@ fn regular_file(path: &Path) -> Result<File> {
 }
 
 // TDLib may turn spaces in long filenames into underscores. Recover only
-// this exact substitution for an original TFS document. A caption cannot
+// this exact substitution for an original NoTFS document. A caption cannot
 // change any other character, extension or directory component of the name.
 fn sync_basename<'a>(wire: &'a str, caption: &'a str) -> &'a str {
     let Some((header, path)) = caption.split_once('\n') else {
@@ -660,7 +660,7 @@ impl Session {
             .file_name()
             .and_then(|n| n.to_str())
             .context("Неверное имя документа")?;
-        ensure!(!name_ok(name), "Служебное имя архива TFS");
+        ensure!(!name_ok(name), "Служебное имя архива NoTFS");
         let source = regular_file(&path)?;
         let meta = source.metadata()?;
         let limit = self.drive_limit()?;
@@ -674,7 +674,7 @@ impl Session {
         reader.read_exact(&mut first[..n])?;
         ensure!(
             first != *b"TFSKEY01" && !name.to_ascii_lowercase().ends_with(".tfskey"),
-            "Ключ восстановления TFS нельзя отправлять в Telegram"
+            "Ключ восстановления NoTFS нельзя отправлять в Telegram"
         );
         let mut digest = blake3::Hasher::new();
         digest.update(&first[..n]);
@@ -683,7 +683,7 @@ impl Session {
         if let Ok(expected) = multipart::hash_in_caption(caption) {
             ensure!(
                 digest == expected,
-                "Содержимое документа не совпадает с подписью TFS"
+                "Содержимое документа не совпадает с подписью NoTFS"
             );
         }
         if let Some(expected) = envelope {
@@ -803,7 +803,7 @@ impl Session {
         let digest = self.drive_download_fresh(file, &dir.path().join("check"))?;
         ensure!(
             digest == expected,
-            "Содержимое документа не совпадает с подписью TFS"
+            "Содержимое документа не совпадает с подписью NoTFS"
         );
         Ok(())
     }
@@ -921,7 +921,7 @@ impl Session {
             );
             ensure!(
                 declared.is_none_or(|expected| expected == hash),
-                "Содержимое документа не совпадает с подписью TFS"
+                "Содержимое документа не совпадает с подписью NoTFS"
             );
             Some(hash)
         } else {

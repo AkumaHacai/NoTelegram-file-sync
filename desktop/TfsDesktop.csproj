@@ -4,7 +4,7 @@
     <TargetFramework>net10.0-windows10.0.26100.0</TargetFramework>
     <TargetPlatformMinVersion>10.0.22000.0</TargetPlatformMinVersion>
     <RootNamespace>TfsDesktop</RootNamespace>
-    <Version>0.7.0</Version>
+    <Version>0.7.1</Version>
     <Platforms>x64;ARM64</Platforms>
     <PlatformTarget Condition="'$(Platform)'=='ARM64'">ARM64</PlatformTarget>
     <PlatformTarget Condition="'$(Platform)'!='ARM64'">x64</PlatformTarget>
@@ -23,16 +23,17 @@
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <ApplicationManifest>app.manifest</ApplicationManifest>
-    <ApplicationIcon>..\brand\NotTelegramFileSync.ico</ApplicationIcon>
-    <AssemblyTitle>NotTelegram File Sync</AssemblyTitle>
-    <Product>NotTelegram File Sync</Product>
-    <Description>Unofficial file manager for Telegram</Description>
-    <DefaultItemExcludes>$(DefaultItemExcludes);out/**;tests/**</DefaultItemExcludes>
+    <ApplicationIcon>..\brand\NoTFS.ico</ApplicationIcon>
+    <AssemblyTitle>NoTFS</AssemblyTitle>
+    <Company>NoTFS</Company>
+    <Product>NoTFS</Product>
+    <Description>Unofficial Windows client for folder sync and backups using the Telegram API</Description>
+    <DefaultItemExcludes>$(DefaultItemExcludes);out/**;out-arm64/**;tests/**</DefaultItemExcludes>
     <RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>
   </PropertyGroup>
   <ItemGroup>
     <EmbeddedResource Include="Translations.txt;Labels.txt;ManagerLabels.txt;StorageLabels.txt;CloudLabels.txt;UpdateLabels.txt" />
-    <Content Include="..\brand\NotTelegramFileSync.ico"
+    <Content Include="..\brand\NoTFS.ico"
              Link="Brand\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest"
              CopyToPublishDirectory="PreserveNewest" />
     <PackageReference Include="Microsoft.WindowsAppSDK.WinUI" Version="2.7.0" />

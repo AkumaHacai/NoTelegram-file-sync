@@ -1,8 +1,8 @@
 Язык|Language|زبان|语言
-Неофициальный файловый менеджер для Telegram|Unofficial file manager for Telegram|مدیر فایل غیررسمی برای تلگرام|非官方 Telegram 文件管理器
+Неофициальный клиент для синхронизации папок с Telegram|An unofficial client for syncing folders with Telegram|برنامهٔ غیررسمی همگام‌سازی پوشه‌ها با تلگرام|用于同步文件夹的非官方 Telegram 客户端
 Войти в Telegram|Log in to Telegram|ورود به تلگرام|登录 Telegram
 Настройки|Settings|تنظیمات|设置
-Telegram API даёт доступ к чатам и отправке сообщений. Файлы без сквозного шифрования.|TFS uses the Telegram API to read chats and send messages. Files aren’t end-to-end encrypted.|برنامه از طریق Telegram API به گفتگوها و ارسال پیام دسترسی دارد. فایل‌ها رمزگذاری سرتاسری ندارند.|TFS 通过 Telegram API 读取聊天内容并发送消息。文件未采用端到端加密。
+NoTFS использует Telegram API и получает доступ к вашим чатам. При синхронизации файлы и пути видны участникам чата. Только резервные копии шифруются перед отправкой.|NoTFS uses the Telegram API and can access your chats. Chat members can read synced files and paths. Only backups are encrypted by NoTFS before upload.|برنامهٔ NoTFS از Telegram API استفاده می‌کند و به گفتگوهایتان دسترسی دارد. اعضای گفتگو می‌توانند فایل‌های همگام‌شده و مسیرهایشان را ببینند. برنامه فقط نسخه‌های پشتیبان را پیش از ارسال رمزگذاری می‌کند.|NoTFS 使用 Telegram API，可访问你的聊天。聊天成员可以查看同步的文件及其路径。只有备份会在上传前由 NoTFS 加密。
 Назад|Back|بازگشت|返回
 Подключение Telegram|Connect to Telegram|اتصال به تلگرام|连接 Telegram
 Числовой идентификатор приложения|Numeric app ID|شناسهٔ عددی برنامه|应用的数字 ID

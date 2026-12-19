@@ -1,48 +1,48 @@
-# NoTFS · Alpha review · 14 December 2026
+# NoTFS alpha test results
 
-**Decision: ready for a private testing milestone.** Keep an independent copy. The clean Windows build and 123 Rust tests passed. Real Telegram trials covered folder sync, multipart transfers, restart and files on demand. The 26-file backup test read real Telegram data but used a local archive transport for the new snapshot. Recovery from Telegram on a clean Windows profile remains a release gate.
+**19 December 2026 · 0.7.1 development build.** The previous packaged alpha is [v0.7.0](https://github.com/AkumaHacai/NoTelegram-file-sync/releases/tag/v0.7.0). Start with copies of test files. Keep an independent backup and recovery keys outside the source folder.
 
-[Русское руководство](../README.ru.md) · [English guide](../README.md) · [Протокол испытаний](sync-validation.md)
+[Getting started](../README.md) · [Руководство для Windows](desktop.md) · [Проверки на русском](#что-проверяли) · [Release checklist](release.md)
 
-## Можно ли завершить этап
+## Coverage
 
-Да, как рабочую альфа-версию для контролируемых испытаний. Есть законченный путь от выбора папки до отправки и повторного чтения файла через Проводник. До рекомендации хранить здесь единственный экземпляр данных ещё далеко. Автоподключение при запуске приложения не означает фоновую работу при закрытом окне.
+| Test on the development build | Result | Scope |
+| --- | --- | --- |
+| Rust on Windows x64 | Formatting, Clippy and 206 tests passed | Locked dependencies, including the large backup and multipart tests. The database export fixture runs separately. |
+| Desktop x64 | WinUI startup and offline adapter checks passed | Four interface languages and local test data. No sign-in. |
+| NTFS and Cloud Files | Passed on Windows x64 | Read-back failure, a busy file, edits and restart, interrupted or corrupt downloads, timed eviction and nested copies using a test transport. |
+| SQL Server LocalDB | Recovered a valid committed ledger state with both rows and a total of 10,000 | Disposable database on the same machine, encrypted local round trip. |
+| Windows packages | x64 and ARM64 built. Each MSI matched its ZIP across 471 files. | Local architecture, package contents, name, shortcut and license files. ARM64 was cross-compiled here. These packages are unsigned. |
 
-## Ревью по приоритету
+The tests above do not establish that a backup can be recovered from Telegram after losing a PC. [The clean-profile test](recovery-test.md) still needs an authorized account. The on-demand feature also depends on access to the original messages and on NoTFS running. Before uninstalling, download and disconnect your folders.
 
-| Приоритет | Наблюдение и последствия | Как закрыть |
-|---|---|---|
-| До публичной беты | [Восстановление](../crates/tfs/src/drive/backup/restore.rs#L70) привязано к аккаунту, чату, каталогу, частям и ключу. В испытании 26 файлов транспорт нового архива был локальным. Нет доказательства восстановления этого комплекта после потери ПК. | Создать небольшой снимок в Telegram и восстановить на чистом профиле без исходного кэша. Повторить с локальным ключом и обоими местами хранения защищённого ключа. Сверить файлы и пустые папки, проверить неверный пароль и недоступную часть. |
-| До публичной беты | [Индекс облачной папки](../desktop/Cloud/CloudFolder.cs#L48) при чтении ограничен 64 МиБ. [Запись](../desktop/Cloud/CloudFolder.cs#L77) не проверяет этот предел. Если индекс перерастёт его, повторное подключение может перестать работать. Это риск по коду, а не воспроизведённый инцидент. | Проверить границы размера на искусственном индексе. Согласовать ограничения чтения и записи, гарантировать доступ к предыдущему состоянию при переполнении и сбое записи. |
-| До публичной беты | [Подготовка облачной копии](../desktop/Cloud/CloudBackup.cs#L64) создаёт незашифрованный временный каталог. Проверка свободного места учитывает размер снимка, дополнительно нужны кэш и место для архива. Аварийное завершение может оставить файлы. | Показать необходимый запас до скачивания. Проверить переполнение диска и аварийный перезапуск. Предусмотреть безопасную очистку только собственных незавершённых операций. |
-| Перед расширением синхронизации | [Выбранная папка](../desktop/Cloud/CloudFolder.cs#L236) не импортирует произвольные изменения другого устройства. [Сканирование](../desktop/Cloud/CloudFolder.cs#L382) пропускает отсутствующий путь. После переименования возможен новый документ. | Проверить переименование, удаление и повторное создание по тому же пути. Согласовать правила конфликтов до двусторонней синхронизации. |
-| Перед большими библиотеками | [Сверка группы](../crates/tfs/src/drive/sync.rs#L888) читает страницы истории до конца, с защитным пределом. [Поиск новых файлов](../desktop/Cloud/CloudFolder.cs#L131) исключает недоступные, пустые и неподдерживаемые объекты. | Измерить время и количество запросов на длинной истории. Показывать список пропусков с причинами. |
+## Earlier tests
 
-## Что подтверждено
+- The [Telegram sync report](sync-validation.md) records 17 documents in a real group. Two were opened after freeing space, leaving 15 online only. A 7,344,226,304-byte image was reassembled from two parts with a matching SHA-256.
+- The [earlier review](https://github.com/AkumaHacai/NoTelegram-file-sync/blob/v0.7.0/docs/status.md) reports a 26-file snapshot. It read from Telegram, then stored and restored the new archive **locally**. Paths, sizes, BLAKE3 and SHA-256 matched for all 26 files.
+- [Locked files and database validation](locked-files-validation.md) covers earlier VSS and database trials. A fresh elevated VSS test was outside this run.
 
-| Проверка | Где проверяли | Результат |
-|---|---|---|
-| Форматирование, Clippy, Rust release | Локально на Windows x64, включая обычно пропускаемые тесты | 123 прошли, 0 ошибок, 0 пропусков. Включён несжимаемый файл 8 ГиБ + 4 МиБ с восстановлением. |
-| Сборка из файлов индекса Git | Отдельный каталог без прежних результатов сборки, с проверенным пакетом TDLib | Сборка и запуск прошли. Проверена геометрия загрузки на русском, английском, персидском и упрощённом китайском. |
-| Протокол приложения и Windows Cloud Files | Реальная NTFS, тестовое хранилище | Чтение вторым процессом, правка, замена редактором, повторное подключение, отказ при повреждении, подготовка облачного снимка. Повторный запрос 2FA имитировался локально. |
-| Сверка журнала | Реальная группа Telegram, 13 декабря | 14 старых сообщений были недоступны. После отправки и двух повторных проверок состав из 17 сообщений не изменился. SHA-256 совпал для 15 файлов. Причина первоначальной недоступности неизвестна. |
-| Правки и переподключение | Telegram и NTFS, 14 декабря | Правка после открытия, правка при закрытом приложении и создание нового файла обработаны. При повторном запуске папка подключилась сама. |
-| Вложенные папки и большой файл | Telegram и NTFS, 14 декабря | Проверены 9 вложенных файлов. Образ 7 344 226 304 байта передан двумя частями. SHA-256 после сборки совпал с исходным. |
-| Снимок 26 файлов | Чтение из Telegram, затем локальное шифрование, запись и восстановление | 7 368 916 929 исходных байт, 98 625 413 байт в части и каталоге. У 26 из 26 файлов совпали пути, размеры, BLAKE3 и SHA-256. Новый снимок в чат не отправлялся. |
+## Extended local checks
 
-**Почему снимок получился маленьким.** В исходном образе 6 916 из 7 004 блоков по 1 МиБ содержали только нули. Контрольные суммы образа отличались от указанных поставщиком. Проверка подтвердила сохранность полученных байтов, но не пригодность образа для установки. Такую степень сжатия нельзя обещать для обычных данных. При синхронизации и подкачке сжатия Backup нет.
-
-## Как повторить локальную проверку
-
-После [сборки приложения](desktop.md) из корня проекта в PowerShell. Нужна Windows 11 x64 с NTFS и как минимум 21 ГиБ свободного места для большого теста. Для синтетического прогона переменные `TFS_QA_SOURCE` и `TFS_QA_RESTORE` должны быть не заданы.
+Use a Windows 11 x64 test machine with NTFS and at least 21 GiB free on the temporary volume. Allow additional room for the toolchain and build output. Start from the [build instructions](../CONTRIBUTING.md#build-on-windows). The following tests need no Telegram account. The cloud test creates temporary Windows Cloud Files registrations.
 
 ```powershell
 $env:TFS_TDJSON = (Resolve-Path .\target\tdlib\tdjson.dll).Path
-cargo fmt --all -- --check
-cargo clippy --locked --workspace --all-targets -- -D warnings
-cargo test --locked --workspace --release -- --include-ignored
-dotnet run --project desktop/tests/AdapterSmoke.csproj -c Release
+cargo test --locked --workspace --release -- --include-ignored --skip database_export_roundtrip
 dotnet run --project desktop/tests/AdapterSmoke.csproj -c Release -- --cloud-native
+dotnet run --project desktop/tests/AdapterSmoke.csproj -c Release -- --copy-tree
 ```
 
-Эти команды не отправляют файлы в Telegram. Для обычной проверки без многогигабайтного прогона уберите `-- --include-ignored`. GitHub Actions выполняет базовые проверки Rust. Сквозные испытания Telegram требуют отдельного прогона.
+Run the database fixture separately on a test PC with SQL Server LocalDB, the matching SQL Server command-line tools and `SqlLocalDB.exe` on PATH. The [adapter](../desktop/tests/DatabaseTest.cs) creates its own instance and passes a fixture directory to the Rust test. Supply the path to the Microsoft SQL Server `SQLCMD.exe` tool.
+
+```powershell
+dotnet run --project desktop/tests/AdapterSmoke.csproj -c Release -- --database-test (Get-Command SQLCMD.exe).Source
+```
+
+## Что проверяли
+
+В сборке 0.7.1 на Windows x64 прошли 206 тестов Rust, запуск WinUI на четырёх языках, проверка адаптера, чтение и правка файлов на NTFS. Экспорт и восстановление проверены отдельно на временной базе SQL Server LocalDB. Для x64 и ARM64 собраны MSI и ZIP. В каждой паре совпало содержимое 471 файла. Локально ARM64 собирали на x64.
+
+Опыт с реальной группой, 17 документами и большим образом относится к [более ранним испытаниям](sync-validation.md). В опыте с 26 файлами новый архив восстанавливали с локального диска. [Восстановление из самого Telegram на чистом профиле](recovery-test.md) остаётся открытой проверкой для трёх вариантов хранения ключа. До её завершения храните отдельную копию данных.
+
+[План развития](../ROADMAP.md) · [Все документы](README.md)

@@ -2,6 +2,12 @@
 **/.env
 **/.env.*
 *.session
+*.session-*
+*.dpapi
+*.log
+*.dmp
+*.mdmp
+*.pdb
 *.sqlite*
 /.local/
 *.tfs
@@ -24,7 +30,6 @@ tdjson.dll
 *.tfswrapped
 *.tfsjoin
 *.tfslink
-
 *.tfschunk
 /dist/
 /desktop/out-arm64/

@@ -1125,7 +1125,7 @@ pub(super) fn backup_items(
     })?;
     ensure!(
         !stats.unresolved_cloud,
-        "Копия остановлена. Подключите облачную папку в TFS или выберите папку без ссылок."
+        "Копия остановлена. Подключите облачную папку в NoTFS или выберите папку без ссылок."
     );
     let mut exclusions = stats.exclusions.unwrap_or_default();
     for dir in exclusions
@@ -2045,7 +2045,7 @@ fn run_progress(
             let digest = read_retry(|| drive.download(&item.file, part))?;
             ensure!(
                 digest.to_hex().as_str() == item.hash,
-                "Содержимое документа не совпадает с подписью TFS"
+                "Содержимое документа не совпадает с подписью NoTFS"
             );
             Ok(())
         })
