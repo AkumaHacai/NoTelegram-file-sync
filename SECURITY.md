@@ -2,8 +2,8 @@
 
 Report unexpected access to files, exposed credentials, sending to the wrong chat, unsafe restoration or an update integrity problem privately. Use synthetic data for any steps that reproduce the problem.
 
-1. Look for **Security → Report a vulnerability** on [the repository](https://github.com/AkumaHacai/NoTelegram-file-sync/security). Use it if available.
-2. During private testing, contact the maintainer through the same private channel used to arrange access. If private reporting is unavailable and you have no existing contact, [open an issue](https://github.com/AkumaHacai/NoTelegram-file-sync/issues/new) asking only for a private contact. **Do not post the report or attachments there.**
+1. Choose **Security → Report a vulnerability** to [send a private report](https://github.com/AkumaHacai/NoTelegram-file-sync/security/advisories/new).
+2. If private reporting is unavailable, [open an issue](https://github.com/AkumaHacai/NoTelegram-file-sync/issues/new) asking only for a private contact. **Do not post the report or attachments there.**
 3. In the private report, give the NoTFS version, installation type, Windows build and architecture, affected feature, expected and actual behaviour, and a minimal example. State whether a file was uploaded, overwritten or left inaccessible. Keep the details private while a fix is being prepared.
 
 Never send a Telegram login code, QR image, API hash, two-step password, session folder, backup key, recovery password, database dump or actual chat export. Replace paths and account details with examples. The [data guide](PRIVACY.md) lists local files that may contain sensitive information.
@@ -22,4 +22,4 @@ The main areas are Telegram session access, chat selection and sender checks, lo
 
 ## По-русски
 
-Если обнаружили утечку, ошибку выбора чата или риск потери данных, сообщите об этом приватно через **Security → Report a vulnerability**, если кнопка доступна. Во время закрытого теста используйте канал связи, через который получили приглашение. В открытой задаче можно только попросить контакт для приватного сообщения. Подробности, реальные имена, коды входа и ключи там не публикуйте. Укажите версию программы, сборку Windows, режим работы и шаги на вымышленных данных.
+Если обнаружили утечку, ошибку выбора чата или риск потери данных, сообщите об этом приватно через [Security → Report a vulnerability](https://github.com/AkumaHacai/NoTelegram-file-sync/security/advisories/new). В открытой задаче можно только попросить контакт для приватного сообщения. Подробности, реальные имена, коды входа и ключи там не публикуйте. Укажите версию программы, сборку Windows, режим работы и шаги на вымышленных данных.

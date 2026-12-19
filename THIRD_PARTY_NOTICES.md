@@ -1,6 +1,10 @@
 # Third-party components in NoTFS
 
-NoTFS is distributed under [Apache-2.0](LICENSE). The following components have their own licensing terms. The Windows packaging script gathers their notices into **THIRD-PARTY-NOTICES.txt** next to the executable. It reads the dependencies for the chosen architecture. Development-only tools are not required to run the application.
+NoTFS is distributed under [Apache-2.0](LICENSE). The following components have their own licensing terms.
+
+For **Windows releases 0.2.0 through 0.7.0**, download the [supplementary notices for x64 and ARM64](https://github.com/AkumaHacai/NoTelegram-file-sync/blob/main/licenses/windows-0.2.0-0.7.0.txt) alongside your MSI or ZIP. The original packages and checksums are unchanged.
+
+The 0.7.1 packaging script collects notices for the chosen architecture in **THIRD-PARTY-NOTICES.txt** next to the executable. Development-only tools are not required to run the application.
 
 | Component | Origin and license information |
 | --- | --- |

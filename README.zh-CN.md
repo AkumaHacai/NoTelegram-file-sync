@@ -8,13 +8,13 @@ NoTFS 可以将电脑上的文件夹连接到 Telegram 的**收藏夹**、你管
 
 **Windows 11 x64 和 ARM64 · Alpha 测试版 · Apache-2.0**
 
-[下载 MSI 或 ZIP](https://github.com/AkumaHacai/NoTelegram-file-sync/releases/latest) · [快速上手](#快速上手) · [恢复加密备份](#恢复加密备份) · [测试记录](docs/status.md) · [开发计划](ROADMAP.md)
+[下载 MSI 或 ZIP](https://github.com/AkumaHacai/NoTelegram-file-sync/releases/latest) · [快速上手](#快速上手) · [文件版本](#下载旧版本) · [恢复加密备份](#恢复加密备份) · [测试记录](docs/status.md) · [开发计划](ROADMAP.md)
 
 > 请先用几个文件的副本试用，并单独保留重要数据。NoTFS 是使用 Telegram API 的非官方客户端，登录后可访问你的账号。**只有备份模式会在上传前加密数据。** 普通上传、同步和按需下载模式下，聊天成员能看到文件内容和相对路径。
 
-![示例文档从上传、校验、按需打开到保存新版本的过程](brand/files-on-demand.gif)
+![选择“节省磁盘空间”，选好文件夹，核对聊天并确认上传。在文件资源管理器中打开文件即可下载。](brand/files-on-demand.zh-CN.gif)
 
-*示意动画。按需下载时请保持 NoTFS 运行。资源管理器预览和 Windows 索引服务也可能触发整份文件的下载。*
+*动画使用 NoTFS 0.7.1 测试版和示例数据。0.7.0 版窗口仍显示 NotTelegram File Sync。按需下载时请保持 NoTFS 运行。资源管理器预览和 Windows 索引服务也可能触发整份文件的下载。*
 
 ## 快速上手
 
@@ -42,6 +42,12 @@ NoTFS 可以将电脑上的文件夹连接到 Telegram 的**收藏夹**、你管
 
 直接上传单个文件的上限为 1.99 GB，Premium 账号为 3.99 GB。同步时会自动拆分大文件。请在原聊天中保留所有 `.tfschunk` 分卷和 `.tfsjoin` 目录文件。重新组装时会校验各分卷和完整文件。
 
+## 下载旧版本
+
+在 NoTFS 中右键单击有历史版本的文件，选择 **版本历史记录**。示例中的当前版本是第 3 版。选中第 2 版并点击 **下载副本**，即可单独保存该版本。选择 **恢复** 会把旧内容作为新版本发送到聊天中。
+
+![打开“行程.pdf”的版本历史记录，选中第 2 版并点击“下载副本”。](brand/version-history.zh-CN.gif)
+
 ## 在新电脑上恢复文件夹
 
 登录同一账号，选择 **恢复文件夹**，指定聊天、作者和文件夹。需要离线访问时勾选 **全部下载到此电脑**，否则文件会按需下载。恢复后的副本只在本机保存修改。必须能访问含路径的原始消息。空目录无法通过这种方式恢复。
@@ -56,8 +62,12 @@ NoTFS 可以将电脑上的文件夹连接到 Telegram 的**收藏夹**、你管
 
 缺少密钥、分卷或聊天访问权限都可能导致无法恢复。项目维护者已在全新的 Windows 用户配置下[验证从 Telegram 恢复备份](docs/recovery-test.md#results)，覆盖了三种密钥存储位置。请先用测试数据走完整个流程。
 
+![在备份中选择快照，点击恢复，输入备份密码并选择上级文件夹。](brand/restore-backup.zh-CN.gif)
+
+*示例中的加密密钥保存在收藏夹中。如果密钥在本机，请选择对应的 .tfskey 文件，无需输入备份密码。文件会恢复到新文件夹中。*
+
 ## 更新与开发
 
-NoTFS 启动时检查 GitHub Releases，由你决定是否安装。**设置 → 检查更新** 也会显示已跳过的版本。内置更新使用 MSI。便携版请手动下载 ZIP。私有测试期间请用有权限的 GitHub 账号打开发布页。
+NoTFS 启动时检查 GitHub Releases，由你决定是否安装。**设置 → 检查更新** 也会显示已跳过的版本。内置更新使用 MSI。便携版请手动下载 ZIP。
 
 项目基于 WinUI 3、Rust 和 TDLib，与 Telegram 官方无关。[源码构建](CONTRIBUTING.md#build-on-windows) · [文档](docs/README.md) · [报告问题](https://github.com/AkumaHacai/NoTelegram-file-sync/issues/new/choose) · [安全政策](SECURITY.md) · [许可证](LICENSE) · [第三方组件](THIRD_PARTY_NOTICES.md)

@@ -8,13 +8,13 @@ NoTFS connects a folder on your PC to **Saved Messages**, a group you administer
 
 **Windows 11 x64 and ARM64 · Alpha · Apache-2.0**
 
-[Download MSI or ZIP](https://github.com/AkumaHacai/NoTelegram-file-sync/releases/latest) · [Get started](#get-started) · [Restore a backup](#restore-a-backup) · [What we tested](docs/status.md) · [Roadmap](ROADMAP.md)
+[Download MSI or ZIP](https://github.com/AkumaHacai/NoTelegram-file-sync/releases/latest) · [Get started](#get-started) · [File versions](#download-an-earlier-version) · [Restore a backup](#restore-a-backup) · [What we tested](docs/status.md) · [Roadmap](ROADMAP.md)
 
 > Start with copies of a few files. Keep an independent backup. NoTFS is an unofficial client that uses the Telegram API. Signing in grants it access to your account. **Only the Backups feature encrypts files before upload.** Chat members can read ordinary uploads, synced files and their relative paths.
 
-![A sample document is uploaded, checked, opened in Explorer and saved as a new version.](brand/files-on-demand.gif)
+![Choose Save disk space, select a folder, check the chat and confirm. Opening a file in Explorer downloads it.](brand/files-on-demand.gif)
 
-*Illustration with sample data. Keep NoTFS running. Even a preview or a search indexer can trigger a full download.*
+*These demos use sample data in NoTFS 0.7.1. The 0.7.0 release still uses the name NotTelegram File Sync. Keep NoTFS running for downloads. Even a preview or a search indexer can trigger a full download.*
 
 ## Get started
 
@@ -42,6 +42,12 @@ Closing the window keeps the Telegram session. Choose **Log out** to end it and 
 
 **Large files.** Direct uploads are limited to 1.99 GB, or 3.99 GB with Premium. Folder sync automatically splits larger files. Keep every `.tfschunk` and the `.tfsjoin` catalog in the original chat. NoTFS checks the parts and the reconstructed file.
 
+## Download an earlier version
+
+Right-click a versioned file in NoTFS and choose **Version history**. In the example, version 3 stays current while you save version 2 separately with **Download a copy**. Choose **Restore** only if you want to send the older contents to the chat as a new version.
+
+![Open Version history for Itinerary.pdf, select version 2 and choose Download a copy.](brand/version-history.gif)
+
 ## Restore folders on a new PC
 
 Sign in, choose **Restore folders** and select the chat, author and folders. Enable **Download everything to this PC** for offline access. Otherwise NoTFS downloads files as you open them. The restored folder is a separate copy. Edits there stay local. Recovery needs the original messages with their recorded paths. Empty directories are omitted.
@@ -56,8 +62,12 @@ Optional **Settings → Add to File Explorer** adds a sidebar entry and a **Sync
 
 A missing part, key or chat can prevent recovery. The maintainer [restored backups from Telegram](docs/recovery-test.md#results) on a clean Windows profile with all three key locations. Test the entire process on disposable data first.
 
+![Select a snapshot in Backups, choose Restore, enter the backup password and select a parent folder.](brand/restore-backup.gif)
+
+*This example uses a protected key in Saved Messages. For a local key, select the matching .tfskey file instead. NoTFS restores into a new folder.*
+
 ## Updates and development
 
-At startup NoTFS checks GitHub Releases. You choose whether to install an update. **Settings → Check for updates** also shows skipped releases. To stay portable, download a fresh ZIP. The built-in installer uses MSI. During private testing, use the releases page with an authorized GitHub account.
+At startup NoTFS checks GitHub Releases. You choose whether to install an update. **Settings → Check for updates** also shows skipped releases. To stay portable, download a fresh ZIP. The built-in installer uses MSI.
 
 The desktop app uses WinUI 3, Rust and TDLib. It is independent of Telegram. [Build from source](CONTRIBUTING.md#build-on-windows) · [Documentation](docs/README.md) · [Report a bug](https://github.com/AkumaHacai/NoTelegram-file-sync/issues/new/choose) · [Security](SECURITY.md) · [Apache-2.0](LICENSE) · [Third-party components](THIRD_PARTY_NOTICES.md)
