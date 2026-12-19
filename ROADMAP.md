@@ -4,9 +4,10 @@ NoTFS is an alpha for Windows 11. The priority is to make it easy to check that 
 
 ## Before the first public build
 
-- [ ] **Recover without the original PC.** Restore a disposable encrypted snapshot from a real Telegram chat into a clean Windows profile. Test each key location, a wrong password and a missing part. Publish the outcome and limitations without account data.
+- [x] **Recover without the original PC.** The maintainer [confirmed recovery from Telegram](docs/recovery-test.md#results) on a clean Windows profile with a local key, a protected key in Saved Messages and a protected key in the backup chat.
+- [ ] **Check recovery failures.** Record the results of a wrong password, a missing part and an interrupted restore in a disposable live test. Verify that a retry leaves existing files intact.
 - [ ] **Check the first run with other people.** Test installation, login, a three-file folder, opening one file in Explorer, downloading a previous version and returning all files to the PC. Record where help was needed.
-- [ ] **Review the distribution.** Check API requirements and channel behaviour, package provenance, third-party notices and installer signing. Verify download and update access separately when the project becomes public.
+- [ ] **Review the distribution.** Check API requirements, channel behaviour, package provenance and third-party notices. Disclose unsigned alpha builds and evaluate publisher signing before broader distribution. Verify download and update access separately when the project becomes public.
 - [ ] **Verify interruption handling on real devices.** Test low disk space, a network break during read-back and restart with unsent edits. Document what stays on the PC in each case.
 
 ## Next areas to explore
@@ -22,4 +23,4 @@ There are no fixed delivery dates for these features. A separate drive letter, a
 
 ## Ближайшие задачи
 
-Перед открытым выпуском проверим восстановление из Telegram на чистом профиле, весь путь от установки до отключения папки и поведение при обрыве связи или нехватке места. Отдельно проверим условия распространения и происхождение сборок. Двусторонняя синхронизация требует согласованных правил конфликтов и тестов на двух ПК. [Как помочь](CONTRIBUTING.md)
+Автор проекта проверил восстановление из Telegram на чистом профиле со всеми тремя вариантами хранения ключа. Дальше проверим весь путь от установки до отключения папки и поведение при неверном пароле, потере части архива, обрыве связи или нехватке места. Отдельно проверим условия распространения и происхождение сборок. Двусторонняя синхронизация требует согласованных правил конфликтов и тестов на двух ПК. [Как помочь](CONTRIBUTING.md)

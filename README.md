@@ -54,7 +54,7 @@ Optional **Settings → Add to File Explorer** adds a sidebar entry and a **Sync
 2. Use **Backups → Back up** on a local folder without cloud placeholders. Review the destination, file count and skipped files. Select **Back up and send**. Keep the `.tfsbackup` catalog and every `.tfspart` in the original chat. Scheduled jobs require NoTFS to be open and signed in.
 3. In the same account and chat, open **Backups**, select the snapshot and choose **Restore…**. Provide the key or backup password and select a parent directory. Verify the restored files in the newly created folder.
 
-A missing part, key or chat can prevent recovery. A clean-profile recovery from a live Telegram backup is still [pending verification](docs/status.md). Test the entire process on disposable data first.
+A missing part, key or chat can prevent recovery. The maintainer [restored backups from Telegram](docs/recovery-test.md#results) on a clean Windows profile with all three key locations. Test the entire process on disposable data first.
 
 ## Updates and development
 

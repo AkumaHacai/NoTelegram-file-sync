@@ -1,6 +1,6 @@
 # Restore an encrypted backup on a clean Windows profile
 
-**Pending live test.** This is a procedure for an authorized tester. It tests recovery when the original PC and local state are unavailable. The [local tests](status.md) exercise a different path.
+**The maintainer confirmed successful recovery from Telegram for all three key locations on a clean Windows profile.** See the [results and limits](#results). Use the procedure below to repeat the test on a specific build when the original PC and its local state are unavailable.
 
 Use two Windows profiles or two test PCs, an authorized test account and a private test group that you control. Use separate disposable snapshots. Keep the original data and never use a real backup for failure tests. Avoid confidential data, production chats and folders registered for files on demand.
 
@@ -44,15 +44,27 @@ A pass requires matching paths, lengths, SHA-256 values and both directories, wi
 - Interrupt connectivity during a restore, then retry after reconnecting. Record any partial output. Treat the operation as incomplete until the verifier passes.
 - After the tests, sign out on both test profiles and review active sessions in Telegram. Do not include account details, paths, identifiers, passwords, keys, screenshots of login or raw logs in a report.
 
-## Record the result
+## Results
 
-| Build / OS / CPU | Key location | Live or simulated | Fresh profile | Three hashes and both folders | Negative cases | Result |
-| --- | --- | --- | --- | --- | --- | --- |
-| Pending | On this PC | — | — | — | — | Untested |
-| Pending | Saved Messages | — | — | — | — | Untested |
-| Pending | Backup chat | — | — | — | — | Untested |
+The maintainer reported the live results on 19 December 2026 UTC. The live test used a fresh Windows profile. The exact build, CPU, fixture hashes and results for the failure cases above were not recorded. These results cover the three successful restores.
+
+| Key location | Telegram, maintainer report | Offline regression |
+| --- | --- | --- |
+| On this PC | Restored with the separate key file | Passed |
+| Saved Messages | Restored with the protected key in Saved Messages | Passed |
+| Backup chat | Restored with the protected key in the original chat | Passed |
+
+The [automated test](../crates/tfs/src/drive/backup/tests.rs) creates a snapshot, removes its temporary source and writer profile, then opens the catalog from a simulated message store with an empty reader profile. It checks paths, file contents, a zero-byte file and an empty directory for each key location. No Windows account or Telegram session is created. Run this from the repository root.
+
+```powershell
+cargo test --locked --release -p tfs --bin tfs -- drive::backup::tests::fresh_profile_restores_all_three_key_locations_without_source_or_cache --exact
+```
+
+For the next live test record the commit, OS build, CPU, package type, key location, fixture verification and result of each failure case separately. [Related tests](status.md)
 
 ## Как пройти проверку по-русски
+
+Автор проекта подтвердил восстановление из реального чата Telegram на чистом профиле Windows с ключом на ПК, в «Избранном» и в чате с копией. Для каждого варианта дополнительно прошёл автоматический тест с имитацией хранилища. Сведения о версии и архитектуре для ручной проверки, а также о поведении при сбоях в Telegram пока не зафиксированы.
 
 Создайте тестовые файлы первой командой на ПК A и выберите папку, путь к которой выведет скрипт. В **Настройки → Ключи копий** по очереди выберите **На компьютере**, **Избранное** и **Чат с копией**. В каждом случае создайте новый снимок в своей тестовой группе. Передавайте на ПК Б только отдельный ключ или пароль. Для каждой проверки нужен чистый профиль Windows без кэша и сессии с ПК A.
 

@@ -95,6 +95,64 @@ fn cloud(saved: bool) -> key::Key {
 }
 
 #[test]
+fn fresh_profile_restores_all_three_key_locations_without_source_or_cache() -> Result<()> {
+    for (mode, in_saved_messages) in [
+        ("local", None),
+        ("saved", Some(true)),
+        ("chat", Some(false)),
+    ] {
+        let recovery = tempdir()?;
+        let file = recovery.path().join("offline.tfskey");
+        let key = || in_saved_messages.map_or_else(|| key::Key::Local(file.clone()), cloud);
+        let mut remote = Store::default();
+        let original = tempdir()?;
+        let profile = original.path().join("profile");
+        let source = original.path().join("sample");
+        fs::create_dir_all(source.join("nested"))?;
+        fs::create_dir(source.join("empty"))?;
+        fs::write(source.join("note.txt"), b"NoTFS sample\n")?;
+        let bytes = (0..=255).collect::<Vec<u8>>();
+        fs::write(source.join("nested/данные.bin"), &bytes)?;
+        fs::write(source.join("nested/zero.txt"), [])?;
+        let writer = job(&profile)?;
+        let plan = writer.preview(&source)?;
+        writer.create(
+            &mut remote,
+            &source,
+            key(),
+            plan["token"].as_str().unwrap(),
+            &mut |_| Ok(()),
+        )?;
+        // Keep only the simulated messages and, for local mode, a separate key.
+        original.close()?;
+        assert!(!profile.exists() && !source.exists());
+        assert_eq!(file.is_file(), mode == "local");
+        let catalog = remote
+            .files
+            .iter()
+            .find(|(f, _)| f.name.ends_with(".tfsbackup"))
+            .context("missing catalog")?
+            .0
+            .clone();
+        assert_eq!(key::displayed_mode(&catalog), mode);
+        let fresh = recovery.path().join("fresh");
+        let reader = job(&fresh)?;
+        let dest = recovery.path().join("restored");
+        let result = reader.restore(&mut remote, &catalog, key(), &dest, None, &mut |_| Ok(()))?;
+        assert_eq!(result["files"], 3);
+        assert_eq!(result["skipped"], 0);
+        assert_eq!(fs::read(dest.join("note.txt"))?, b"NoTFS sample\n");
+        assert_eq!(fs::read(dest.join("nested/данные.bin"))?, bytes);
+        assert_eq!(fs::metadata(dest.join("nested/zero.txt"))?.len(), 0);
+        assert_eq!(fs::read_dir(&dest)?.count(), 3);
+        assert_eq!(fs::read_dir(dest.join("nested"))?.count(), 2);
+        assert_eq!(fs::read_dir(dest.join("empty"))?.count(), 0);
+        assert_eq!(fs::read_dir(&fresh)?.count(), 0);
+    }
+    Ok(())
+}
+
+#[test]
 fn cloud_key_is_encrypted_before_upload_and_restores_without_local_key() -> Result<()> {
     for saved in [true, false] {
         let dir = tempdir()?;
