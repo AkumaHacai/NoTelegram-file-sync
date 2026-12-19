@@ -23,6 +23,8 @@ NoTFS connects a folder on your PC to **Saved Messages**, a group you administer
 3. **Try one file.** Select **Saved Messages → Upload** and send a copy of a text file. Search by name and press Enter. Choose **Download**, save to a different directory and compare the contents.
 4. **Try a folder.** Choose **Connect folder**, select a small test folder and confirm the chat. **Compare with PC** shows differences without uploading. For a separate destination, use **+ → Create private chat**. Check the recipient before confirming any transfer.
 
+**Missing a destination?** You must be a non-anonymous owner or administrator and send as yourself. A private channel also needs posting rights, message signatures and author profiles enabled. Chats with auto-delete or protected content are unavailable. [Details in Russian](docs/desktop.md#выбор-и-создание-чата)
+
 Closing the window keeps the Telegram session. Choose **Log out** to end it and **Forget saved settings** to remove saved API parameters. You can also revoke the session in the official Telegram app under **Settings → Devices**. [Data and privacy](PRIVACY.md)
 
 ## Choose how to use a folder
