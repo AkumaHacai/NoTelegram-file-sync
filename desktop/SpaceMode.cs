@@ -21,6 +21,7 @@ public sealed partial class MainWindow
         if(_catalogs.Values.Any(t=>t.IsCompletedSuccessfully && Overlap(t.Result.Root,path)) ||
             _spaces.Values.Any(c=>Overlap(c.Root,path)) || _trees.Values.Any(t=>Overlap(t.Root,path)) ||
             _pendingSpaces.Values.Any(b=>b.Chat!=_destination.Id && Overlap(b.Root,path)) ||
+            _syncRules.Values.Any(r=>Overlap(r.Source,path)) ||
             _folders.Any(p=>!(convert && p.Key==_destination.Id && p.Value==path) && Overlap(p.Value,path)))
             throw new InvalidOperationException("Эта папка или её часть уже подключена.");
     }
@@ -261,6 +262,8 @@ public sealed partial class MainWindow
     private async Task ConnectSpace(string? selected,CloudBindings.Binding? saved=null)
     {
         if(!DestinationActive) throw new InvalidOperationException(AccessChanged);
+        if(_syncRules.ContainsKey(_destination.Id))
+            throw new InvalidOperationException("Сначала остановите синхронизацию по расписанию для этого чата.");
         if(selected!=null && saved==null && _folder==null && !CloudNative.IsCloudPath(selected))
         {
             FolderSafety.Require(selected);

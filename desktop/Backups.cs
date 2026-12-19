@@ -159,7 +159,7 @@ public sealed partial class MainWindow
     }
 
     private const string ShadowTitle="Снимок Windows (VSS)";
-    private async Task CreateBackup(string source,bool shadow=false)
+    private async Task CreateBackup(string source,bool shadow=false,bool startScheduled=false)
     {
         if(App.Preview) { await PrepareBackup(source,_destination,Destination(_destination),null); return; }
         FolderSafety.Require(source);
@@ -176,7 +176,7 @@ public sealed partial class MainWindow
         UseStorage(target);
         var description=Destination(target);
         Schedule(target,WithName("Проверка папки",DriveClient.Display(Path.GetFileName(source))),
-            job=>PrepareBackup(source,target,description,job,shadow));
+            job=>PrepareBackup(source,target,description,job,shadow,startScheduled:startScheduled));
     }
 
     private static Expander ExclusionList(BackupExclusion[] items)
@@ -333,7 +333,8 @@ public sealed partial class MainWindow
         return dialog;
     }
 
-    private async Task PrepareBackup(string source,Target target,string description,TransferJob? preparation,bool shadow=false,DatabaseSource? database=null)
+    private async Task PrepareBackup(string source,Target target,string description,TransferJob? preparation,bool shadow=false,
+        DatabaseSource? database=null,bool startScheduled=false)
     {
         if (!target.Allowed) throw new InvalidOperationException(AccessChanged);
         if (_session == null || !ExplorerIntegration.LocalPath(source)) throw new IOException();
@@ -412,33 +413,34 @@ public sealed partial class MainWindow
         var dialog = FolderDialog("Резервная копия", panel, "Создать и отправить");
         dialog.IsPrimaryButtonEnabled = false;
         KeyInput? input = null;
-        var periods=BackupRule.Periods.Select(h=>h==0?T("Однократно"):T("Каждые {0} ч",h)).ToArray();
-        var interval=new ComboBox {Header=T("Расписание копий"),ItemsSource=periods,SelectedIndex=0,
-            HorizontalAlignment=HorizontalAlignment.Stretch,IsEnabled=_ruleStore!=null};
-        if(!shadow && !plan.Server) panel.Children.Add(interval);
+        bool canSchedule=!shadow && !plan.Server && (_ruleStore!=null || App.Preview);
+        var editor=new ScheduleEditor(true,startScheduled:startScheduled && canSchedule);
+        if(canSchedule) panel.Children.Add(editor.Panel);
         var retry=new CheckBox{Content=Note(T(RetryCopy)),IsEnabled=_ruleStore!=null};
         if(!shadow && database==null && !plan.Server) panel.Children.Add(retry);
         var verify=new CheckBox{Content=Note(T("Проверить восстановление после отправки. Архив будет скачан ещё раз.")),
             IsChecked=database!=null || plan.Sqlite is {Length:>0}};
         panel.Children.Add(verify);
-        var notice=Note(T("Задания выполняются после входа, пока открыт NoTFS. Расписание задаётся при создании копии."));
+        var notice=Note("");
         var consent=new CheckBox{Content=Note(T(SecretNote))};
-        bool Automatic()=>retry.IsChecked==true || interval.SelectedIndex>0;
+        bool Automatic()=>retry.IsChecked==true || editor.Timed || editor.Hours>0;
         void Update()
         {
             bool remember=Automatic() && _keyMode!="local";
             consent.Visibility=VisibleIf(remember);
             notice.Visibility=VisibleIf(Automatic());
-            dialog.IsPrimaryButtonEnabled=input?.Ready==true && (!remember || consent.IsChecked==true);
+            notice.Text=T(editor.Timed?CalendarNote:"Задания выполняются после входа, пока открыт NoTFS.");
+            dialog.PrimaryButtonText=T(editor.Timed?PlanAction:"Создать и отправить");
+            dialog.IsPrimaryButtonEnabled=editor.Ready && input?.Ready==true && (!remember || consent.IsChecked==true);
         }
         input=new KeyInput(panel,_keyMode,false,()=>PickNewPath(source),Update);
         panel.Children.Add(notice);
         panel.Children.Add(consent);
-        interval.SelectionChanged+=(_,_)=>Update();
+        editor.Changed+=Update;
         retry.Click+=(_,_)=>Update();
         consent.Click+=(_,_)=>Update();
         Update();
-        if (await dialog.ShowAsync() != ContentDialogResult.Primary || !input.Ready || App.Preview)
+        if (await dialog.ShowAsync() != ContentDialogResult.Primary || !editor.Ready || !input.Ready || App.Preview)
         {
             input.TakePassword();
             if(preparation!=null) throw new OperationCanceledException();
@@ -450,13 +452,21 @@ public sealed partial class MainWindow
         var key=input.Path;
         var password=input.TakePassword();
         bool check=verify.IsChecked==true;
-        var rule=Automatic() ? BackupRule.Create(target,source,mode,password,key,liveSqlite,database) with
-            {Rules=plan.Rules,Hours=BackupRule.Periods[interval.SelectedIndex],RetryBusy=retry.IsChecked==true,Verify=check} : null;
-        if(rule is {Hours:>0})
+        var rule=Automatic() ? BackupRule.Create(target,source,mode,password,key,liveSqlite,database)
+            .WithSchedule(editor.Hours,editor.Calendar) with
+            {Rules=plan.Rules,RetryBusy=retry.IsChecked==true,Verify=check} : null;
+        if(rule is {Recurring:true})
         {
-            if(_rules.Any(r=>r.Target.Id==target.Id && r.Hours>0 && r.Identity==rule.Identity))
+            if(_rules.Any(r=>r.Target.Id==target.Id && r.Recurring && r.Identity==rule.Identity))
                 throw new InvalidOperationException("Для этой папки и чата уже есть расписание.");
-            await SaveRule(rule.Id,rule.Next(DateTimeOffset.UtcNow));
+            var next=rule.Next(DateTimeOffset.UtcNow)!;
+            await SaveRule(rule.Id,next);
+            if(rule.Calendar!=null)
+            {
+                password="";
+                Notify(NextLabel(next.DueAt),InfoBarSeverity.Success,TargetLabel(target));
+                return;
+            }
         }
         if(stage!=null || database!=null)
         {

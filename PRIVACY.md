@@ -27,6 +27,8 @@ NoTFS retains existing directory names to keep earlier installations working. A 
 
 Windows user protection is available to other programs running as that user. It protects saved API parameters and job journals, including any backup password you agreed to save for scheduled runs or retries. It does not encrypt your entire profile. Temporary files, cached downloads, database exports and files opened for preview can contain unencrypted data. An interruption may leave local copies behind.
 
+In the 0.7.2 development build, **Settings → Schedule** lists scheduled sync and backup jobs. Each sync schedule stores the folder path and identity, destination chat, file selection, local time, weekdays and next run in a Windows-protected journal scoped to the Telegram account and network. Choosing a calendar schedule authorizes automatic reconnection after sign-in. An overdue job runs once when NoTFS is open and signed in again. Removing a sync schedule disconnects that folder and keeps the files.
+
 ## Stop using NoTFS
 
 1. Stop scheduled jobs and let pending uploads finish. Keep an independent copy of anything important. Save backup keys and passwords outside the app profile.

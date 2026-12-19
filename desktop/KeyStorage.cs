@@ -71,7 +71,9 @@ public sealed partial class MainWindow
         mode.SelectionChanged+=(_,_)=>ExplainKey();
         ExplainKey();
         var popup=new Flyout{Content=panel};
-        panel.Children.Add(files);
+        var schedules=new Button {Content=T(ScheduleTitle),HorizontalAlignment=HorizontalAlignment.Stretch,IsEnabled=!_busy};
+        schedules.Click+=async (_,_)=>{ popup.Hide(); await ManageSchedules(); };
+        panel.Children.Add(CommandPair(files,schedules));
         panel.Children.Add(UpdateSettingsControl(popup));
         var actionStyle=(Style)Application.Current.Resources["ManagerCommand"];
         var apply=new Button{Content=T("Применить"),Style=actionStyle,FontWeight=Microsoft.UI.Text.FontWeights.SemiBold};

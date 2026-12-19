@@ -216,7 +216,7 @@ public sealed partial class MainWindow
         });
     }
 
-    private async Task ConfirmFolder(string path,bool direct=false)
+    private async Task ConfirmFolder(string path,bool direct=false,bool startScheduled=false)
     {
         if (_session==null) throw new IOException();
         FolderSafety.Require(path);
@@ -230,14 +230,20 @@ public sealed partial class MainWindow
         }
         using var rootPin=CloudNative.LockRoot(path);
         await Task.Run(()=>CloudFolder.RequireLocalSource(path));
-        if(await ChooseStorage(path) is not {} target) return;
+        string approvedState="";
+        if(await ChooseStorage(path,approved:state=>approvedState=state) is not {} target) return;
         Progress.Visibility=Visibility.Collapsed;
         var panel=new StackPanel{Spacing=12};
         panel.Children.Add(new TextBlock{Text=Destination(target),TextWrapping=TextWrapping.Wrap,FontWeight=Microsoft.UI.Text.FontWeights.SemiBold});
         panel.Children.Add(new TextBlock{Text=path,TextWrapping=TextWrapping.Wrap,FlowDirection=FlowDirection.LeftToRight,IsTextSelectionEnabled=true});
         panel.Children.Add(Note(T("NoTFS отправит файлы из этой папки и подпапок. Участники чата увидят их содержимое и пути.")));
         ShowSelection(panel,_automation.SyncRules);
-        panel.Children.Add(Note(SyncFrequency(),true));
+        var editor=new ScheduleEditor(false,startScheduled:startScheduled && _syncStore!=null);
+        if(_syncStore!=null) panel.Children.Add(editor.Panel);
+        var frequency=Note(SyncFrequency(),true);
+        panel.Children.Add(frequency);
+        var resume=Note(T(SyncResumeNote));
+        panel.Children.Add(resume);
         panel.Children.Add(Note(T(HistoryHint)));
         panel.Children.Add(new TextBlock{Text=T(target.Id==0 ?
             "Новые файлы из одноимённой папки NoTFS в Избранном будут скачаны. Существующие файлы останутся на месте." :
@@ -245,21 +251,37 @@ public sealed partial class MainWindow
         if(target.Id!=0) panel.Children.Add(Note(T("При запуске NoTFS проверит журнал и отправит заново файлы, которых больше нет в чате.")));
         panel.Children.Add(Note(T("Файлы больше {0} NoTFS разделит на части и соберёт при скачивании.",DriveFile.Bytes(_session.Limit))));
         var dialog=FolderDialog("Синхронизация папки",panel,"Начать");
-        if (await dialog.ShowAsync()!=ContentDialogResult.Primary) return;
+        void Refresh()
+        {
+            dialog.IsPrimaryButtonEnabled=editor.Ready;
+            dialog.PrimaryButtonText=T(editor.Timed?PlanAction:"Начать");
+            frequency.Text=editor.Timed ? T(CalendarNote) : SyncFrequency();
+            resume.Visibility=VisibleIf(editor.Timed);
+        }
+        editor.Changed+=Refresh;
+        Refresh();
+        if (await dialog.ShowAsync()!=ContentDialogResult.Primary || !editor.Ready) return;
         Progress.Visibility=Visibility.Visible;
         if (!Directory.Exists(path)) throw new DirectoryNotFoundException();
         if(Connected(target.Id)) throw new InvalidOperationException("К этому чату уже подключена папка.");
         UseStorage(target);
         CheckFolder(path);
-        _connections[target.Id]=(CloudNative.RootIdentity(rootPin),_automation.SyncRules);
+        var identity=CloudNative.RootIdentity(rootPin);
+        if(editor.Calendar is {} calendar)
+        {
+            var rule=new SyncRule(target,path,identity,_automation.SyncRules,calendar,calendar.Next(DateTimeOffset.UtcNow),approvedState);
+            await SaveSyncRule(target.Id,rule);
+            Notify(NextLabel(rule.DueAt),InfoBarSeverity.Success,TargetLabel(target));
+        }
+        _connections[target.Id]=(identity,_automation.SyncRules);
         _folders.Add(target.Id,path);
-        AttachWaits(target,path,null);
+        if(!editor.Timed) AttachWaits(target,path,null);
         if(_comparisonFolder!=path) ResetComparison();
         _comparisonFolder=path;
         _backupsOnly=false;
         Filter();
         UpdateAccount();
-        await Reconcile(true);
+        if(!editor.Timed) await Reconcile(true);
         UpdateSyncTimer();
     }
 
@@ -270,7 +292,7 @@ public sealed partial class MainWindow
     {
         _syncTimer?.Stop();
         _syncTimer=null;
-        if(_folders.Count==0 || _automation.SyncMinutes==0) return;
+        if(_folders.Keys.All(_syncRules.ContainsKey) || _automation.SyncMinutes==0) return;
         _syncTimer=DispatcherQueue.CreateTimer();
         _syncTimer.Interval=TimeSpan.FromMinutes(_automation.SyncMinutes);
         _syncTimer.Tick+=SyncTick;
@@ -281,9 +303,9 @@ public sealed partial class MainWindow
 
     private void SyncTick(DispatcherQueueTimer timer,object args)
     {
-        if(timer!=_syncTimer || _busy) return;
+        if(timer!=_syncTimer || _busy || _stopping || _session==null) return;
         foreach(var (id,path) in _folders.ToArray())
-            if(_targets.FirstOrDefault(t=>t.Id==id) is {} target) QueueSync(target,path,false);
+            if(!_syncRules.ContainsKey(id) && _targets.FirstOrDefault(t=>t.Id==id) is {} target) QueueSync(target,path,false);
     }
 
     private Task Reconcile(bool manual)
@@ -320,7 +342,7 @@ public sealed partial class MainWindow
         catch { Notify("Не удалось сохранить журнал синхронизации.",InfoBarSeverity.Warning); }
     }
 
-    private TransferJob QueueSync(Target target,string path,bool manual,WaitingFile[]? resumed=null)
+    private TransferJob QueueSync(Target target,string path,bool manual,WaitingFile[]? resumed=null,SyncRule? scheduled=null)
     {
         var retry=resumed?.Select(file=>file.Name).ToArray();
         var id=target.Id;
@@ -339,7 +361,8 @@ public sealed partial class MainWindow
         return _syncJobs[id]=Schedule(target,WithName("Синхронизация папки",DriveClient.Display(Path.GetFileName(path))),async job=>
         {
             if(_folders.GetValueOrDefault(id)!=path) throw new OperationCanceledException();
-            if(!manual && retry==null && _automation.SyncMinutes==0) return;
+            if(scheduled!=null && _syncRules.GetValueOrDefault(id)!=scheduled) return;
+            if(scheduled==null && !manual && retry==null && (_automation.SyncMinutes==0 || _syncRules.ContainsKey(id))) return;
             var progress=new Progress<SyncUpdate>(update=>
             {
                 if(!job.Active) return;
@@ -350,10 +373,25 @@ public sealed partial class MainWindow
             SyncResult result;
             try
             {
+                if(scheduled!=null) await SaveSyncRule(id,scheduled.Next(DateTimeOffset.UtcNow));
+                job.Token.ThrowIfCancellationRequested();
                 using var rootPin=CloudNative.LockRoot(path);
-                if(_connections.GetValueOrDefault(id).Identity!=CloudNative.RootIdentity(rootPin))
+                string identity=CloudNative.RootIdentity(rootPin);
+                if(_connections.GetValueOrDefault(id).Identity!=identity)
                     throw new InvalidOperationException("Папка была заменена. Подключите её заново.");
+                if(retry==null && _syncRules.TryGetValue(id,out var saved))
+                {
+                    FolderSafety.Require(path);
+                    if(saved.Source!=path || saved.Rules!=SyncRules(id) || CloudRoots().Any(root=>Overlap(root,path)) ||
+                        !saved.Matches(target,identity,await Client.FolderStatusAsync(path,id)))
+                        throw new InvalidOperationException(ReviewSchedule);
+                    await Task.Run(()=>CloudFolder.RequireLocalSource(path),job.Token);
+                    job.Token.ThrowIfCancellationRequested();
+                    AttachWaits(target,path,null);
+                }
                 result=await Client.SyncAsync(path,id,((IProgress<SyncUpdate>)progress).Report,manual,retry:retry,selection:SyncRules(id));
+                if(_syncRules.TryGetValue(id,out var bound) && bound.ApprovedState!="known")
+                    await SaveSyncRule(id,bound with {ApprovedState="known"});
                 if(manual && id==0 && result is {Restricted.Length:>0,Token.Length:64})
                 {
                     await WaitForDialog(job.Token);
@@ -410,18 +448,23 @@ public sealed partial class MainWindow
                     result.Conflicts+result.Skipped>0 ? InfoBarSeverity.Warning : InfoBarSeverity.Success,TargetLabel(target));
             if(result.Exclusions is {Length:>0} excluded)
                 Status.ActionButton=SkippedFiles(excluded,result.Busy??[],result.ExcludedCount);
-        },Pause);
+        },()=>{ if(!_syncRules.ContainsKey(id)) Pause(); });
     }
+
+    private void DisconnectSync(long id)
+    {
+        ForgetBusy(id);
+        _folders.Remove(id);
+        _connections.Remove(id);
+        if(_syncJobs.Remove(id,out var job)) _transfers.Cancel(job);
+        if(id==_destination.Id) { _rowStages.Clear(); SyncStatus.Text=""; }
+        UpdateSyncTimer();
+    }
+
     private void StopSync(bool all=false)
     {
         if(all) { _folders.Clear(); _connections.Clear(); _syncJobs.Clear(); _pendingFiles.Clear(); _pendingTimer?.Stop(); }
-        else
-        {
-            ForgetBusy(_destination.Id);
-            _folders.Remove(_destination.Id);
-            _connections.Remove(_destination.Id);
-            if(_syncJobs.Remove(_destination.Id,out var job)) _transfers.Cancel(job);
-        }
+        else DisconnectSync(_destination.Id);
         if (_folders.Count==0 && _syncTimer!=null) { _syncTimer.Stop(); _syncTimer.Tick-=SyncTick; _syncTimer=null; }
 
         UpdateAccount();

@@ -1,10 +1,21 @@
 # NoTFS alpha test results
 
-**19 December 2026 UTC · 0.7.1 development build.** The previous packaged alpha is [v0.7.0](https://github.com/AkumaHacai/NoTelegram-file-sync/releases/tag/v0.7.0). Start with copies of test files. Keep an independent backup and recovery keys outside the source folder.
+**19 December 2026 UTC · 0.7.2 development build.** The latest published alpha is [v0.7.0](https://github.com/AkumaHacai/NoTelegram-file-sync/releases/tag/v0.7.0). Start with copies of test files. Keep an independent backup and recovery keys outside the source folder.
 
 [Getting started](../README.md) · [Руководство для Windows](desktop.md) · [Проверки на русском](#что-проверяли) · [Release checklist](release.md)
 
+## Scheduling in 0.7.2
+
+Local checks on Windows x64 used temporary folders and a simulated Telegram connection. No account was used to send files.
+
+- The calendar tests covered weekdays, midnight, clock changes, missed runs, busy files, saved filters and account separation. An offline run checked that overdue jobs ran one at a time, a manual sync kept its next scheduled time, and replacing a folder stopped the job before transfer.
+- WinUI started from the x64 ZIP in all four languages and both themes. In a separate test, one folder received both schedules without an immediate upload. Saving a password required explicit consent. Editing an existing sync, changing a 24-hour backup to a fixed daily time, cancelling deletion and confirming deletion all passed.
+- Rust formatting and Clippy passed. The standard Rust suite passed 203 tests and skipped five that require extra fixtures or resources.
+- The unsigned ZIP and MSI matched across 471 files for each architecture. ARM64 was cross-compiled. Running the ARM64 build, installing the new MSI and checking a scheduled transfer with a real Telegram account are still pending.
+
 ## Coverage
+
+The following extended results are for **0.7.1**.
 
 [Source checks](https://github.com/AkumaHacai/NoTelegram-file-sync/actions/workflows/ci.yml) and [Windows installer checks](https://github.com/AkumaHacai/NoTelegram-file-sync/actions/workflows/installer.yml) run on GitHub Actions. Five Rust tests require local fixtures, a verified native library or extra disk and processing time. The extended run below covered four of those, with the database test executed separately.
 
@@ -50,6 +61,12 @@ dotnet run --project desktop/tests/AdapterSmoke.csproj -c Release -- --database-
 ```
 
 ## Что проверяли
+
+В **0.7.2** на Windows x64 проверили расписания на тестовых папках без входа в Telegram. После простоя каждое задание выполнилось один раз, ручной запуск не сдвинул расписание, а подменённую папку приложение отказалось подключать. Проверили редактирование времени, отмену и удаление задания. Приложение запустилось из ZIP на четырёх языках в обеих темах. Прошли 203 теста Rust, ещё пять требуют отдельных условий.
+
+Для одной папки создали оба задания без немедленной отправки. Проверили, что для сохранения пароля нужно согласие, а после обновления можно прочитать журнал с интервалами из 0.7.1.
+
+Для каждой архитектуры сверили по 471 файлу из MSI и ZIP. Все контрольные суммы совпали. ARM64 собрали на x64. Запуск 0.7.2 на ARM64, установка через MSI и передача файлов по расписанию через настоящий Telegram пока не проверены.
 
 В сборке 0.7.1 на Windows x64 прошли 207 тестов Rust, запуск WinUI на четырёх языках, проверка адаптера, чтение и правка файлов на NTFS. Экспорт и восстановление проверены отдельно на временной базе SQL Server LocalDB. Для x64 и ARM64 собраны MSI и ZIP. В каждой паре совпало содержимое 471 файла. Локально ARM64 собирали на x64. На обеих архитектурах [в GitHub Actions](https://github.com/AkumaHacai/NoTelegram-file-sync/actions/workflows/installer.yml) проверили запуск из ZIP, переход с 0.7.0 через MSI, чистую установку и удаление. На тестовых машинах не входили в Telegram. Независимый декодер прочитал два тома локального архива из четырёх тестовых файлов. После восстановления исходные и полученные SHA-256 совпали.
 

@@ -53,7 +53,7 @@ public sealed partial class MainWindow
         panel.Children.Add(section);
         var syncPanel=new StackPanel{Spacing=8};
         var sync=Minutes(syncPanel,"Проверять изменения по таймеру",_automation.SyncMinutes,1);
-        syncPanel.Children.Add(Note(T("Настройка действует для обычной синхронизации, пока открыто приложение.")));
+        syncPanel.Children.Add(Note(T("Этот интервал действует только для папок без своего расписания, пока открыт NoTFS.")));
         var cloudPanel=new StackPanel{Spacing=8};
         ComboBox? free=null;
         if(folder!=null)

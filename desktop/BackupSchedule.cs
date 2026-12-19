@@ -1,5 +1,4 @@
 using Microsoft.UI.Dispatching;
-using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 
 namespace TfsDesktop;
@@ -8,7 +7,8 @@ public sealed partial class MainWindow
 {
     private WorkJournal<BackupRule>? _ruleStore;
     private readonly List<BackupRule> _rules=[];
-    private DispatcherQueueTimer? _backupClock;
+    private DispatcherQueueTimer? _scheduleClock;
+    private readonly HashSet<Guid> _pausedBackups=[];
     private const string AllBusy="Все файлы заняты. Закройте программы, которые их используют, и повторите попытку.";
     private const string RetryCopy="Повторить полный бэкап, если файлы заняты";
     private const string RuleError="Не удалось сохранить или загрузить задания резервного копирования.";
@@ -21,42 +21,67 @@ public sealed partial class MainWindow
         try
         {
             var rules=await store.Read();
-            if(rules.Any(r=>!r.Target.Allowed || r.Id==Guid.Empty || r.Attempts is <0 or >4 ||
-                r.Rules?.Valid(true)!=true || !BackupRule.Periods.Contains(r.Hours))) throw new InvalidDataException();
+            if(rules.Any(r=>!r.Target.Allowed || r.Id==Guid.Empty || !r.ValidSchedule ||
+                r.Rules?.Valid(true)!=true) || rules.DistinctBy(r=>r.Id).Count()!=rules.Length) throw new InvalidDataException();
             _rules.AddRange(rules);
             _ruleStore=store;
-            if(_backupClock==null)
-            {
-                _backupClock=DispatcherQueue.CreateTimer();
-                _backupClock.Interval=TimeSpan.FromSeconds(15);
-                _backupClock.Tick+=CheckBackups;
-            }
-            if(_rules.Count>0) _backupClock.Start();
+            UpdateScheduleClock();
         }
         catch { Notify(RuleError,InfoBarSeverity.Warning); }
+    }
+
+    private void UpdateScheduleClock()
+    {
+        if(_rules.Count==0 && _syncRules.Count==0 || _stopping) { _scheduleClock?.Stop(); return; }
+        if(_scheduleClock==null)
+        {
+            _scheduleClock=DispatcherQueue.CreateTimer();
+            _scheduleClock.Interval=TimeSpan.FromSeconds(15);
+            _scheduleClock.Tick+=CheckSchedules;
+        }
+        if(!_scheduleClock.IsRunning) _scheduleClock.Start();
     }
 
     private async Task SaveRule(Guid id,BackupRule? replacement)
     {
         if(_ruleStore==null) throw new InvalidOperationException(RuleError);
-        _backupClock?.Stop();
+        if(replacement!=null && (!replacement.ValidSchedule || replacement.Id!=id)) throw new InvalidOperationException(RuleError);
         var updated=_rules.Where(r=>r.Id!=id).ToList();
         if(replacement!=null) updated.Add(replacement);
         try { await _ruleStore.Save(updated.ToArray()); }
-        catch { throw new InvalidOperationException(RuleError); }
+        catch { _pausedBackups.Add(id); throw new InvalidOperationException(RuleError); }
+        _pausedBackups.Remove(id);
         _rules.Clear();
         _rules.AddRange(updated);
-        if(_rules.Count>0) _backupClock?.Start();
+        UpdateScheduleClock();
     }
 
-    private void CheckBackups(DispatcherQueueTimer timer,object args)
+    private void CheckSchedules(DispatcherQueueTimer timer,object args)
     {
         if(_busy || _stopping || _session==null || _transfers.Active) return;
-        var rule=_rules.Where(r=>r.Due<=DateTimeOffset.UtcNow).MinBy(r=>r.Due);
+        var now=DateTimeOffset.UtcNow;
+        var rule=_rules.Where(r=>!_pausedBackups.Contains(r.Id) && r.DueAt<=now).MinBy(r=>r.DueAt);
+        var sync=_syncRules.Values.Where(r=>_folders.GetValueOrDefault(r.Target.Id)==r.Source && r.DueAt<=now)
+            .MinBy(r=>r.DueAt);
+        if(sync!=null && (rule==null || sync.DueAt<rule.DueAt))
+        {
+            if(_targets.Find(t=>t.Id==sync.Target.Id && t.Kind==sync.Target.Kind && t.Allowed) is {} target)
+                QueueSync(target,sync.Source,false,scheduled:sync);
+            else
+            {
+                DisconnectSync(sync.Target.Id);
+                UpdateAccount();
+                Notify(ReviewSchedule,InfoBarSeverity.Warning);
+            }
+            return;
+        }
         if(rule==null) return;
         Schedule(rule.Target,WithName("Резервная копия",DriveClient.Display(rule.Database?.Label??Path.GetFileName(rule.Source))),async job=>
         {
             if(!_rules.Contains(rule)) return;
+            // Record the next calendar slot before a transfer can publish anything.
+            if(rule.Calendar!=null) await SaveRule(rule.Id,rule.Next(DateTimeOffset.UtcNow));
+            job.Token.ThrowIfCancellationRequested();
             try
             {
                 using var root=rule.Database==null?CloudNative.LockRoot(rule.Source):null;
@@ -123,7 +148,7 @@ public sealed partial class MainWindow
             if(rule!=null)
             {
                 if(result.Busy is {Length:>0} && rule.RetryBusy) retry=await RetryBackup(rule,result.Busy,false)+" ";
-                else if(rule.Hours>0) await SaveRule(rule.Id,rule.Next(DateTimeOffset.UtcNow));
+                else if(rule.Recurring) await SaveRule(rule.Id,rule.Next(DateTimeOffset.UtcNow));
                 else if(_rules.Any(r=>r.Id==rule.Id)) await SaveRule(rule.Id,null);
             }
             var failed=verify && result.Verified!=true;
@@ -142,28 +167,4 @@ public sealed partial class MainWindow
         finally { _creatingBackup=null; RebuildSidebar(); }
     }
 
-    private Task ManageBackups()=>Run("Расписание копий",async ()=>
-    {
-        Progress.Visibility=Visibility.Collapsed;
-        var rules=_rules.OrderBy(r=>r.Due).ToArray();
-        var panel=new StackPanel{Spacing=8};
-        panel.Children.Add(Note(T("Задания выполняются после входа, пока открыт NoTFS. Расписание задаётся при создании копии.")));
-        var list=new ListView{MaxHeight=220,SelectionMode=ListViewSelectionMode.Single};
-        foreach(var rule in rules)
-        {
-            var row=new StackPanel{Spacing=4};
-            row.Children.Add(Note(ChatIdentity(rule.Target),true));
-            row.Children.Add(PathText(rule.Source));
-            row.Children.Add(Note((rule.Hours==0?T("Повторить"):T("Каждые {0} ч",rule.Hours))+
-                "  "+rule.Due.ToLocalTime().ToString("g")+"  "+ModeText(rule.Mode)));
-            list.Items.Add(row);
-        }
-        panel.Children.Add(list);
-        var dialog=FolderDialog("Расписание копий",panel,rules.Length==0?"":"Удалить задание");
-        dialog.CloseButtonText=T("Закрыть");
-        dialog.IsPrimaryButtonEnabled=false;
-        list.SelectionChanged+=(_,_)=>dialog.IsPrimaryButtonEnabled=list.SelectedIndex>=0 && !_transfers.Active;
-        if(await dialog.ShowAsync()==ContentDialogResult.Primary && list.SelectedIndex>=0 && !_transfers.Active)
-            await SaveRule(rules[list.SelectedIndex].Id,null);
-    });
 }

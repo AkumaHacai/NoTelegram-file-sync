@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+### 0.7.2 development build
+
+- Choose a local time and weekdays for each connected folder or encrypted backup in **Settings → Schedule**. View the next run, change the time or remove a job. Existing hourly backup intervals and the shared sync timer remain available.
+- Folders with an explicit schedule reconnect after sign-in to the same account. Each missed job runs once after a break. A manual sync leaves the next scheduled time unchanged.
+- Existing backup intervals carry over. Before returning to 0.7.1, switch fixed-time backups to intervals or remove those jobs in 0.7.2. The older app cannot load a backup journal containing calendar entries.
+
+### 0.7.1 development build
+
 - The Windows title, welcome screen, File Explorer entry, Start shortcut, MSI and Telegram device label now use **NoTFS**. Profile directories, link registration identifiers, message tags, archive formats and the update address stay compatible with existing installations.
 - Sign-in text distinguishes ordinary file transfers from encrypted backups. The four getting-started guides now cover installation, recovery and how to disconnect a folder.
 - Windows packages include a component inventory and bundled license notices. The packaging check verifies the product name and shortcut.

@@ -14,7 +14,8 @@ public sealed partial class MainWindow
         });
     }
 
-    private bool Connected(long id)=>_folders.ContainsKey(id) || _spaces.ContainsKey(id) || _pendingSpaces.ContainsKey(id);
+    private bool Connected(long id)=>_folders.ContainsKey(id) || _syncRules.ContainsKey(id) ||
+        _spaces.ContainsKey(id) || _pendingSpaces.ContainsKey(id);
 
     private ContentDialog StorageDialog(string? path,IEnumerable<Target> targets,ComboBox picker,TextBox title,CheckBox link,
         bool backup=false,Target? reviewed=null,string state="")
@@ -79,10 +80,11 @@ public sealed partial class MainWindow
         return dialog;
     }
 
-    private async Task<Target?> ChooseStorage(string? path,bool backup=false)
+    private async Task<Target?> ChooseStorage(string? path,bool backup=false,Action<string>? approved=null)
     {
         if(_session==null || App.Preview || App.Smoke) return null;
-        if(path!=null && !backup && (CloudRoots().Any(root=>Overlap(root,path)) || _folders.Values.Any(root=>Overlap(root,path))))
+        if(path!=null && !backup && (CloudRoots().Any(root=>Overlap(root,path)) || _folders.Values.Any(root=>Overlap(root,path)) ||
+            _syncRules.Values.Any(r=>Overlap(r.Source,path))))
             throw new InvalidOperationException("Эта папка или её часть уже подключена.");
         var chat=_destination.Id;
         // Only the write directory belongs here. Recovery can include ordinary members.
@@ -101,15 +103,21 @@ public sealed partial class MainWindow
             {
                 var created=await Client.CreateChatAsync(title.Text,picker.SelectedIndex==1);
                 UpdateTarget(created); // The chat exists even if the user later cancels sync.
+                approved?.Invoke("new");
                 return created;
             }
             if(path==null || picker.SelectedItem is not ComboBoxItem {Tag:Target selected}) return null;
             if(backup) return selected;
             if(Connected(selected.Id)) throw new InvalidOperationException("К этому чату уже подключена папка.");
-            if(reviewed?.Id==selected.Id) return state=="conflict" ? null : selected;
+            if(reviewed?.Id==selected.Id)
+            {
+                if(state=="conflict") return null;
+                approved?.Invoke(state);
+                return selected;
+            }
             state=await Client.FolderStatusAsync(path,selected.Id);
             if(chat!=_destination.Id) return null;
-            if(state is "known" or "new") return selected;
+            if(state is "known" or "new") { approved?.Invoke(state); return selected; }
             reviewed=selected;
         }
     }

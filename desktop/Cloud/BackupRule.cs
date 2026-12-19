@@ -5,9 +5,20 @@ internal sealed record BackupRule(Guid Id,Target Target,string Source,string Ide
     int Hours=0,bool RetryBusy=true,DatabaseSource? Database=null,bool Verify=false)
 {
     public FileRules Rules {get;init;}=FileRules.Backup;
+    public WeeklySchedule? Calendar {get;init;}
+    // Older builds ignore unknown JSON fields and treat Hours=0 as a one-off.
+    // An unsupported period keeps them from running or rewriting this journal.
+    private const int CalendarPeriod=-1;
     internal static readonly int[] Periods=[0,1,6,12,24,168];
-    internal BackupRule? Next(DateTimeOffset now)=>Hours==0 ? null :
-        this with {Due=now.AddHours(Hours),Attempts=0,Waiting=null};
+    internal BackupRule WithSchedule(int hours,WeeklySchedule? calendar)=>
+        this with {Hours=calendar==null ? hours : CalendarPeriod,Calendar=calendar};
+    internal bool Recurring=>Hours>0 || Calendar!=null;
+    internal bool ValidSchedule=>Attempts is >=0 and <=4 && Due!=default &&
+        (Calendar==null ? Periods.Contains(Hours) : Hours==CalendarPeriod && Calendar.Valid &&
+            (Attempts>0 || Calendar.Includes(Due.DayOfWeek)));
+    internal DateTimeOffset DueAt=>Calendar!=null && Attempts==0 ? Calendar.DueAt(Due) : Due;
+    internal BackupRule? Next(DateTimeOffset now)=>!Recurring ? null :
+        this with {Due=Calendar?.Next(now)??now.AddHours(Hours),Attempts=0,Waiting=null};
     internal static BackupRule Create(Target target,string source,string mode,string secret,string key,bool sqlite,DatabaseSource? database=null)
     {
         if(!target.Allowed || mode is not ("local" or "saved" or "chat")) throw new InvalidDataException();

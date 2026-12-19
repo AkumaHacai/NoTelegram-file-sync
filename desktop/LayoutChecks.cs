@@ -193,6 +193,7 @@ public sealed partial class MainWindow
             if(section.Read()!=defaults || section.Panel.DesiredSize.Width>330 || section.Panel.DesiredSize.Height>320)
                 throw new InvalidDataException($"File rules layout {backup} {section.Panel.DesiredSize}");
         }
+        CheckScheduleControls();
         var download=RestrictedFilesDialog(-5,8,["setup.exe"],true);
         if(download.DefaultButton!=ContentDialogButton.Close || download.PrimaryButtonText!=T("Скачать без запуска") ||
             download.CloseButtonText!=T("Отмена")) throw new InvalidDataException("Download warning");
@@ -312,6 +313,49 @@ public sealed partial class MainWindow
         Filter();
         Files.SelectedIndex = 0;
         PageRoot.UpdateLayout();
+    }
+
+    private void CheckScheduleControls()
+    {
+        if(T(DayNames).Split(' ').Length!=7) throw new InvalidDataException("Weekday labels");
+        foreach(bool backup in new[]{false,true})
+        {
+            var editor=new ScheduleEditor(backup);
+            if(!editor.Ready || editor.Timed || editor.Hours!=0 || editor.Calendar!=null ||
+                editor.Clock.Visibility!=Visibility.Collapsed) throw new InvalidDataException("Unexpected default schedule");
+            editor.Frequency.SelectedIndex=1;
+            editor.Clock.Time=new TimeSpan(22,35,0);
+            if(editor.Calendar!=new WeeklySchedule(1355,127) || !editor.Ready ||
+                editor.Clock.Visibility!=Visibility.Visible) throw new InvalidDataException("Invalid daily schedule");
+            editor.Frequency.SelectedIndex=2;
+            foreach(var day in editor.Days) day.IsChecked=false;
+            if(editor.Ready) throw new InvalidDataException("Accepted an empty weekday selection");
+            editor.Days[0].IsChecked=editor.Days[6].IsChecked=true;
+            if(!editor.Ready || editor.Calendar!=new WeeklySchedule(1355,65)) throw new InvalidDataException("Invalid weekday selection");
+            var reopened=new ScheduleEditor(backup,true,editor.Calendar);
+            // Native picker templates are applied only after attachment to a XAML root.
+            reopened.Panel.Width=360;
+            reopened.Panel.VerticalAlignment=VerticalAlignment.Top;
+            reopened.Panel.FlowDirection=Manager.FlowDirection;
+            Grid.SetRow(reopened.Panel,1);
+            PageRoot.Children.Add(reopened.Panel);
+            try
+            {
+                PageRoot.UpdateLayout();
+                if(reopened.Calendar!=editor.Calendar || reopened.Panel.ActualHeight>265 ||
+                    reopened.Clock.ActualHeight<32 || reopened.Days.Any(day=>day.ActualWidth<42 || day.ActualHeight<32))
+                    throw new InvalidDataException($"Schedule layout {reopened.Panel.ActualHeight}, clock {reopened.Clock.ActualHeight}, day {reopened.Days[0].ActualWidth}");
+            }
+            finally { PageRoot.Children.Remove(reopened.Panel); }
+            if(!backup) continue;
+            foreach(int hours in BackupRule.Periods.Skip(1))
+            {
+                var legacy=new ScheduleEditor(true,true,hours:hours);
+                if(legacy.Timed || !legacy.Ready || legacy.Hours!=hours || legacy.Calendar!=null)
+                    throw new InvalidDataException("Changed an existing backup interval");
+            }
+        }
+        App.Record($"Schedule controls ready {Locale.Codes[Locale.Current]}");
     }
 
     private void CheckFolderCommands()

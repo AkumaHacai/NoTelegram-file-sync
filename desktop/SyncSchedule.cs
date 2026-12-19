@@ -1,0 +1,84 @@
+using Microsoft.UI.Xaml.Controls;
+
+namespace TfsDesktop;
+
+public sealed partial class MainWindow
+{
+    private const string SyncRuleError="Не удалось прочитать или сохранить расписание синхронизации.";
+    private const string ReviewSchedule="Проверьте папку и чат в настройках расписания.";
+    private readonly Dictionary<long,SyncRule> _syncRules=[];
+    private WorkJournal<SyncRule>? _syncStore;
+
+    private async Task LoadSyncRules()
+    {
+        if(App.Smoke || App.Preview) return;
+        var store=new WorkJournal<SyncRule>(PreferencesDirectory,Profile,"sync-schedules");
+        try
+        {
+            var saved=await store.Read();
+            if(saved.Any(r=>!r.Valid) || saved.DistinctBy(r=>r.Target.Id).Count()!=saved.Length)
+                throw new InvalidDataException();
+            foreach(var rule in saved) _syncRules.Add(rule.Target.Id,rule);
+            _syncStore=store;
+        }
+        catch { Notify(SyncRuleError,InfoBarSeverity.Warning); return; }
+        if(_syncRules.Count==0) return;
+        if(_syncRules.Keys.Any(id=>id<0) && !Client.DirectoryLoaded) await WarmDirectory(Client);
+        bool paused=false;
+        foreach(var rule in _syncRules.Values)
+        {
+            try { await RestoreScheduledFolder(rule); }
+            catch { paused=true; } // Keep the rule visible so the user can retry or remove it.
+        }
+        UpdateAccount();
+        UpdateScheduleClock();
+        if(paused) Notify(ReviewSchedule,InfoBarSeverity.Warning);
+    }
+
+    private async Task RestoreScheduledFolder(SyncRule rule)
+    {
+        long id=rule.Target.Id;
+        string path=rule.Source;
+        var target=_targets.FirstOrDefault(t=>t.Id==id && t.Kind==rule.Target.Kind && t.Allowed);
+        if(target==null || _spaces.ContainsKey(id) || _pendingSpaces.ContainsKey(id) || _folders.ContainsKey(id))
+            throw new InvalidOperationException(AccessChanged);
+        if(!ExplorerIntegration.LocalPath(path) || Overlap(SpaceRoot,path) ||
+            CloudRoots().Concat(_folders.Values).Any(root=>Overlap(root,path)))
+            throw new InvalidOperationException(ReviewSchedule);
+        // Check the root on login. Walk its descendants only at the scheduled time.
+        await Task.Run(()=>
+        {
+            FolderSafety.Require(path);
+            using var pin=CloudNative.LockRoot(path);
+            if(CloudNative.RootIdentity(pin)!=rule.Identity || CloudNative.IsCloudPath(path))
+                throw new InvalidOperationException("Папка была заменена. Подключите её заново.");
+        });
+        _connections[id]=(rule.Identity,rule.Rules);
+        _folders.Add(id,path);
+        if(_destination.Id==id) _comparisonFolder=path;
+        // Do not resume a busy-file retry or run a scan before the chosen time.
+    }
+
+    private async Task SaveSyncRule(long chat,SyncRule? replacement)
+    {
+        if(_syncStore==null || replacement!=null && (!replacement.Valid || replacement.Target.Id!=chat))
+            throw new InvalidOperationException(SyncRuleError);
+        var updated=_syncRules.Values.Where(r=>r.Target.Id!=chat).ToList();
+        if(replacement!=null) updated.Add(replacement);
+        try { await _syncStore.Save(updated.ToArray()); }
+        catch { throw new InvalidOperationException(SyncRuleError); }
+        if(replacement==null) _syncRules.Remove(chat);
+        else _syncRules[chat]=replacement;
+        UpdateScheduleClock();
+    }
+
+    private async Task RemoveScheduledSync(long id)
+    {
+        await SaveSyncRule(id,null);
+        if(_folders.ContainsKey(id)) DisconnectSync(id);
+        else if(_unmounted.RemoveAll(file=>!file.Cloud && file.Chat==id)>0) WaitsChanged();
+        UpdateAccount();
+        Filter();
+        Notify("Синхронизация остановлена.");
+    }
+}

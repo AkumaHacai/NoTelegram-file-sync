@@ -262,7 +262,10 @@ public sealed partial class MainWindow : Window
             await LoadWaits();
             await LoadBackupRules();
             await ResumeTrees();
-            if(!await ResumeSpace()) await LoadPage(false);
+            // A temporary error loading the document list must not disable
+            // local schedules for the rest of the session.
+            try { if(!await ResumeSpace()) await LoadPage(false); }
+            finally { await LoadSyncRules(); }
             await ResumeWaits();
         });
         if(_session is {CleanupPending:true})

@@ -126,13 +126,17 @@ public sealed partial class MainWindow
         else
         {
             menu.Items.Add(new MenuFlyoutSeparator());
-            menu.Items.Add(new MenuFlyoutItem{Text=SyncFrequency(),IsEnabled=false});
+            var rule=_syncRules.GetValueOrDefault(_destination.Id);
+            menu.Items.Add(new MenuFlyoutItem{Text=rule==null ? SyncFrequency() : CalendarLabel(rule.Calendar),IsEnabled=false});
             AddMenu(menu,"Синхронизировать сейчас",()=>Run("Проверить изменения",()=>Reconcile(true)));
+            AddMenu(menu,ScheduleTitle,()=>Run(ScheduleTitle,()=>EditSchedule(new(_destination,path,rule))),
+                _syncStore!=null && !_transfers.Active);
             if(_pendingFiles.Any(p=>p.Key.Target.Id==_destination.Id && p.Value.CanSnapshot))
                 AddMenu(menu,"Сохранить из снимка Windows…",()=>Run(ShadowTitle,()=>OfferShadow(_destination,path)));
             AddMenu(menu,"Работа с файлами…",OpenFileSettings);
             AddMenu(menu,"Остановить синхронизацию",()=>
             {
+                if(rule!=null) return Run(ScheduleTitle,()=>DeleteSchedule(new(rule.Target,path,rule)));
                 StopSync();
                 Filter();
                 Notify("Синхронизация остановлена.");

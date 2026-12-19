@@ -15,7 +15,10 @@ public sealed partial class MainWindow
     private async Task StopProviders()
     {
         _stopping=true;
-        _backupClock?.Stop();
+        _scheduleClock?.Stop();
+        _syncStore=null;
+        _syncRules.Clear();
+        _pausedBackups.Clear();
         _ruleStore=null;
         _rules.Clear();
         if(_writingWaits!=null) await _writingWaits;

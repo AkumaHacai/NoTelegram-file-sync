@@ -36,7 +36,9 @@ Closing the window keeps the Telegram session. Choose **Log out** to end it and 
 | Undo a saved change | Right-click the document in NoTFS → **Version history** | **Download a copy** keeps your current file. **Restore** publishes the old contents as a new version. |
 | Keep an encrypted snapshot | **Backups → Back up** | Select a local folder, review exclusions and create a one-time or scheduled backup. Originals stay on disk. |
 
-**Sync limits.** One active folder per chat. Groups and channels receive uploads only. Saved Messages can also fetch missing files from your own matching NoTFS folder. Existing local files are preserved. Ordinary sync checks every minute by default and needs restarting after you close the app. A folder in space-saving mode reconnects on launch with the same account. Changes made on another PC do not automatically appear in it.
+**Scheduling in the 0.7.2 development build.** Open **Settings → Schedule** to set a local time for each folder. For example, sync documents at 09:30 on weekdays and create an encrypted backup every day at 21:00. Keep NoTFS open and signed in. If you miss several runs, each overdue job runs once when you return.
+
+**Sync limits.** One active folder per chat. Groups and channels receive uploads only. Saved Messages can also fetch missing files from your own matching NoTFS folder. Existing local files are preserved. Folders without a schedule use the shared timer, set to one minute by default, and need reconnecting after you close the app. Scheduled folders and space-saving folders reconnect when you sign back in to the same account. Changes from another PC do not automatically appear in space-saving folders.
 
 **Moving back to local storage.** To reclaim space again, choose **Cloud connected → Keep files online only… → Free up space**. Delete can lose unsent edits. To stop using on-demand files, choose **Cloud connected → Disconnect folder → Download and disconnect**. Wait for completion and open the local copies before uninstalling. Verification and rehydration use network traffic.
 

@@ -188,7 +188,7 @@ public sealed partial class MainWindow
         {
             if(await PickFolderAsync() is {} path) await CreateBackup(path,true);
         }));
-        AddMenu(menu,"Расписание копий",ManageBackups);
+        AddMenu(menu,ScheduleTitle,ManageSchedules);
         menu.ShowAt(BackupButton);
     }
 }

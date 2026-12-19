@@ -4,7 +4,7 @@ NoTFS is distributed under [Apache-2.0](LICENSE). The following components have 
 
 For **Windows releases 0.2.0 through 0.7.0**, download the [supplementary notices for x64 and ARM64](https://github.com/AkumaHacai/NoTelegram-file-sync/blob/main/licenses/windows-0.2.0-0.7.0.txt) alongside your MSI or ZIP. The original packages and checksums are unchanged.
 
-The 0.7.1 packaging script collects notices for the chosen architecture in **THIRD-PARTY-NOTICES.txt** next to the executable. Development-only tools are not required to run the application.
+Starting with 0.7.1, the packaging script collects notices for the chosen architecture in **THIRD-PARTY-NOTICES.txt** next to the executable. Development-only tools are not required to run the application.
 
 | Component | Origin and license information |
 | --- | --- |
