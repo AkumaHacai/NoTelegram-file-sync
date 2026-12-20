@@ -18,7 +18,7 @@ mod staging;
 use rules::{NamePolicy, journal_base};
 pub(super) use rules::{Rules, allowed, backup_allowed, script_extension, server_data};
 pub(super) use shadow::Shadow;
-pub(super) use staging::cleanup as cleanup_staging;
+pub(super) use staging::{backup_scratch, cleanup as cleanup_staging};
 #[cfg(test)]
 mod tests;
 
@@ -311,7 +311,7 @@ impl Journal {
         Ok(journal)
     }
 
-    fn save(&mut self, id: &str, record: &Record) -> Result<()> {
+    fn save(&mut self, id: &str, record: &Record) -> Result<u64> {
         if self.file.is_none() {
             self.file = Some(
                 fs::OpenOptions::new()
@@ -324,7 +324,18 @@ impl Journal {
         let file = self.file.as_mut().context("Нет журнала синхронизации")?;
         let mut bytes = serde_json::to_vec(&(id, record))?;
         bytes.push(b'\n');
+        let start = file.stream_position()?;
         file.write_all(&bytes)?;
+        file.sync_all()?;
+        Ok(start)
+    }
+
+    // Nothing else is appended during sendMessage. Truncate only the last
+    // intent, retaining earlier successful records even after a crash.
+    fn rollback(&mut self, start: u64) -> Result<()> {
+        let file = self.file.as_mut().context("Нет журнала синхронизации")?;
+        file.set_len(start)?;
+        file.seek(std::io::SeekFrom::Start(start))?;
         file.sync_all()?;
         Ok(())
     }
@@ -828,6 +839,7 @@ fn changes(
 
 #[derive(Default)]
 struct Stats {
+    unconfirmed: bool,
     issues: Vec<Value>,
     retry_connection: bool,
     unreadable: BTreeSet<String>,
@@ -858,6 +870,13 @@ impl Exclusion {
 impl Stats {
     fn issue(&mut self, relative: &str, reason: &str) {
         self.skipped += 1;
+        if reason == "pending" && !self.unconfirmed {
+            self.unconfirmed = true;
+            // Older clients rely on this example to request reconciliation.
+            if self.issues.len() == 64 {
+                self.issues.pop();
+            }
+        }
         if self.issues.len() < 64 {
             self.issues
                 .push(json!({"relative":relative,"reason":reason}));
@@ -1875,16 +1894,23 @@ fn run_progress(
             report(json!({"event":"sync","relative":relative,"stage":"sending"}))?;
             // A part is not a committed file. If staging or chunk transport
             // fails, allow a retry until the logical document is about to send.
-            let mut pending = false;
+            let mut intent = None;
             let mut journal_failed = false;
             let tag = caption(label, &relative, &record.local);
             let sent = drive.send(&staged.path, &tag, &mut || {
                 journal_failed = true;
-                journal.save(&id, &record)?;
+                intent = Some(journal.save(&id, &record)?);
                 journal_failed = false;
-                pending = true;
                 Ok(())
             });
+            if let Some(start) = intent
+                && let Err(error) = &sent
+                && tfs_telegram::SyncStop::refused_submission(error)
+            {
+                journal.rollback(start)?;
+                intent = None;
+            }
+            let pending = intent.is_some();
             let mut reason = if pending { "pending" } else { "send" };
             let checked = sent.and_then(|sent| {
                 reason = "verify";
@@ -1905,9 +1931,10 @@ fn run_progress(
                 Err(e) if journal_failed => return Err(e),
                 Err(e) => {
                     if tfs_telegram::SyncStop::is_transient(&e) {
-                        // Only probe the connection. The send may already have succeeded.
-                        read_retry(|| drive.recent())?;
+                        // Leave the cursor untouched. Further reads and sends on
+                        // this connection could time out once per remaining file.
                         stats.retry_connection = true;
+                        retry_page = true;
                         stats.issue(&relative, reason);
                     } else {
                         stats.failure(&relative, reason, e)?;
@@ -1916,6 +1943,9 @@ fn run_progress(
                         // Keep the checkpoint in the final index before clearing the journal.
                         index.records.insert(id, record);
                         dirty = true;
+                    }
+                    if stats.retry_connection {
+                        break;
                     }
                     continue;
                 }
@@ -1960,11 +1990,16 @@ fn run_progress(
             dirty = true;
         }
     }
+    // On an interrupted batch, later local items may still have remote
+    // matches. Leave those matches and the folder cursor for the next scan.
+    if stats.retry_connection {
+        remote.clear();
+    }
     ensure!(
         chat == 0 || remote.is_empty(),
         "Группа доступна только для отправки"
     );
-    if !published.is_empty() {
+    if !stats.retry_connection && !published.is_empty() {
         for file in read_retry(|| drive.recent())? {
             if let Some(item) = parse_in(label, chat, file) {
                 let id = key(&item.relative);
@@ -2094,6 +2129,9 @@ fn run_progress(
     }
     if stats.retry_connection {
         result["retryConnection"] = json!(true);
+    }
+    if stats.unconfirmed {
+        result["unconfirmed"] = json!(true);
     }
     if !deferred.is_empty() {
         result["deferred"] = json!(deferred);

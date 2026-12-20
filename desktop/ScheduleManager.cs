@@ -150,10 +150,22 @@ public sealed partial class MainWindow
         {
             if(!backup.Recurring || !_rules.Contains(backup)) throw new InvalidOperationException(RuleError);
             var updated=backup.WithSchedule(editor.Hours,editor.Calendar);
-            if(!_pausedBackups.Contains(backup.Id) && updated==backup) return;
-            var next=updated.Next(now)!;
-            await RetireRetry(Binding(item));
+            if(updated==backup)
+            {
+                // A failed schedule write pauses the rule. Resuming the same
+                // schedule must not erase the still-valid pending delivery.
+                if(_pausedBackups.Contains(backup.Id))
+                {
+                    await SaveRule(backup.Id,backup);
+                    Notify(NextLabel(backup.DueAt));
+                }
+                return;
+            }
+            // Commit the new binding first. A failed write must leave the
+            // previous receipt usable, even if the app stops between writes.
+            var next=updated.Next(now)! with {Revision=Guid.NewGuid()};
             await SaveRule(backup.Id,next);
+            await RetireRetry(Binding(item));
             Notify(NextLabel(next.DueAt));
             return;
         }
@@ -201,8 +213,8 @@ public sealed partial class MainWindow
         if(_transfers.Active) throw new InvalidOperationException("Дождитесь окончания операции.");
         if(item.Backup is {} backup)
         {
-            await RetireRetry(Binding(item));
             await SaveRule(backup.Id,null);
+            await RetireRetry(Binding(item));
         }
         else if(item.Sync!=null) await RemoveScheduledSync(item.Target.Id);
     }

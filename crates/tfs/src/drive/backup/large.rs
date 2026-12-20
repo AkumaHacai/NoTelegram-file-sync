@@ -15,7 +15,7 @@ impl Transport for LinkedDocuments {
     fn submit(
         &mut self,
         doc: &Upload<'_>,
-        _mark: &mut dyn FnMut(blake3::Hash) -> Result<()>,
+        mark: &mut dyn FnMut(blake3::Hash) -> Result<()>,
     ) -> Result<DriveFile> {
         let path = doc.path;
         ensure!(doc.wrapped.is_none() && doc.caption.is_empty());
@@ -37,9 +37,23 @@ impl Transport for LinkedDocuments {
             unique_id: format!("large-test-{id}"),
             caption: String::new(),
         };
+        mark(
+            blake3::Hasher::new()
+                .update_reader(File::open(path)?)?
+                .finalize(),
+        )?;
         fs::hard_link(path, self.root.join(id.to_string()))?;
         self.documents.push(file.clone());
         Ok(file)
+    }
+
+    fn receipt(&mut self, saved: bool, name: &str, id: Option<i64>) -> Result<Option<DriveFile>> {
+        ensure!(!saved);
+        Ok(self
+            .documents
+            .iter()
+            .find(|f| f.name == name && id.is_none_or(|value| value == f.id))
+            .cloned())
     }
 
     fn info(&mut self, id: i64) -> Result<DriveFile> {
@@ -130,13 +144,44 @@ fn backup_over_8_gib() -> Result<()> {
     assert_eq!(preview["premium"], limit == PREMIUM_LIMIT);
     let token = preview["token"].as_str().context("preview token")?;
     let start = std::time::Instant::now();
-    let (created, _) = job.create(
+    // Lose the local acknowledgement of part two. The next process has to
+    // reuse both a confirmed part and a part with an uncertain delivery.
+    let mut state = json!({});
+    let mut writes = 0;
+    let failure = job
+        .create_with_receipts(
+            &mut transport,
+            &folder,
+            key::Key::Local(key.clone()),
+            token,
+            Some(json!({})),
+            &mut |event| {
+                if event["event"] == "backupCheckpoint" {
+                    writes += 1;
+                    ensure!(writes != 5, "lost acknowledgement");
+                    state = event["state"].clone();
+                }
+                Ok(())
+            },
+        )
+        .unwrap_err();
+    assert_eq!(failure.to_string(), SAVE);
+    assert_eq!(transport.documents.len(), 2);
+    let previous = transport.documents.clone();
+    let (created, _) = job.create_with_receipts(
         &mut transport,
         &folder,
         key::Key::Local(key.clone()),
         token,
-        &mut |_| Ok(()),
+        Some(state),
+        &mut |event| {
+            if event["event"] == "backupCheckpoint" {
+                assert!(event["state"].to_string().len() <= 180 * 1024);
+            }
+            Ok(())
+        },
     )?;
+    assert_eq!(transport.documents[..2], previous);
     eprintln!("create {} ms", start.elapsed().as_millis());
     let (catalog, parts) = transport
         .documents

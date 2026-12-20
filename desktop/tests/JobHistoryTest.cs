@@ -28,6 +28,14 @@ internal static class JobHistoryTest
         Check(backup.Key!=JobBinding.Backup(rule.Target,rule.Source,rule with {Id=Guid.NewGuid()}).Key,
             "new schedule cannot inherit a backup");
         Check(backup.Key==JobBinding.Backup(rule.Target,rule.Source,rule.Next(now)).Key,"next slot preserves identity");
+        var edit=rule with {Revision=Guid.NewGuid()};
+        var edited=JobBinding.Backup(edit.Target,edit.Source,edit);
+        Check(backup.Key!=edited.Key && edited.Key==JobBinding.Backup(edit.Target,edit.Source,edit.Next(now)).Key,
+            "a committed edit severs the old binding, ordinary ticks keep the new one");
+        Check(edited.Key!=JobBinding.Backup(edit.Target,edit.Source,edit with {Id=Guid.NewGuid()}).Key,
+            "a copied rule with a different id cannot reuse an edited job");
+        Check(sync.Key!=JobBinding.Sync(rule.Target,rule.Source,rule.Identity,FileRules.Sync,Guid.NewGuid()).Key,
+            "an updated calendar does not inherit sync retries");
 
         var history=new JobHistory(storage,"one");
         await history.Load();
@@ -74,7 +82,8 @@ internal static class JobHistoryTest
         foreach(int delay in new[]{1,5,15,0})
         {
             var attempt=await history.Begin(sync,JobStart.Calendar,now,true,pending);
-            attempt.Sync(new(1,0,0,1,Issues:[new("test.txt","pending")]));
+            attempt.Sync(delay==1 ? new(1,0,0,1,Issues:[new("test.txt","pending")]) :
+                new(1,0,0,65,Issues:[new("test.txt","read")],Unconfirmed:true));
             await attempt.Finish(JobStatus.Failed);
             pending=history.Last(sync.Key)!;
             Check(pending.Id==attempt.Run.Id && pending.Retryable &&
@@ -107,7 +116,17 @@ internal static class JobHistoryTest
         await continued.Finish(JobStatus.Completed);
         Check(continued.Run is {Previous:JobReason.Offline,RetryAt:null,Totals:{Sent:3,Downloaded:1}},
             "confirmed transfers survive a retry");
-        foreach(var reason in new[]{JobReason.Throttled,JobReason.Access,JobReason.Changed,JobReason.Replaced})
+        var limited=await history.Begin(backup,JobStart.Calendar,now,true);
+        await limited.Checkpoint!.Save(State);
+        await limited.Finish(JobStatus.Failed,JobReason.Throttled);
+        await history.Load();
+        var deferred=history.Last(backup.Key)!;
+        Check(deferred is {RetryAt:null,Retryable:true} && deferred.Receipt==State,
+            "rate limit keeps prior confirmations for a manual retry only");
+        var resumed=await history.Begin(backup,JobStart.Calendar,now,true,deferred);
+        Check(resumed.Checkpoint!.State==State,"retry carries confirmed parts");
+        await resumed.Finish(JobStatus.Completed);
+        foreach(var reason in new[]{JobReason.Access,JobReason.Changed,JobReason.Replaced})
         {
             var stopped=await history.Begin(backup,JobStart.Calendar,now,true);
             await stopped.Checkpoint!.Save(State);
@@ -149,6 +168,15 @@ internal static class JobHistoryTest
         await history.Load();
         Check(history.Items.Single() is {Status:JobStatus.Interrupted,RetryAt:null} &&
             history.Items.Single().Receipt==State,"last durable state survives a sustained lock");
+        await history.Retire(binding.Key);
+        using(File.Open(file,FileMode.Open,FileAccess.Read,FileShare.Read))
+        {
+            write=history.Clear();
+            await Task.Delay(75);
+            Check(!write.IsCompleted && history.Items.Count==1,"clear waits for a reader");
+        }
+        await write;
+        Check(history.Ready && !File.Exists(file) && history.Items.Count==0,"clear succeeds after a short lock");
     }
 
     private static async Task Limit(string storage,JobBinding binding,DateTimeOffset now)
@@ -222,11 +250,12 @@ internal static class JobHistoryTest
         const string ok="{\"ok\":true}\n";
         const string offline="{\"ok\":false,\"error\":\"offline\",\"transient\":true}\n";
         using var log=new StringWriter();
-        using var client=new DriveClient(new StringReader(ok+offline+ok+ok),log);
+        using var client=new DriveClient(new StringReader(ok+offline+ok+ok+ok),log);
         await store.Apply(a,client,null);
         try { await store.Reconnect(client,a); throw new Exception("offline proxy continued"); }
         catch(TemporaryDriveException) {}
         Check(await store.Load()==a,"outage preserves the original choice");
+        Check(await store.Apply(a,client,a)==a,"explicitly reapplying a failed route reconnects");
         await store.Apply(b,client,a);
         var reopened=new ConnectionStore(root,false);
         Check(await reopened.Reconnect(client,b)==b,"retry on new route after restart");
@@ -235,7 +264,7 @@ internal static class JobHistoryTest
         catch(InvalidDataException) {}
         var ports=log.ToString().Split('\n',StringSplitOptions.RemoveEmptyEntries)
             .Select(s=>JsonSerializer.Deserialize<JsonElement>(s).GetProperty("proxy").GetProperty("port").GetInt32());
-        Check(ports.SequenceEqual([1080,1080,9090,9090]),"no implicit direct connection on failure or restart");
+        Check(ports.SequenceEqual([1080,1080,1080,9090,9090]),"no implicit direct connection on failure or restart");
     }
 }
 #endif

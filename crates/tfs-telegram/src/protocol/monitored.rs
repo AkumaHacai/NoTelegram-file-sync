@@ -4,6 +4,52 @@ use crate::transfer::{self, Progress};
 const TICK: Duration = Duration::from_millis(100);
 const STOP: Duration = Duration::from_secs(5);
 
+// TDLib may keep a transfer "active" while reconnecting. Local getFile
+// replies and repeated updateFile notifications are not byte progress.
+struct Deadline {
+    end: Instant,
+    idle: Instant,
+    high: u64,
+}
+
+impl Deadline {
+    fn new(now: Instant) -> Self {
+        Self {
+            end: now + TRANSFER,
+            idle: now + REQUEST,
+            high: 0,
+        }
+    }
+
+    fn observe(&mut self, bytes: u64, now: Instant) {
+        if bytes > self.high {
+            self.high = bytes;
+            self.idle = now + REQUEST;
+        }
+    }
+
+    fn until(&self) -> Instant {
+        self.idle.min(self.end)
+    }
+}
+
+#[test]
+fn repeated_or_rewound_progress_cannot_extend_the_transfer_deadline() {
+    let start = Instant::now();
+    let mut timer = Deadline::new(start);
+    timer.observe(0, start + TICK);
+    assert_eq!(timer.until(), start + REQUEST);
+    let mut now = start;
+    for n in 1..=120 {
+        now += REQUEST / 2;
+        timer.observe(n, now);
+        timer.observe(n, now + TICK);
+        timer.observe(n - 1, now + 2 * TICK);
+        assert_eq!(timer.until(), (now + REQUEST).min(start + TRANSFER));
+    }
+    assert_eq!(timer.until(), start + TRANSFER);
+}
+
 impl Client {
     /// Upload the bytes before posting a message. Never cancel via deleteMessages:
     /// TDLib resolves temporary message IDs to permanent IDs after publication.
@@ -39,7 +85,7 @@ impl Client {
         size: u64,
         progress: &mut Progress,
     ) -> Result<()> {
-        let end = Instant::now() + TRANSFER;
+        let mut deadline = Deadline::new(Instant::now());
         loop {
             transfer::check()?;
             ensure!(
@@ -51,15 +97,16 @@ impl Client {
                 .as_u64()
                 .context("Нет размера передачи")?;
             progress.update(bytes)?;
+            deadline.observe(bytes, Instant::now());
             // A preliminary upload has no persistent remote ID until sendMessage.
             if bytes >= size || remote["is_uploading_completed"] == true {
                 progress.update(size)?;
                 return transfer::check();
             }
-            ensure!(
-                remote["is_uploading_active"] == true,
-                "Telegram прервал передачу файла"
-            );
+            if remote["is_uploading_active"] != true {
+                ensure!(!self.disconnected, SyncStop::timeout());
+                bail!("Telegram прервал передачу файла");
+            }
             // getFile is local; it also covers coalesced or early updateFile events.
             let refresh = Instant::now() + Duration::from_secs(2);
             file = loop {
@@ -67,7 +114,7 @@ impl Client {
                 if Instant::now() >= refresh {
                     break self.call(json!({"@type":"getFile","file_id":id}), STOP)?;
                 }
-                if let Some(mut event) = self.poll(end, TICK)?
+                if let Some(mut event) = self.poll(deadline.until(), TICK)?
                     && kind(&event) == "updateFile"
                     && event["file"]["id"] == id
                 {
@@ -85,11 +132,11 @@ impl Client {
         }
         let mut progress = Progress::new(size, false)?;
         self.start(request)?;
-        let end = Instant::now() + TRANSFER;
+        let mut deadline = Deadline::new(Instant::now());
         let result: Result<Value> = (|| {
             loop {
                 transfer::check()?;
-                let Some(event) = self.poll(end, TICK)? else {
+                let Some(event) = self.poll(deadline.until(), TICK)? else {
                     continue;
                 };
                 if event["@extra"] == self.seq {
@@ -99,6 +146,7 @@ impl Client {
                     && event["file"]["id"] == id
                     && let Some(bytes) = event["file"]["local"]["downloaded_size"].as_u64()
                 {
+                    deadline.observe(bytes, Instant::now());
                     progress.update(bytes)?;
                 }
             }

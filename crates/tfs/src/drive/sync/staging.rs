@@ -167,15 +167,16 @@ pub(super) fn capture(
 }
 
 const PREFIX: &str = "sync-stage-";
+const BACKUP_PREFIX: &str = "backup-stage-";
 pub(super) const MARKER: &str = ".notfs-stage";
 
-pub(super) struct Scratch {
+pub(in crate::drive) struct Scratch {
     path: PathBuf,
     pin: Option<File>,
 }
 
 impl Scratch {
-    pub(super) fn path(&self) -> &Path {
+    pub(in crate::drive) fn path(&self) -> &Path {
         &self.path
     }
 
@@ -204,8 +205,20 @@ impl Drop for Scratch {
 }
 
 pub(super) fn scratch(profile: &Path) -> Result<Scratch> {
+    create_scratch(profile, PREFIX)
+}
+
+pub(in crate::drive) fn backup_scratch(profile: &Path) -> Result<Scratch> {
+    // Backup requests are serialized under the session lock. A scanner can
+    // outlive the previous request and leave its original upload path visible
+    // to TDLib. Never sweep live sync/VSS stages, or trust that path as a read.
+    let _ = cleanup_prefixes(profile, &[BACKUP_PREFIX]);
+    create_scratch(profile, BACKUP_PREFIX)
+}
+
+fn create_scratch(profile: &Path, prefix: &str) -> Result<Scratch> {
     let dir = tempfile::Builder::new()
-        .prefix(PREFIX)
+        .prefix(prefix)
         .rand_bytes(24)
         .tempdir_in(profile)?;
     let token = dir
@@ -244,15 +257,20 @@ fn remove_marked(path: &Path, pin: File) -> Result<()> {
 // Called only after taking the exclusive SessionDir lock. Never follow a
 // redirected directory or remove an unrelated entry with a similar name.
 pub(crate) fn cleanup(profile: &Path) -> Result<()> {
+    cleanup_prefixes(profile, &[PREFIX, BACKUP_PREFIX])
+}
+
+fn cleanup_prefixes(profile: &Path, prefixes: &[&str]) -> Result<()> {
     let mut pending = false;
     for entry in fs::read_dir(profile)? {
         let entry = entry?;
         let name = entry.file_name();
         let Some(token) = name.to_str() else { continue };
-        if !token
-            .strip_prefix(PREFIX)
-            .is_some_and(|s| s.len() == 24 && s.bytes().all(|c| c.is_ascii_alphanumeric()))
-        {
+        if !prefixes.iter().any(|prefix| {
+            token
+                .strip_prefix(*prefix)
+                .is_some_and(|s| s.len() == 24 && s.bytes().all(|c| c.is_ascii_alphanumeric()))
+        }) {
             continue;
         }
         let path = entry.path();

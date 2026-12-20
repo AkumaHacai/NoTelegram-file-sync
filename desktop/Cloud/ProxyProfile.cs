@@ -210,7 +210,9 @@ internal sealed class ConnectionStore(string directory,bool test)
     {
         var selected=choice.Validate();
         var route=selected.Resolve();
-        bool switchNow=session!=null && route!=previous;
+        // A failed reconnect can leave TDLib offline while the last selected
+        // profile still matches. Explicit Apply must restore that route too.
+        bool switchNow=session!=null;
         try
         {
             if(switchNow) await session!.ChangeProxyAsync(route);

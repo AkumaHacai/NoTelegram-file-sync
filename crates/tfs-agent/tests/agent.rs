@@ -176,6 +176,49 @@ fn restore_waits_for_a_brief_reader_without_replacing_a_new_destination() -> Res
 }
 
 #[test]
+#[cfg(windows)]
+fn failed_restore_removes_plaintext_after_the_reader_releases_it() -> Result<()> {
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows_sys::Win32::Storage::FileSystem::FILE_SHARE_READ;
+    let temp = tempdir()?;
+    let dest = temp.path().join("restore");
+    let unrelated = temp.path().join(".tfs-restore-other");
+    fs::create_dir(&unrelated)?;
+    fs::write(unrelated.join("keep"), b"mine")?;
+    for immediate in [false, true] {
+        let stage = Restore::new(&dest)?;
+        stage.mkdir("sub")?;
+        stage.create("sub/open")?.write_all(b"sample")?;
+        stage.create("closed")?.write_all(b"sample")?;
+        let scratch = stage.staging_path().to_owned();
+        let lock = fs::File::options()
+            .read(true)
+            .share_mode(FILE_SHARE_READ)
+            .open(scratch.join("sub/open"))?;
+        let err = stage.commit().unwrap_err();
+        assert!(err.to_string().contains("временн"));
+        assert!(!dest.exists() && !scratch.join("closed").exists());
+        drop(lock);
+        if immediate {
+            let retry = Restore::new(&dest)?;
+            retry.create("new")?.write_all(b"verified")?;
+            retry.commit()?;
+            assert_eq!(fs::read(dest.join("new"))?, b"verified");
+        } else {
+            for _ in 0..50 {
+                if !scratch.exists() {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
+        }
+        assert!(!scratch.exists());
+        assert_eq!(fs::read(unrelated.join("keep"))?, b"mine");
+    }
+    Ok(())
+}
+
+#[test]
 fn reports_nested_changes() -> Result<()> {
     let dir = tempdir()?;
     fs::create_dir(dir.path().join("inner"))?;

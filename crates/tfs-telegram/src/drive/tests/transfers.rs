@@ -30,6 +30,75 @@ fn upload(bytes: u64) -> Value {
 }
 
 #[test]
+fn inactive_upload_distinguishes_network_loss_from_other_stops() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let path = tmp.path().join("Backup-sample.tfspart");
+    fs::write(&path, b"abc")?;
+    for (state, transient) in [
+        ("connectionStateWaitingForNetwork", true),
+        ("connectionStateConnectingToProxy", true),
+        ("connectionStateConnecting", true),
+        ("connectionStateReady", false),
+    ] {
+        let mut interrupted = upload(1);
+        interrupted["remote"]["is_uploading_active"] = json!(false);
+        let (mut client, sent) = fake(vec![
+            json!({"@type":"optionValueBoolean","value":false}),
+            saved(),
+            upload(1),
+            json!({"@type":"updateConnectionState","state":{"@type":"connectionStateConnecting"}}),
+            json!({"@type":"updateConnectionState","state":{"@type":state}}),
+            json!({"@type":"updateFile","file":interrupted}),
+            json!({"@type":"ok"}),
+        ]);
+        let failure = transfer::monitored(Observer::default(), || {
+            client.drive_send_backup(&path, "", None, &mut |_| panic!("unexpected send"))
+        })
+        .unwrap_err();
+        assert_eq!(crate::SyncStop::is_transient(&failure), transient);
+        let calls = sent.borrow();
+        assert_eq!(kind(calls.last().unwrap()), "cancelPreliminaryUploadFile");
+        assert!(!calls.iter().any(|v| kind(v) == "sendMessage"));
+    }
+    Ok(())
+}
+
+#[test]
+fn only_definitive_send_refusals_permit_replacing_an_intent() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let path = tmp.path().join("Backup-sample.tfspart");
+    fs::write(&path, b"abc")?;
+    for (code, message, rejected) in [
+        (400, "FILE_PART_INVALID", true),
+        (429, "FLOOD_WAIT_60", true),
+        (400, "unknown", false),
+        (503, "FILE_PART_INVALID", false),
+    ] {
+        let (mut client, sent) = fake(vec![
+            json!({"@type":"optionValueBoolean","value":false}),
+            saved(),
+            upload(3),
+            saved(),
+            json!({"@type":"error","code":code,"message":message}),
+        ]);
+        let mut checkpoints = 0;
+        let failure = transfer::monitored(Observer::default(), || {
+            client.drive_send_backup(&path, "", None, &mut |_| {
+                assert_eq!(kind(sent.borrow().last().unwrap()), "getChat");
+                checkpoints += 1;
+                Ok(())
+            })
+        })
+        .unwrap_err();
+        assert_eq!(checkpoints, 1);
+        assert_eq!(kind(sent.borrow().last().unwrap()), "sendMessage");
+        assert_eq!(crate::SyncStop::refused_submission(&failure), rejected);
+        assert_eq!(crate::SyncStop::is_transient(&failure), code == 503);
+    }
+    Ok(())
+}
+
+#[test]
 fn cancels_only_preliminary_upload_without_journaling_or_posting() -> Result<()> {
     let tmp = tempfile::tempdir()?;
     let path = tmp.path().join(NAME);

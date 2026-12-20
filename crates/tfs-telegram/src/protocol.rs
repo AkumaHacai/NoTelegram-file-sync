@@ -139,6 +139,23 @@ impl std::fmt::Display for SyncStop {
 }
 impl std::error::Error for SyncStop {}
 
+#[derive(Debug)]
+struct InvalidPart;
+
+impl std::fmt::Display for InvalidPart {
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        out.write_str("Telegram отклонил загруженную часть файла. Повторите попытку.")
+    }
+}
+
+fn send_error(event: &Value) -> anyhow::Error {
+    let failure = error(event, "Не удалось отправить документ");
+    if event["code"] == 400 && event["message"] == "FILE_PART_INVALID" {
+        return failure.context(InvalidPart);
+    }
+    failure
+}
+
 impl SyncStop {
     pub fn timeout() -> Self {
         Self {
@@ -152,6 +169,15 @@ impl SyncStop {
         error
             .downcast_ref::<Self>()
             .is_some_and(|stop| stop.transient)
+    }
+
+    /// Only inspect the result of the marked send itself. A limit on a later
+    /// lookup or verification says nothing about whether publication succeeded.
+    pub fn refused_submission(error: &anyhow::Error) -> bool {
+        error.is::<InvalidPart>()
+            || error
+                .downcast_ref::<Self>()
+                .is_some_and(|stop| stop.throttled && !stop.transient)
     }
 }
 
@@ -243,6 +269,7 @@ pub struct Client {
     seq: u64,
     auth: Option<Value>,
     closed: bool,
+    disconnected: bool,
     managed_proxy: bool,
     pub(crate) logging_in: bool,
 }
@@ -258,6 +285,7 @@ impl Client {
             seq: 0,
             auth: None,
             closed: false,
+            disconnected: false,
             managed_proxy: false,
             logging_in: false,
         }
@@ -278,12 +306,23 @@ impl Client {
         let left = end.saturating_duration_since(Instant::now());
         ensure!(!left.is_zero(), SyncStop::timeout());
         let mut reply = self.wire.receive(left.min(interval))?;
-        if let Some(event) = &mut reply
-            && kind(event) == "updateAuthorizationState"
-        {
-            let state = event["authorization_state"].take();
-            self.closed = kind(&state) == "authorizationStateClosed";
-            self.auth = Some(state);
+        if let Some(event) = &mut reply {
+            match kind(event) {
+                "updateAuthorizationState" => {
+                    let state = event["authorization_state"].take();
+                    self.closed = kind(&state) == "authorizationStateClosed";
+                    self.auth = Some(state);
+                }
+                "updateConnectionState" => {
+                    self.disconnected = matches!(
+                        kind(&event["state"]),
+                        "connectionStateWaitingForNetwork"
+                            | "connectionStateConnectingToProxy"
+                            | "connectionStateConnecting"
+                    );
+                }
+                _ => {}
+            }
         }
         Ok(reply)
     }
@@ -344,16 +383,19 @@ impl Client {
     }
 
     pub fn send_document(&mut self, request: Value, chat: i64) -> Result<Value> {
-        const SEND: &str = "Не удалось отправить документ";
+        // A pre-uploaded file only needs the message acknowledgement. On
+        // timeout the durable intent remains, so the caller can only look up.
+        let uploaded =
+            kind(&request["input_message_content"]["document"]["document"]) == "inputFileId";
         self.start(request)?;
         let mut pending = None;
         let mut early = Vec::new();
-        let end = Instant::now() + TRANSFER;
+        let end = Instant::now() + if uploaded { REQUEST } else { TRANSFER };
         loop {
             let mut event = self.next(end)?;
             if event["@extra"] == self.seq {
                 if kind(&event) == "error" {
-                    return Err(error(&event, SEND));
+                    return Err(send_error(&event));
                 }
                 ensure!(
                     kind(&event) == "message" && event["chat_id"] == chat,
@@ -407,7 +449,7 @@ impl Client {
                         throttled: true,
                     });
                 }
-                return Err(error(&event["error"], SEND));
+                return Err(send_error(&event["error"]));
             }
             return Ok(event["message"].take());
         }

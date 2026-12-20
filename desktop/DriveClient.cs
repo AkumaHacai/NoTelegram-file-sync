@@ -175,7 +175,7 @@ internal sealed record SyncIssue(string Relative,string Reason)
 {
     internal bool Valid=>Relative is {Length:>0 and <=32767} && Reason is "read" or "send" or "pending" or "verify" or "download" or "space" or "missing" or "rules" or "denied" or "databaseType" or "server";
 }
-internal sealed record SyncResult(int Uploaded, int Downloaded, int Conflicts, int Skipped,string[]? Restricted=null,string? Token=null,string[]? Busy=null,SyncIssue[]? Issues=null,string[]? Revisit=null,string[]? Deferred=null,BackupExclusion[]? Exclusions=null,int ExcludedCount=0,bool RetryConnection=false);
+internal sealed record SyncResult(int Uploaded, int Downloaded, int Conflicts, int Skipped,string[]? Restricted=null,string? Token=null,string[]? Busy=null,SyncIssue[]? Issues=null,string[]? Revisit=null,string[]? Deferred=null,BackupExclusion[]? Exclusions=null,int ExcludedCount=0,bool RetryConnection=false,bool Unconfirmed=false);
 internal sealed record Listing(List<DriveFile> Files, long? Next);
 
 /// Each session has a single reader. Never echo requests, raw protocol lines,

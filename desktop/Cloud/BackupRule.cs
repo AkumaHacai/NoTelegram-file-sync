@@ -5,6 +5,7 @@ internal sealed record BackupRule(Guid Id,Target Target,string Source,string Ide
     int Hours=0,bool RetryBusy=true,DatabaseSource? Database=null,bool Verify=false)
 {
     public FileRules Rules {get;init;}=FileRules.Backup;
+    public Guid? Revision {get;init;}
     public WeeklySchedule? Calendar {get;init;}
     // Older builds ignore unknown JSON fields and treat Hours=0 as a one-off.
     // An unsupported period keeps them from running or rewriting this journal.

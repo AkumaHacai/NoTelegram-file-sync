@@ -103,6 +103,9 @@ public sealed partial class MainWindow
                 if(_destination.Id==entry.Chat) _comparisonFolder=entry.Root;
                 AttachWaits(target,entry.Root,null);
                 UpdateSyncTimer();
+                // SyncTick defers to the retry clock while this folder has a
+                // pending retry. At login the clock ran before we knew its root.
+                UpdateScheduleClock();
                 UpdateAccount();
             }
             catch(Exception ex) { Notify(ErrorMessage(ex),InfoBarSeverity.Warning); }

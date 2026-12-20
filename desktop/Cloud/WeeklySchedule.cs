@@ -40,6 +40,7 @@ internal sealed record WeeklySchedule(int Minute,int Days)
 internal sealed record SyncRule(Target Target,string Source,string Identity,FileRules Rules,
     WeeklySchedule Calendar,DateTimeOffset Due,string ApprovedState)
 {
+    public Guid? Revision {get;init;}
     internal bool Valid=>Target?.Allowed==true && !string.IsNullOrEmpty(Source) && Path.IsPathFullyQualified(Source) &&
         !string.IsNullOrEmpty(Identity) && Rules?.Valid(false)==true && Calendar?.Valid==true &&
         (ApprovedState is "new" or "shared" or "existing" or "known") &&

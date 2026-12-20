@@ -120,6 +120,19 @@ internal static class CloudNative
     static extern bool GetFileInformationByHandleEx(SafeFileHandle h,int kind,[Out] byte[] info,int size);
     [DllImport("kernel32.dll",CharSet=CharSet.Unicode,ExactSpelling=true,SetLastError=true)]
     static extern uint GetFinalPathNameByHandleW(SafeFileHandle h,[Out] char[] path,int size,uint flags);
+    [DllImport("kernel32.dll",CharSet=CharSet.Unicode,ExactSpelling=true,SetLastError=true)]
+    static extern bool MoveFileExW(string source,string destination,uint flags);
+
+    internal static void ReplaceJournal(string staged,string path)
+    {
+        // Both names are in the same directory. Request write-through for
+        // the rename as well as flushing the staged contents before the ACK.
+        const uint replaceExisting=1,writeThrough=8;
+        if(MoveFileExW(staged,path,replaceExisting|writeThrough)) return;
+        int hr=Marshal.GetHRForLastWin32Error();
+        if(hr==unchecked((int)0x80070005)) throw new UnauthorizedAccessException();
+        throw new IOException("Cannot replace job journal",hr);
+    }
 
     internal static string FinalPath(SafeFileHandle h)
     {

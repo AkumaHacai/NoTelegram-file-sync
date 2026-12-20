@@ -11,6 +11,8 @@ struct Fake {
     pages: usize,
     lost: bool,
     timeout_after_send: bool,
+    throttle_at: Option<usize>,
+    throttle_verification: bool,
     verifications: usize,
     cancel: bool,
     reject: bool,
@@ -19,6 +21,13 @@ struct Fake {
 }
 
 impl Fake {
+    fn throttled() -> tfs_telegram::SyncStop {
+        let mut stop = tfs_telegram::SyncStop::timeout();
+        stop.transient = false;
+        stop.throttled = true;
+        stop
+    }
+
     fn add(&mut self, relative: &str, data: &[u8]) {
         let hash = blake3::hash(data).to_hex().to_string();
         let file = DriveFile {
@@ -95,6 +104,10 @@ impl Drive for Fake {
             anyhow::bail!("staging failed");
         }
         checkpoint()?;
+        if self.throttle_at == Some(self.messages.len()) {
+            self.throttle_at = None;
+            anyhow::bail!(Self::throttled());
+        }
         if let Some(original) = self.edit_on_send.take() {
             assert_ne!(original, path, "sent from the live path");
             let modified = original.metadata()?.modified()?;
@@ -124,6 +137,9 @@ impl Drive for Fake {
 
     fn verify(&mut self, file: &DriveFile) -> Result<()> {
         self.verifications += 1;
+        if std::mem::take(&mut self.throttle_verification) {
+            anyhow::bail!(Self::throttled());
+        }
         let (_, data) = self.messages.iter().find(|(f, _)| f == file).unwrap();
         ensure!(
             file.caption
@@ -1119,6 +1135,92 @@ fn media_receipt_loss_does_not_stop_folder_or_duplicate_after_restart() -> Resul
 }
 
 #[test]
+fn a_full_warning_sample_still_requests_reconciliation() {
+    let mut stats = Stats::default();
+    for i in 0..64 {
+        stats.issue(&format!("{i}.txt"), "read");
+    }
+    stats.issue("uncertain.txt", "pending");
+    stats.issue("another.txt", "send");
+    assert!(stats.unconfirmed);
+    assert_eq!((stats.skipped, stats.issues.len()), (66, 64));
+    assert!(
+        stats
+            .issues
+            .iter()
+            .any(|issue| issue["reason"] == "pending")
+    );
+}
+
+#[test]
+fn refusing_a_send_rolls_back_only_the_last_intent() -> Result<()> {
+    let (_temp, profile, root) = folder()?;
+    let mut drive = Fake {
+        chat: -7,
+        throttle_at: Some(1),
+        ..Default::default()
+    };
+    fs::write(root.join("a.txt"), b"a")?;
+    fs::write(root.join("b.txt"), b"b")?;
+    let stop = run(&mut drive, &profile, 41, -7, &root, 100).unwrap_err();
+    assert!(
+        stop.downcast_ref::<tfs_telegram::SyncStop>()
+            .unwrap()
+            .throttled
+    );
+    assert_eq!(drive.messages.len(), 1);
+    let retry = run(&mut drive, &profile, 41, -7, &root, 100)?;
+    assert_eq!(retry["uploaded"], 1);
+    assert_eq!(drive.messages.len(), 2);
+    assert_ne!(drive.messages[0].0.name, drive.messages[1].0.name);
+    Ok(())
+}
+
+#[test]
+fn a_limit_during_verification_does_not_authorize_another_send() -> Result<()> {
+    let (_temp, profile, root) = folder()?;
+    let mut drive = Fake {
+        chat: -7,
+        throttle_verification: true,
+        ..Default::default()
+    };
+    fs::write(root.join("a.txt"), b"sample")?;
+    let stop = run(&mut drive, &profile, 41, -7, &root, 100).unwrap_err();
+    assert!(
+        stop.downcast_ref::<tfs_telegram::SyncStop>()
+            .unwrap()
+            .throttled
+    );
+    assert_eq!(drive.messages.len(), 1);
+    drive.messages.clear(); // search has not indexed the delivery yet
+    let retry = run(&mut drive, &profile, 41, -7, &root, 100)?;
+    assert_eq!(retry["issues"][0]["reason"], "pending");
+    assert!(drive.messages.is_empty());
+    Ok(())
+}
+
+#[test]
+fn a_disconnected_batch_stops_at_the_first_missing_reply() -> Result<()> {
+    let (_temp, profile, root) = folder()?;
+    let mut drive = Fake {
+        chat: -7,
+        timeout_after_send: true,
+        ..Default::default()
+    };
+    for file in ["a.txt", "b.txt", "c.txt"] {
+        fs::write(root.join(file), file)?;
+    }
+    let first = run(&mut drive, &profile, 41, -7, &root, 100)?;
+    assert_eq!(first["retryConnection"], true);
+    assert_eq!(drive.messages.len(), 1);
+    assert_eq!(drive.recent_reads, 1, "initial group audit only");
+    let retry = run(&mut drive, &profile, 41, -7, &root, 100)?;
+    assert_eq!(retry["uploaded"], 2);
+    assert_eq!(drive.messages.len(), 3);
+    Ok(())
+}
+
+#[test]
 fn timeout_after_upload_records_a_retry_and_reconciles_without_resending() -> Result<()> {
     let (_temp, profile, root) = folder()?;
     let mut drive = Fake {
@@ -1130,6 +1232,7 @@ fn timeout_after_upload_records_a_retry_and_reconciles_without_resending() -> Re
     let first = run(&mut drive, &profile, 41, -7, &root, 100)?;
     assert_eq!(first["retryConnection"], true);
     assert_eq!(first["issues"][0]["reason"], "pending");
+    assert_eq!(first["unconfirmed"], true);
     assert_eq!(drive.messages.len(), 1);
     for _ in 0..2 {
         let next = run(&mut drive, &profile, 41, -7, &root, 100)?;
@@ -1788,6 +1891,30 @@ fn targeted_comparison_only_touches_the_requested_files() -> Result<()> {
     assert_eq!(result["skipped"], 2);
     assert!(check(&[]).is_err());
     assert!(check(&vec!["another.txt".into(); 65]).is_err());
+    Ok(())
+}
+
+#[test]
+#[cfg(windows)]
+fn backup_retry_reclaims_its_released_part_without_touching_a_live_sync() -> Result<()> {
+    use std::os::windows::fs::OpenOptionsExt;
+    let (_temp, profile, _root) = folder()?;
+    let sync = staging::scratch(&profile)?;
+    let unrelated = profile.join("backup-stage-123456789012345678901234");
+    fs::create_dir(&unrelated)?;
+    fs::write(unrelated.join(staging::MARKER), b"unrelated")?;
+    let tmp = backup_scratch(&profile)?;
+    let file = tmp.path().join("test.tfspart");
+    fs::write(&file, b"encrypted")?;
+    let lock = File::options().read(true).share_mode(0).open(&file)?;
+    drop(tmp);
+    drop(backup_scratch(&profile)?);
+    assert!(file.exists() && file.parent().unwrap().join(staging::MARKER).is_file());
+    drop(lock);
+    drop(backup_scratch(&profile)?);
+    assert!(!file.parent().unwrap().exists());
+    assert!(sync.path().join(staging::MARKER).exists());
+    assert_eq!(fs::read(unrelated.join(staging::MARKER))?, b"unrelated");
     Ok(())
 }
 

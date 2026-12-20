@@ -17,20 +17,23 @@ internal enum JobReason
 // resolve its binding against the active account's approved folders and rules.
 internal sealed record JobBinding(string Key,JobKind Kind,string Folder,string Destination,bool Saved)
 {
-    internal static JobBinding Sync(Target target,string path,string identity,FileRules rules)=>
-        Create(JobKind.Sync,target,path,identity,rules,null);
+    internal static JobBinding Sync(Target target,string path,string identity,FileRules rules,Guid? revision=null)=>
+        Create(JobKind.Sync,target,path,identity,rules,null,revision);
 
     internal static JobBinding Backup(Target target,string source,BackupRule? rule,DatabaseSource? database=null)
     {
         database??=rule?.Database;
         return Create(database==null?JobKind.Backup:JobKind.Export,target,database?.Name??source,
-            rule?.Identity??"",rule?.Rules,rule?.Id);
+            rule?.Identity??"",rule?.Rules,rule?.Id,rule?.Revision);
     }
 
-    private static JobBinding Create(JobKind kind,Target target,string source,string identity,FileRules? rules,Guid? id)
+    private static JobBinding Create(JobKind kind,Target target,string source,string identity,FileRules? rules,Guid? id,Guid? revision)
     {
-        var key=Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(
-            new {kind,target.Id,target.Kind,source,identity,rules,rule=id})));
+        // Legacy rules keep their original identity until a successful edit.
+        var binding=new {kind,target.Id,target.Kind,source,identity,rules,rule=id};
+        var bytes=revision==null?JsonSerializer.SerializeToUtf8Bytes(binding):
+            JsonSerializer.SerializeToUtf8Bytes(new {binding,revision});
+        var key=Convert.ToHexString(SHA256.HashData(bytes));
         var leaf=Path.GetFileName(Path.TrimEndingDirectorySeparator(source));
         return new(key,kind,DriveClient.Display(leaf,128),DriveClient.Display(target.Title,128),target.Id==0);
     }
@@ -51,7 +54,8 @@ internal sealed record JobRun(Guid Id,JobBinding Binding,JobStart Start,DateTime
 
     internal const int SampleLimit=8;
     internal bool Retryable=>Resumable && Status is JobStatus.Interrupted or JobStatus.Failed or JobStatus.Cancelled &&
-        Reason is not (JobReason.Changed or JobReason.Replaced or JobReason.Access or JobReason.Throttled or JobReason.Busy);
+        Reason is not (JobReason.Changed or JobReason.Replaced or JobReason.Access or JobReason.Busy) &&
+        (Reason!=JobReason.Throttled || Receipt!=null);
     internal bool Valid=>Id!=Guid.Empty && Binding is {Key.Length:64,Folder.Length:>0 and <=129,Destination.Length:>0 and <=129} &&
         Binding.Key.All(char.IsAsciiHexDigit) && Enum.IsDefined(Binding.Kind) && Enum.IsDefined(Start) &&
         Enum.IsDefined(Status) && Enum.IsDefined(Reason) && Enum.IsDefined(Previous) && Started!=default &&
@@ -219,7 +223,7 @@ internal sealed class JobAttempt(JobHistory history,JobRun run)
             .Concat((result.Busy??[]).Select(name=>new BackupExclusion(name,false,"busy")))
             .Concat((result.Restricted??[]).Select(name=>new BackupExclusion(name,false,"restricted")))
             .Concat(result.Exclusions??[]);
-        var reason=result.Issues?.Any(i=>i.Reason=="pending")==true?JobReason.Unconfirmed:result.RetryConnection?JobReason.Offline:
+        var reason=result.Unconfirmed || result.Issues?.Any(i=>i.Reason=="pending")==true?JobReason.Unconfirmed:result.RetryConnection?JobReason.Offline:
             result.Conflicts>0?JobReason.Conflict:result.Busy?.Length>0?JobReason.Busy:
             result.Skipped>0?JobReason.Skipped:JobReason.None;
         Summary(new(prior.Sent+result.Uploaded,prior.Downloaded+result.Downloaded,

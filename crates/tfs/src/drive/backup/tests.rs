@@ -7,6 +7,7 @@ mod resume;
 struct Store {
     files: Vec<(DriveFile, Vec<u8>)>,
     fail_at: Option<usize>,
+    throttle_at: Option<usize>,
 }
 impl Transport for Store {
     fn receipt(&mut self, saved: bool, name: &str, id: Option<i64>) -> Result<Option<DriveFile>> {
@@ -51,6 +52,13 @@ impl Transport for Store {
             assert_eq!(data, bytes);
         }
         mark(blake3::hash(&data))?;
+        if self.throttle_at == Some(self.files.len()) {
+            self.throttle_at = None;
+            let mut stop = tfs_telegram::SyncStop::timeout();
+            stop.transient = false;
+            stop.throttled = true;
+            anyhow::bail!(stop);
+        }
         let file = DriveFile {
             id: self.files.len() as i64 + 1,
             chat_id: if matches!(doc.wrapped, Some((true, _))) {

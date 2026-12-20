@@ -1,7 +1,14 @@
 //! Retry a single snapshot. WinUI must durably acknowledge each checkpoint
 //! before sendMessage. A lost reply can only trigger a lookup, never a resend.
 use super::*;
-use base64::{Engine, engine::general_purpose::STANDARD};
+use base64::{
+    Engine,
+    engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD},
+};
+
+// 2048 proofs plus one pending upload fit in the 180 KiB WinUI checkpoint.
+// The 64 MiB catalog estimate and the free tier currently allow < 1300 parts.
+pub(super) const MAX_DOCUMENTS: u64 = 2048;
 
 pub(in crate::drive) const PENDING: &str =
     "Нет подтверждения части копии. Повтор проверит чат без повторной отправки.";
@@ -22,6 +29,8 @@ struct Receipt {
     name: String,
     logical: String,
     ciphertext: String,
+    // Older builds stored all confirmed documents here as well.
+    #[serde(skip_serializing_if = "Option::is_none")]
     confirmed: Option<(i64, String)>,
 }
 
@@ -33,9 +42,8 @@ impl Receipt {
         size: u64,
     ) -> Result<DriveFile> {
         let saved = matches!(doc.wrapped, Some((true, _)));
-        let id = self.confirmed.as_ref().map(|(id, _)| *id);
         let found = transport
-            .receipt(saved, &self.name, id)
+            .receipt(saved, &self.name, None)
             .context(PENDING)?
             .context(PENDING)?;
         ensure!(
@@ -46,14 +54,6 @@ impl Receipt {
                 && found.id > 0,
             "{INVALID_STATE}"
         );
-        if let Some((id, uid)) = &self.confirmed {
-            ensure!(
-                *id == found.id && *uid == found.unique_id,
-                "{INVALID_STATE}"
-            );
-            return Ok(found);
-        }
-
         // A filename alone cannot prove a lost delivery. Match the bytes of
         // the original upload, using the digest calculated during download.
         checkpoint()?;
@@ -85,9 +85,85 @@ impl Receipt {
 #[serde(deny_unknown_fields)]
 struct Book {
     plan: String,
+    binding: Option<String>,
     tag: String,
     saved: Option<bool>,
+    #[serde(default)]
+    confirmed: Vec<String>,
     receipts: Vec<Receipt>,
+}
+
+// Only an uncertain send needs its original ciphertext hash. After confirmation,
+// retain the message id and a fixed-size proof of the complete expected identity.
+fn proof(name: &str, logical: &str, id: i64, uid: &str) -> Result<String> {
+    let digest = blake3::hash(&serde_json::to_vec(&(name, logical, id, uid))?);
+    let mut bytes = [0; 40];
+    bytes[..8].copy_from_slice(&id.to_le_bytes());
+    bytes[8..].copy_from_slice(digest.as_bytes());
+    Ok(URL_SAFE_NO_PAD.encode(bytes))
+}
+
+impl Book {
+    fn resume(&mut self, plan: &Plan) -> Result<()> {
+        if let Some(binding) = &self.binding {
+            ensure!(*binding == plan.binding);
+            if self.plan != plan.token {
+                ensure!(self.confirmed.is_empty() && self.receipts.is_empty());
+                self.plan.clone_from(&plan.token);
+            }
+        } else {
+            // Legacy receipts prove the whole plan only. Never infer a new
+            // target from an unbound empty journal.
+            ensure!(self.plan == plan.token && self.confirmed.is_empty());
+            for entry in std::mem::take(&mut self.receipts) {
+                ensure!(self.receipts.is_empty());
+                if let Some((id, uid)) = entry.confirmed {
+                    self.confirmed
+                        .push(proof(&entry.name, &entry.logical, id, &uid)?);
+                } else {
+                    self.receipts.push(entry);
+                }
+            }
+            self.binding = Some(plan.binding.clone());
+        }
+        ensure!(self.receipts.len() <= 1 && self.receipts.iter().all(|r| r.confirmed.is_none()));
+        ensure!((self.confirmed.len() + self.receipts.len()) as u64 <= MAX_DOCUMENTS);
+        Ok(())
+    }
+
+    fn lookup(
+        &self,
+        index: usize,
+        transport: &mut impl Transport,
+        doc: &Upload<'_>,
+        name: &str,
+        logical: &str,
+    ) -> Result<DriveFile> {
+        let expected = &self.confirmed[index];
+        let bytes: [u8; 40] = URL_SAFE_NO_PAD
+            .decode(expected)
+            .context(INVALID_STATE)?
+            .try_into()
+            .ok()
+            .context(INVALID_STATE)?;
+        let id = i64::from_le_bytes(bytes[..8].try_into()?);
+        ensure!(id > 0, "{INVALID_STATE}");
+        let saved = matches!(doc.wrapped, Some((true, _)));
+        let found = transport
+            .receipt(saved, name, Some(id))
+            .context(PENDING)?
+            .context(PENDING)?;
+        ensure!(
+            found.id == id
+                && found.mine
+                && found.name == name
+                && found.caption == doc.caption
+                && found.size == fs::metadata(doc.path)?.len()
+                && *expected == proof(name, logical, id, &found.unique_id)?,
+            "{INVALID_STATE}"
+        );
+        Ok(found)
+    }
 }
 
 // The same encrypted key envelope which would be sent to Telegram. No raw
@@ -112,7 +188,7 @@ impl Journal {
         let state = State {
             tag: self.book.tag.clone(),
             envelope: self.envelope.clone(),
-            sealed: STANDARD.encode(sealed),
+            sealed: URL_SAFE_NO_PAD.encode(sealed),
         };
         report(json!({"event":"backupCheckpoint","state":state})).context(SAVE)
     }
@@ -120,8 +196,7 @@ impl Journal {
     fn reopen(
         state: Value,
         key: key::Key,
-        root: &Path,
-        token: &str,
+        plan: &Plan,
     ) -> Result<(Self, BackupCodec, key::Publication)> {
         let state: State = serde_json::from_value(state)?;
         ensure!(key::valid_tag(&state.tag));
@@ -130,7 +205,7 @@ impl Journal {
                 ensure!(state.envelope.is_none());
                 let path = files::selection(&path)?;
                 paths::check_folder(path.parent().context(KEY)?)?;
-                ensure!(!paths::overlaps(root, &path));
+                ensure!(!paths::overlaps(&plan.root, &path));
                 (
                     BackupCodec::open(&path)?,
                     key::Publication::Local(path),
@@ -147,9 +222,13 @@ impl Journal {
                 )
             }
         };
-        let clear = codec.open_catalog(&STANDARD.decode(state.sealed)?)?;
-        let book: Book = serde_json::from_slice(&clear)?;
-        ensure!(book.plan == token && book.tag == state.tag && book.saved == saved);
+        let data = URL_SAFE_NO_PAD
+            .decode(&state.sealed)
+            .or_else(|_| STANDARD.decode(&state.sealed))?;
+        let clear = codec.open_catalog(&data)?;
+        let mut book: Book = serde_json::from_slice(&clear)?;
+        ensure!(book.tag == state.tag && book.saved == saved);
+        book.resume(plan)?;
         Ok((
             Self {
                 book,
@@ -171,8 +250,7 @@ pub(super) struct Delivery {
 impl Delivery {
     pub(super) fn prepare(
         key: key::Key,
-        root: &Path,
-        token: &str,
+        plan: &Plan,
         resume: Option<Value>,
         report: &mut Report<'_>,
     ) -> Result<(Self, String, key::Publication)> {
@@ -182,7 +260,7 @@ impl Delivery {
             && !state.as_object().is_some_and(serde_json::Map::is_empty)
         {
             let (journal, codec, publication) =
-                Journal::reopen(state, key, root, token).context(INVALID_STATE)?;
+                Journal::reopen(state, key, plan).context(INVALID_STATE)?;
             let tag = journal.book.tag.clone();
             return Ok((
                 Self {
@@ -194,7 +272,7 @@ impl Delivery {
                 publication,
             ));
         }
-        let (codec, tag, publication) = key.prepare(root)?;
+        let (codec, tag, publication) = key.prepare(&plan.root)?;
         let journal = if tracked {
             let (envelope, saved) = match &publication {
                 key::Publication::Local(_) => (None, None),
@@ -204,9 +282,11 @@ impl Delivery {
             };
             let journal = Journal {
                 book: Book {
-                    plan: token.to_owned(),
+                    plan: plan.token.clone(),
+                    binding: Some(plan.binding.clone()),
                     tag: tag.clone(),
                     saved,
+                    confirmed: Vec::new(),
                     receipts: Vec::new(),
                 },
                 envelope,
@@ -260,7 +340,12 @@ impl Delivery {
         let index = journal.cursor;
         let logical = fingerprint.to_hex().to_string();
         let size = fs::metadata(doc.path)?.len();
-        let sent = if let Some(previous) = journal.book.receipts.get(index) {
+        let confirmed = index < journal.book.confirmed.len();
+        let sent = if confirmed {
+            journal
+                .book
+                .lookup(index, transport, &doc, name, &logical)?
+        } else if let Some(previous) = journal.book.receipts.first() {
             ensure!(
                 previous.name == name && previous.logical == logical,
                 "{INVALID_STATE}"
@@ -269,7 +354,11 @@ impl Delivery {
         } else {
             let mut failure = SEND;
             let sent = transport.submit(&doc, &mut |digest| {
-                ensure!(journal.book.receipts.len() == index, "{INVALID_STATE}");
+                ensure!(
+                    journal.book.confirmed.len() == index && journal.book.receipts.is_empty(),
+                    "{INVALID_STATE}"
+                );
+                ensure!((index as u64) < MAX_DOCUMENTS, "{TOO_LARGE}");
                 journal.book.receipts.push(Receipt {
                     name: name.to_owned(),
                     logical: logical.clone(),
@@ -281,7 +370,16 @@ impl Delivery {
                 failure = PENDING;
                 Ok(())
             });
-            sent.context(failure)?
+            match sent {
+                Err(error)
+                    if failure == PENDING && tfs_telegram::SyncStop::refused_submission(&error) =>
+                {
+                    journal.book.receipts.clear();
+                    journal.save(&self.codec, report)?;
+                    return Err(error);
+                }
+                other => other.context(failure)?,
+            }
         };
         ensure!(
             sent.id > 0
@@ -293,12 +391,56 @@ impl Delivery {
                 && sent.unique_id.len() <= 512,
             "{PENDING}"
         );
-        let record = journal.book.receipts.get_mut(index).context(SAVE)?;
-        if record.confirmed.is_none() {
-            record.confirmed = Some((sent.id, sent.unique_id.clone()));
+        if !confirmed {
+            journal.book.receipts.pop().context(SAVE)?;
+            journal
+                .book
+                .confirmed
+                .push(proof(name, &logical, sent.id, &sent.unique_id)?);
             journal.save(&self.codec, report)?;
         }
         journal.cursor += 1;
         Ok(sent)
     }
+}
+
+#[test]
+fn largest_supported_plan_fits_the_desktop_receipt_with_a_pending_document() -> Result<()> {
+    let blocks = MAX_CATALOG as u64 / 110;
+    let per_part = tfs_telegram::FREE_LIMIT / (BLOCK_SIZE + BACKUP_OVERHEAD) as u64;
+    assert!(blocks.div_ceil(per_part) + 2 <= MAX_DOCUMENTS);
+    let tmp = tempfile::tempdir()?;
+    let key = key::Key::Local(tmp.path().join("local.tfskey"));
+    let (codec, tag, _) = key.prepare(&tmp.path().join("source"))?;
+    let name = format!("Backup-{tag}-2048.tfspart");
+    let logical = "f".repeat(64);
+    let item = proof(&name, &logical, i64::MAX, &"z".repeat(512))?;
+    let mut journal = Journal {
+        book: Book {
+            plan: logical.clone(),
+            binding: Some(logical.clone()),
+            tag,
+            saved: Some(true),
+            confirmed: vec![item.clone(); MAX_DOCUMENTS as usize - 1],
+            receipts: vec![Receipt {
+                name,
+                logical: logical.clone(),
+                ciphertext: logical,
+                confirmed: None,
+            }],
+        },
+        envelope: Some(STANDARD.encode([255; tfs_archive::WRAPPED_KEY_SIZE])),
+        cursor: 0,
+    };
+    let mut sizes = Vec::new();
+    let mut report = |event: Value| {
+        sizes.push(serde_json::to_vec(&event["state"])?.len());
+        Ok(())
+    };
+    journal.save(&codec, &mut report)?;
+    journal.book.receipts.clear();
+    journal.book.confirmed.push(item);
+    journal.save(&codec, &mut report)?;
+    assert!(sizes[0] <= 180 * 1024 && sizes[1] < sizes[0], "{sizes:?}");
+    Ok(())
 }

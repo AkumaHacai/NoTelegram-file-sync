@@ -19,9 +19,9 @@ public sealed partial class MainWindow
     private JobBinding? Binding(ScheduleItem item)
     {
         if(item.Backup is {} backup) return JobBinding.Backup(backup.Target,backup.Source,backup);
-        if(item.Sync is {} sync) return JobBinding.Sync(item.Target,item.Source,sync.Identity,sync.Rules);
+        if(item.Sync is {} sync) return JobBinding.Sync(item.Target,item.Source,sync.Identity,sync.Rules,sync.Revision);
         return _connections.TryGetValue(item.Target.Id,out var current) ?
-            JobBinding.Sync(item.Target,item.Source,current.Identity,current.Rules):null;
+            JobBinding.Sync(item.Target,item.Source,current.Identity,current.Rules,_syncRules.GetValueOrDefault(item.Target.Id)?.Revision):null;
     }
 
     private bool Paused(ScheduleItem item)=>item.Backup!=null ? _pausedBackups.Contains(item.Backup.Id) :

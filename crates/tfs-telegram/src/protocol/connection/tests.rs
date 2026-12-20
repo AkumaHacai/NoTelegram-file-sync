@@ -147,7 +147,9 @@ impl Wire for Script {
         } else {
             method.to_owned()
         });
-        let mut reply = if method == s.fail {
+        let mut reply = if method == "addProxy" && s.fail == "temporaryAdd" {
+            json!({"@type":"error","code":503,"message":"fixture-password"})
+        } else if method == s.fail {
             json!({"@type":"error","code":400,"message":"fixture-password"})
         } else {
             match method {
@@ -329,8 +331,10 @@ fn retry_after_route_failure_uses_only_the_new_selection() -> Result<()> {
     let b = serde_json::from_value(json!({"kind":"http","server":"127.0.0.1","port":3128}))?;
     c.change_proxy(Some(&a))?;
     assert_eq!(sim.0.borrow().proxies[0]["proxy"]["port"], 1080);
-    sim.0.borrow_mut().fail = "addProxy";
-    assert!(c.change_proxy(Some(&a)).is_err());
+    sim.0.borrow_mut().fail = "temporaryAdd";
+    let cause = c.change_proxy(Some(&a)).unwrap_err();
+    assert!(crate::SyncStop::is_transient(&cause));
+    assert!(!format!("{cause:#}").contains("fixture-password"));
     assert!(sim.0.borrow().proxies.is_empty());
     assert_eq!(
         &sim.history()[4..],

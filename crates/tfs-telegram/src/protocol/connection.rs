@@ -226,9 +226,7 @@ impl Client {
             let expected_type = kind(&request["proxy"]["type"]).to_owned();
             // If confirmation is lost, the profile may still contain this entry.
             self.managed_proxy = true;
-            let mut entry = self
-                .call(request, LOCAL)
-                .map_err(|_| anyhow::anyhow!(APPLY))?;
+            let mut entry = self.call(request, LOCAL).context(APPLY)?;
             clear_proxy(&mut entry);
             ensure!(
                 kind(&entry) == "addedProxy"

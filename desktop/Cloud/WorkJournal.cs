@@ -45,7 +45,7 @@ internal sealed class WorkJournal<T>(string directory,string profile,string name
         {
             if(items.Length==0)
             {
-                try { File.Delete(path); }
+                try { await RetryWrite(()=>File.Delete(path)); }
                 catch(DirectoryNotFoundException) {}
                 return;
             }
@@ -55,20 +55,21 @@ internal sealed class WorkJournal<T>(string directory,string profile,string name
             try { encoded=await new DataProtectionProvider("LOCAL=user").ProtectAsync(data.AsBuffer()); }
             finally { CryptographicOperations.ZeroMemory(data); }
             if(encoded.Length>MaxSize) throw new InvalidDataException();
-            await WriteProtected(encoded.ToArray());
+            var bytes=encoded.ToArray();
+            await RetryWrite(()=>CloudFolder.ReplaceFile(path,bytes,journal:true));
         }
         finally { writer.Release(); }
     }
 
     // A short-lived reader can prevent atomic replacement on Windows. The
     // writer remains serialized and callers still wait for durable success.
-    private async Task WriteProtected(byte[] bytes)
+    private static async Task RetryWrite(Action write)
     {
         for(int delay=20;;delay*=2)
         {
             try
             {
-                await Task.Run(()=>CloudFolder.ReplaceFile(path,bytes)).ConfigureAwait(false);
+                await Task.Run(write).ConfigureAwait(false);
                 return;
             }
             catch(Exception ex) when(delay<=320 &&

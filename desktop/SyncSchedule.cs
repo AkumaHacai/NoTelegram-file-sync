@@ -69,11 +69,10 @@ public sealed partial class MainWindow
     {
         if(_syncStore==null || replacement!=null && (!replacement.Valid || replacement.Target.Id!=chat))
             throw new InvalidOperationException(SyncRuleError);
-        // A newly approved time supersedes any older retry, even when the
-        // user picked the same folder and chat again after disconnecting.
         var old=_syncRules.GetValueOrDefault(chat);
-        if(old?.Calendar!=replacement?.Calendar && (old??replacement) is {} rule)
-            await RetireRetry(JobBinding.Sync(rule.Target,rule.Source,rule.Identity,rule.Rules));
+        var changed=old?.Calendar!=replacement?.Calendar;
+        if(replacement!=null)
+            replacement=replacement with {Revision=changed?Guid.NewGuid():old?.Revision};
         var updated=_syncRules.Values.Where(r=>r.Target.Id!=chat).ToList();
         if(replacement!=null) updated.Add(replacement);
         try { await _syncStore.Save(updated.ToArray()); }
@@ -81,6 +80,10 @@ public sealed partial class MainWindow
         if(replacement==null) { _syncRules.Remove(chat); _pausedSyncReasons.Remove(chat); }
         else _syncRules[chat]=replacement;
         UpdateScheduleClock();
+        // Only a committed change supersedes the older retry. Advancing a
+        // slot preserves its revision, including rules written by older builds.
+        if(changed && (old??replacement) is {} rule)
+            await RetireRetry(JobBinding.Sync(rule.Target,rule.Source,rule.Identity,rule.Rules,old?.Revision));
     }
 
     private async Task RemoveScheduledSync(long id)

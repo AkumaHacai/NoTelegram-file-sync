@@ -431,6 +431,7 @@ public sealed partial class MainWindow
                         var next=await Client.SyncAsync(path,id,Report,true,result.Token,selection:SyncRules(id));
                         result=next with {Uploaded=result.Uploaded+next.Uploaded,Downloaded=result.Downloaded+next.Downloaded,
                             RetryConnection=result.RetryConnection || next.RetryConnection,
+                            Unconfirmed=result.Unconfirmed || next.Unconfirmed,
                             Deferred=(result.Deferred??[]).Concat(next.Deferred??[]).Distinct().ToArray(),
                             Revisit=(result.Revisit??[]).Concat(next.Revisit??[]).Distinct().ToArray(),
                             Issues=(result.Issues??[]).Concat(next.Issues??[]).Distinct().ToArray()};

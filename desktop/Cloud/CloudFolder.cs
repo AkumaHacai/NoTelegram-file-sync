@@ -172,7 +172,7 @@ internal sealed partial class CloudFolder : IDisposable
         return entries;
     }
 
-    internal static void ReplaceFile(string path,byte[] bytes)
+    internal static void ReplaceFile(string path,byte[] bytes,bool journal=false)
     {
         string tmp=path+"."+Guid.NewGuid().ToString("N")+".tmp";
         try
@@ -182,7 +182,8 @@ internal sealed partial class CloudFolder : IDisposable
                 stream.Write(bytes);
                 stream.Flush(true);
             }
-            File.Move(tmp,path,true);
+            if(journal) CloudNative.ReplaceJournal(tmp,path);
+            else File.Move(tmp,path,true);
         }
         finally { File.Delete(tmp); }
     }

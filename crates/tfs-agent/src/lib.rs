@@ -9,6 +9,8 @@ use anyhow::{Context, Result, bail, ensure};
 use notify::{Config, EventKind, RecommendedWatcher, RecursiveMode, Watcher as _};
 
 mod agent;
+#[cfg(windows)]
+mod cleanup;
 pub use agent::{Agent, SessionDir};
 #[cfg(windows)]
 #[path = "windows.rs"]
@@ -210,6 +212,8 @@ impl Restore {
     }
 
     pub fn new(dest: &Path) -> Result<Self> {
+        #[cfg(windows)]
+        cleanup::retry();
         let name = dest
             .file_name()
             .and_then(|n| n.to_str())
@@ -245,7 +249,13 @@ impl Restore {
     }
 
     pub fn commit(self) -> Result<()> {
-        self.stage.publish(&self.dest)?;
+        if let Err(error) = self.stage.publish(&self.dest) {
+            #[cfg(windows)]
+            if cleanup::defer(self) {
+                return Err(error.context("Восстановление не завершено. Закройте программы, которые удерживают временные файлы. Часть данных может остаться во временной папке."));
+            }
+            return Err(error);
+        }
         // The name is now free. Never let cleanup delete a replacement directory.
         let _ = self.cleanup.keep();
         Ok(())

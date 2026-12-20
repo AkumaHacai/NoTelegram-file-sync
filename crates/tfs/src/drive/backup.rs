@@ -177,6 +177,7 @@ struct Plan {
     items: Vec<Item>,
     counts: Counts,
     token: String,
+    binding: String,
     exclusions: Vec<sync::Exclusion>,
 }
 
@@ -234,6 +235,17 @@ impl Job<'_> {
             skipped,
             ..Counts::default()
         };
+        // Keep the original plan token compatible with old receipts. A second
+        // fingerprint identifies the job independently of its changing files.
+        let binding = blake3::hash(&serde_json::to_vec(&(
+            self.account,
+            self.chat,
+            self.limit,
+            &root,
+            &self.rules,
+            self.live_sqlite,
+            self.pre_skipped,
+        ))?);
         let mut digest = blake3::Hasher::new();
         digest.update(&serde_json::to_vec(&(
             self.account,
@@ -266,6 +278,7 @@ impl Job<'_> {
             items,
             counts,
             token: digest.finalize().to_hex().to_string(),
+            binding: binding.to_hex().to_string(),
             exclusions,
         })
     }
@@ -322,9 +335,17 @@ impl Job<'_> {
     ) -> Result<(Value, DriveFile)> {
         let plan = self.scan(folder)?;
         ensure!(token == plan.token, "{CHANGED}");
+        if resume.is_some() {
+            // Reserve one entry each for the optional key and the catalog
+            // before creating the key or publishing the first part.
+            ensure!(
+                max_parts(&plan.items, self.limit) + 2 <= delivery::MAX_DOCUMENTS,
+                "{TOO_LARGE}"
+            );
+        }
         let _pin = sync::pin(&plan.root)?;
         let mut busy = BTreeSet::new();
-        let tmp = tempfile::tempdir_in(self.profile)?;
+        let tmp = sync::backup_scratch(self.profile)?;
         let mut sources = plan
             .items
             .iter()
@@ -347,8 +368,7 @@ impl Job<'_> {
         );
         tfs_agent::check_space(self.profile, reserve.min(self.limit)).context(SPACE)?;
         checkpoint()?;
-        let (mut delivery, tag, publication) =
-            Delivery::prepare(key, &plan.root, token, resume, report)?;
+        let (mut delivery, tag, publication) = Delivery::prepare(key, &plan, resume, report)?;
         let mut catalog = Catalog {
             version: if plan.items.iter().any(|item| {
                 !sync::backup_allowed(
