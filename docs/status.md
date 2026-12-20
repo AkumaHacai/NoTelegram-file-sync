@@ -1,15 +1,31 @@
 # NoTFS alpha test results
 
-**20 December 2026 UTC · 0.7.3 development build.** The latest published alpha is [v0.7.0](https://github.com/AkumaHacai/NoTelegram-file-sync/releases/tag/v0.7.0). Start with copies of test files. Keep an independent backup and recovery keys outside the source folder.
+**20 December 2026 UTC · NoTFS 0.7.3 for Windows 11.** [Windows downloads](https://github.com/AkumaHacai/NoTelegram-file-sync/releases/latest) · [Changes since 0.7.0](../CHANGELOG.md). Use disposable files for a first test. Keep an independent backup and recovery keys outside the source folder.
 
 [Getting started](../README.md) · [Руководство для Windows](desktop.md) · [Проверки на русском](#что-проверяли) · [Release checklist](release.md)
+
+## Live Telegram test
+
+On 20 December 2026 a Windows 11 x64 PC used an existing Telegram session and a local MTProto profile from [TG WS Proxy 1.12.0](https://github.com/Flowseal/tg-ws-proxy/releases/tag/v1.12.0). The no-login check received a Telegram response in 852 ms. The time covers one connectivity check.
+
+A test harness around the WinUI scheduler used the packaged 0.7.3 `tfs.exe` and TDLib libraries from source revision `b1fae6d`. The harness isolated the schedules and connection preference. The three groups received only synthetic test data.
+
+| Job | What happened | Read-back |
+| --- | --- | --- |
+| Weekly sync | Started in the selected minute after the backup finished. One TXT uploaded. | One download, SHA-256 matched. |
+| Daily encrypted backup | Both jobs were due in the same minute. The backup went first. One part and one catalog appeared. Built-in verification passed. | A separate restore used the local key and a new subfolder. One TXT restored, SHA-256 matched. |
+| Missed daily sync | NoTFS was closed at the scheduled time. It reopened with the saved proxy, reconnected and caught up once. | One download, SHA-256 matched. No extra job during a further 62 seconds. |
+
+All three files contained 73 bytes each. A second check of the destination listings found no duplicates. The first restore attempt passed an existing destination directory to the adapter. The test was corrected to supply a new child path, as the normal folder picker does. The same catalog and key worked without another upload. All three test schedules and the temporary connection preference were removed.
+
+Earlier direct and local Windows proxy attempts timed out before Telegram returned the profile. The live test covers one MTProto route and one account on x64. Changing between two working proxies, a fresh sign-in and live transfers over HTTP CONNECT or SOCKS5 were outside this run.
 
 ## Telegram connections in 0.7.3
 
 - On Windows x64, the bundled TDLib reached a local listener for HTTP CONNECT, SOCKS5 and MTProto. The checks verified the HTTP and SOCKS5 greetings, cancelled each probe and confirmed that accepting a TCP connection alone did not pass the Telegram check. The listener forwarded no data.
 - The desktop checks covered Windows proxy parsing, Telegram links, credential clearing, cancellation after editing an address, separate protected settings for both Telegram networks, and rollback after a failed change or write. The form passed the WinUI checks in four languages and both themes.
 - Rust formatting and Clippy passed. The normal release suite passed 212 tests. All five additional tests passed separately, including a backup over 8 GiB, the pinned TDLib build and a temporary SQL Server LocalDB round trip.
-- The live session timed out before Telegram returned the profile. The original TDLib proxy list was verified after the attempt. No test files were sent. Successful sign-in and scheduled file transfers over a working proxy, ARM64 execution and MSI installation still need testing.
+- The x64 ZIP passed all eight startup checks for each of the proxy and schedule controls across four languages and two themes. For each architecture, all 471 files matched between the candidate MSI and ZIP. [Windows installer runs](https://github.com/AkumaHacai/NoTelegram-file-sync/actions/workflows/installer.yml) report native startup, upgrade, clean installation and removal separately.
 
 ## Scheduling in 0.7.2
 
@@ -18,7 +34,7 @@ Local checks on Windows x64 used temporary folders and a simulated Telegram conn
 - The calendar tests covered weekdays, midnight, clock changes, missed runs, busy files, saved filters and account separation. An offline run checked that overdue jobs ran one at a time, a manual sync kept its next scheduled time, and replacing a folder stopped the job before transfer.
 - WinUI started from the x64 ZIP in all four languages and both themes. In a separate test, one folder received both schedules without an immediate upload. Saving a password required explicit consent. Editing an existing sync, changing a 24-hour backup to a fixed daily time, cancelling deletion and confirming deletion all passed.
 - Rust formatting and Clippy passed. The standard Rust suite passed 203 tests and skipped five that require extra fixtures or resources.
-- The unsigned ZIP and MSI matched across 471 files for each architecture. ARM64 was cross-compiled. Running the ARM64 build, installing the new MSI and checking a scheduled transfer with a real Telegram account are still pending.
+- The unsigned ZIP and MSI matched across 471 files for each architecture. ARM64 was cross-compiled. That run covered packaging only. The [live 0.7.3 test](#live-telegram-test) covered the scheduler with Telegram.
 
 ## Coverage
 
@@ -81,13 +97,15 @@ dotnet run --project desktop/tests/AdapterSmoke.csproj -c Release -- --database-
 
 В **0.7.3** проверили пять способов подключения и вставку ссылок Telegram. На Windows x64 TDLib установила соединение с локальным стендом по HTTP CONNECT, SOCKS5 и MTProto. Стенд не пересылал данные. Проверили отмену, очистку полей при смене адреса, хранение настроек и возврат к прежнему подключению при ошибке. Прошли 212 основных и пять дополнительных тестов Rust.
 
-При попытке войти в реальный аккаунт Telegram не успел вернуть профиль. Тестовые файлы не отправлялись. После проверки список прокси TDLib вернулся к исходному состоянию. Передача по расписанию через рабочий прокси, запуск на ARM64 и установка MSI остаются отдельными проверками.
+**Проверка с Telegram на Windows 11 x64.** При прямом подключении и через локальный прокси Windows клиент не дождался ответа. Через локальный MTProto-профиль TG WS Proxy 1.12.0 Telegram ответил за 852 мс. В сохранённой сессии проверили работу штатного планировщика через тестовую сборку WinUI с отдельными журналами заданий и с транспортом из ZIP 0.7.3.
+
+На одну минуту назначили ежедневную зашифрованную копию и синхронизацию по дням недели. Первой прошла копия со встроенной проверкой. Её отдельно восстановили с локальным ключом в новую подпапку. Вторую синхронизацию назначили на время, когда приложение было закрыто. При повторном запуске сохранился прокси, пропущенное задание выполнилось один раз. За следующие 62 секунды повторов не было. Из трёх групп вернули два скачанных TXT и один восстановленный TXT. Для всех трёх файлов по 73 байта SHA-256 совпали. Работу с двумя доступными прокси в одной сессии и передачу через SOCKS5 и HTTP CONNECT в реальном аккаунте не проверяли.
 
 В **0.7.2** на Windows x64 проверили расписания на тестовых папках без входа в Telegram. После простоя каждое задание выполнилось один раз, ручной запуск не сдвинул расписание, а подменённую папку приложение отказалось подключать. Проверили редактирование времени, отмену и удаление задания. Приложение запустилось из ZIP на четырёх языках в обеих темах. Прошли 203 теста Rust, ещё пять требуют отдельных условий.
 
 Для одной папки создали оба задания без немедленной отправки. Проверили, что для сохранения пароля нужно согласие, а после обновления можно прочитать журнал с интервалами из 0.7.1.
 
-Для каждой архитектуры сверили по 471 файлу из MSI и ZIP. Все контрольные суммы совпали. ARM64 собрали на x64. Запуск 0.7.2 на ARM64, установка через MSI и передача файлов по расписанию через настоящий Telegram пока не проверены.
+Для каждой архитектуры сверили по 471 файлу из MSI и ZIP. Все контрольные суммы совпали. ARM64 собрали на x64. В этом прогоне 0.7.2 проверяли содержимое пакетов. Передачу через Telegram проверили позднее в 0.7.3.
 
 В сборке 0.7.1 на Windows x64 прошли 207 тестов Rust, запуск WinUI на четырёх языках, проверка адаптера, чтение и правка файлов на NTFS. Экспорт и восстановление проверены отдельно на временной базе SQL Server LocalDB. Для x64 и ARM64 собраны MSI и ZIP. В каждой паре совпало содержимое 471 файла. Локально ARM64 собирали на x64. На обеих архитектурах [в GitHub Actions](https://github.com/AkumaHacai/NoTelegram-file-sync/actions/workflows/installer.yml) проверили запуск из ZIP, переход с 0.7.0 через MSI, чистую установку и удаление. На тестовых машинах не входили в Telegram. Независимый декодер прочитал два тома локального архива из четырёх тестовых файлов. После восстановления исходные и полученные SHA-256 совпали.
 

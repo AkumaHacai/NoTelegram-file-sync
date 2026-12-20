@@ -4,10 +4,11 @@
 
 ## Using NoTFS
 
-The four guides above cover installation, sign-in, a first transfer, files on demand and recovery. Start with disposable copies. The detailed Windows and engineering guides are in Russian.
+The four guides above cover installation, sign-in, a first transfer, folder schedules, Telegram proxies, files on demand and recovery. Start with disposable copies. The detailed Windows and engineering guides are in Russian.
 
 | What you need | Where to look |
 | --- | --- |
+| Schedule transfers or connect via a proxy | [Folder times](../README.md#schedule-sync-and-backups) · [Telegram proxy](../README.md#connect-through-a-proxy) · [Live test](status.md#live-telegram-test) |
 | Understand access and storage | [Account, files, keys and network requests](../PRIVACY.md) · [Report a security problem](../SECURITY.md) |
 | Check whether a workflow has been tested | [Current results and limits](status.md) · [Clean-profile recovery test](recovery-test.md) |
 | See what changed or help out | [Changelog](../CHANGELOG.md) · [Roadmap](../ROADMAP.md) · [Contributing](../CONTRIBUTING.md) · [Code of conduct](../CODE_OF_CONDUCT.md) |
@@ -15,6 +16,7 @@ The four guides above cover installation, sign-in, a first transfer, files on de
 
 ## Работа в Windows
 
+- [Расписание папок и копий](desktop.md#расписание-папок) · [Прокси Telegram](desktop.md#прокси-telegram) · [Результаты проверки](status.md#что-проверяли)
 - [Установка и вход](desktop.md#установка-готовой-версии) · [Выбор чата](desktop.md#выбор-и-создание-чата) · [Папка на ПК](desktop.md#как-выбрать-папку-на-пк)
 - [Экономия места на NTFS](desktop.md#экономия-места) · [Если передача прервалась](desktop.md#если-синхронизация-прервалась) · [Если файл занят](desktop.md#если-файл-занят)
 - [Предыдущие версии файлов](desktop.md#shadow-backup-и-история-версий) · [Возврат папок из Telegram](desktop.md#папки-из-telegram) · [Зашифрованные копии](desktop.md#backup-и-восстановление)
