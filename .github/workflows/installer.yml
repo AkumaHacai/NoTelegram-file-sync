@@ -149,7 +149,18 @@ jobs:
             if (Test-Path "$app\TfsDesktop.exe") { throw 'Clean uninstall failed' }
           }
           if (Test-Path preview/*.msi) {
+            # The per-user Uninstall registry key need not exist for an MSI.
+            # Ask Windows Installer for all products with the NoTFS UpgradeCode.
+            function Get-NoTFSProductCode {
+              $installer = New-Object -ComObject WindowsInstaller.Installer
+              $get = [Reflection.BindingFlags]::GetProperty
+              $products = $installer.GetType().InvokeMember('RelatedProducts', $get, $null, $installer, @('{65A320AF-50EC-49CA-9F52-E6EE7E07BC91}'))
+              $count = $products.GetType().InvokeMember('Count', $get, $null, $products, $null)
+              if ($count -ne 1) { throw "Expected a single NoTFS installation, found $count" }
+              $products.GetType().InvokeMember('Item', $get, $null, $products, @(0))
+            }
             Invoke-NoTFSInstaller i (Get-Item preview/*.msi).FullName
+            $previewCode = Get-NoTFSProductCode
             $previewVersion = [Reflection.AssemblyName]::GetAssemblyName("$app\TfsDesktop.dll").Version.ToString(3)
             $store = Join-Path $env:RUNNER_TEMP 'NoTFS-preview-settings'
             dotnet run --project tools/upgrade/Upgrade.csproj -c Release -- seed $app $store $previewVersion
@@ -160,9 +171,7 @@ jobs:
               foreach ($file in 'TfsDesktop.dll','tfs.exe') {
                 if ((Get-FileHash "$app\$file").Hash -ne (Get-FileHash "portable\$file").Hash) { throw "Preview file remains: $file" }
               }
-              $entries = @(Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*' |
-                Where-Object { $_.DisplayName -eq 'NoTFS' -and $_.WindowsInstaller -eq 1 })
-              if ($entries.Count -ne 1) { throw "Expected a single NoTFS installation, found $($entries.Count)" }
+              if ((Get-NoTFSProductCode) -eq $previewCode) { throw 'Preview registration was not replaced' }
               dotnet run --project tools/upgrade/Upgrade.csproj -c Release --no-build -- check $app $store $previewVersion
               if ($LASTEXITCODE) { throw 'Upgrade changed the preview profile' }
               Write-Host "PASS same-version preview upgrade on $env:ARCH"
