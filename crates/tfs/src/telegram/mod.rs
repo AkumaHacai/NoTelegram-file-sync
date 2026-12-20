@@ -145,6 +145,9 @@ pub(super) fn run(opts: Options, repo: Option<PathBuf>, key: Option<PathBuf>) ->
         }
     }
     let profile = SessionDir::open(&path)?;
+    if tfs_agent::Restore::recover_pending(profile.path()).is_err() {
+        eprintln!("Не удалось удалить все временные файлы восстановления.");
+    }
     let network = if opts.production {
         "основная"
     } else {

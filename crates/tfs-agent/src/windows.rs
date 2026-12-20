@@ -114,7 +114,7 @@ pub struct Dir {
     guards: Vec<File>,
 }
 
-fn pin(path: &Path, access: u32) -> Result<File> {
+pub(super) fn pin(path: &Path, access: u32) -> Result<File> {
     let file = OpenOptions::new()
         .access_mode(FILE_READ_ATTRIBUTES | access)
         .share_mode(FILE_SHARE_READ)
@@ -170,6 +170,10 @@ impl Dir {
 
     pub fn path(&self) -> &Path {
         &self.path
+    }
+
+    pub(super) fn stage_handle(&self) -> &File {
+        &self.guards[0]
     }
 
     // The base Dir stays alive in the caller until operations on this child finish.

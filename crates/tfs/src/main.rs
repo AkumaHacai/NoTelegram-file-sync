@@ -199,6 +199,10 @@ fn run(options: Options) -> Result<()> {
     };
     let state = paths::prepare(&mut cli)?;
     let mut agent = Agent::open(&state).context("Не удалось открыть журнал профиля NoTFS")?;
+    let profile = agent.profile().to_owned();
+    if tfs_agent::Restore::recover_pending(&profile).is_err() {
+        eprintln!("Не удалось удалить все временные файлы восстановления.");
+    }
     if matches!(cli.command, Command::Init) {
         return job(&mut agent, "init", || {
             tfs_archive::init(&cli.repo, &cli.key)?;
@@ -245,7 +249,12 @@ fn run(options: Options) -> Result<()> {
             dest,
             only,
         } => job(&mut agent, "restore", || {
-            engine::read_snapshot(&archive, latest(snapshot)?, Some(&dest), only.as_deref())
+            engine::read_snapshot(
+                &archive,
+                latest(snapshot)?,
+                Some((&dest, &profile)),
+                only.as_deref(),
+            )
         }),
     }
 }

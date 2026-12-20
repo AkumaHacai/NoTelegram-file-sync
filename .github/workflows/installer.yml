@@ -120,7 +120,19 @@ jobs:
           }
           if (Test-Path previous/*.msi) {
             Invoke-NoTFSInstaller i (Get-Item previous/*.msi).FullName
+            $oldVersion = [Reflection.AssemblyName]::GetAssemblyName("$app\TfsDesktop.dll").Version.ToString(3)
+            $testUpgrade = !$env:TAG -and [version]$oldVersion -ge [version]'0.7.3'
+            if ($testUpgrade) {
+              $store = Join-Path $env:LOCALAPPDATA 'TFS-Desktop'
+              dotnet run --project tools/upgrade/Upgrade.csproj -c Release -- seed $app $store $oldVersion
+              if ($LASTEXITCODE) { throw 'Could not write the synthetic previous-version profile' }
+            }
             Invoke-NoTFSInstaller i $msi '/passive'
+            if ($testUpgrade) {
+              $newVersion = ([xml](Get-Content desktop/TfsDesktop.csproj -Raw)).Project.PropertyGroup.Version
+              dotnet run --project tools/upgrade/Upgrade.csproj -c Release --no-build -- check $app $store $newVersion
+              if ($LASTEXITCODE) { throw 'Upgrade changed the synthetic profile' }
+            }
           } else { Invoke-NoTFSInstaller i }
           try {
             Confirm-NoTFSApp $app

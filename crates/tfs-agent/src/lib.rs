@@ -11,6 +11,8 @@ use notify::{Config, EventKind, RecommendedWatcher, RecursiveMode, Watcher as _}
 mod agent;
 #[cfg(windows)]
 mod cleanup;
+#[cfg(windows)]
+mod recovery;
 pub use agent::{Agent, SessionDir};
 #[cfg(windows)]
 #[path = "windows.rs"]
@@ -200,7 +202,9 @@ pub fn watch(root: &Path) -> Result<Watcher> {
 pub struct Restore {
     // Drop directory handles before the cleanup guard, and keep the parent pinned.
     stage: os::Dir,
-    cleanup: tempfile::TempDir,
+    cleanup: Option<tempfile::TempDir>,
+    #[cfg(windows)]
+    ticket: Option<recovery::Ticket>,
     dest: PathBuf,
     _parent: os::Dir,
 }
@@ -232,23 +236,71 @@ impl Restore {
         let stage = os::Dir::stage(cleanup.path())?;
         Ok(Self {
             stage,
-            cleanup,
+            cleanup: Some(cleanup),
+            #[cfg(windows)]
+            ticket: None,
             dest,
             _parent: parent,
         })
     }
 
+    /// Register the private stage before the first plaintext write. Keep
+    /// recovery state under the same profile lock as the calling operation.
+    pub fn tracked(dest: &Path, profile: &Path) -> Result<Self> {
+        let work = Self::new(dest)?;
+        #[cfg(windows)]
+        {
+            let mut work = work;
+            work.ticket = Some(recovery::Ticket::start(profile, &work.stage)?);
+            // From this point on, never recursively delete by pathname.
+            if let Some(cleanup) = work.cleanup.take() {
+                let _ = cleanup.keep();
+            }
+            Ok(work)
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = profile;
+            Ok(work)
+        }
+    }
+
+    /// Sweep only registered stages. A busy or ambiguous entry stays pending.
+    pub fn recover_pending(profile: &Path) -> Result<()> {
+        #[cfg(windows)]
+        {
+            cleanup::retry();
+            recovery::recover(profile)
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = profile;
+            Ok(())
+        }
+    }
+
     pub fn mkdir(&self, path: &str) -> Result<()> {
         let (parent, name) = parent(path)?;
-        self.stage.child(parent)?.mkdir(name)
+        let base = self.stage.child(parent)?;
+        base.mkdir(name)?;
+        #[cfg(windows)]
+        if let Some(ticket) = &self.ticket {
+            ticket.record(path, &os::pin(&base.path().join(name), 0)?)?;
+        }
+        Ok(())
     }
 
     pub fn create(&self, path: &str) -> Result<File> {
         let (parent, name) = parent(path)?;
-        self.stage.child(parent)?.create(name)
+        let file = self.stage.child(parent)?.create(name)?;
+        #[cfg(windows)]
+        if let Some(ticket) = &self.ticket {
+            ticket.record(path, &file)?;
+        }
+        Ok(file)
     }
 
-    pub fn commit(self) -> Result<()> {
+    pub fn commit(mut self) -> Result<()> {
         if let Err(error) = self.stage.publish(&self.dest) {
             #[cfg(windows)]
             if cleanup::defer(self) {
@@ -257,7 +309,23 @@ impl Restore {
             return Err(error);
         }
         // The name is now free. Never let cleanup delete a replacement directory.
-        let _ = self.cleanup.keep();
+        if let Some(cleanup) = self.cleanup.take() {
+            let _ = cleanup.keep();
+        }
+        #[cfg(windows)]
+        if let Some(ticket) = self.ticket.take() {
+            // A stale ticket can be retired next launch. Publication already succeeded.
+            let _ = ticket.retire();
+        }
         Ok(())
+    }
+}
+
+#[cfg(windows)]
+impl Drop for Restore {
+    fn drop(&mut self) {
+        if let Some(ticket) = self.ticket.take() {
+            let _ = ticket.finish(self.stage.path(), self.stage.stage_handle());
+        }
     }
 }

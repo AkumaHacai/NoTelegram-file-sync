@@ -59,7 +59,7 @@ impl SessionDir {
 pub struct Agent {
     db: Connection,
     _lock: File,
-    _profile: os::Dir,
+    profile: os::Dir,
     _root: os::Dir,
 }
 
@@ -78,6 +78,16 @@ impl Agent {
         profile.check_acl()?;
         for entry in fs::read_dir(profile.path())? {
             let entry = entry?;
+            let md = entry.metadata()?;
+            ensure!(md.is_file() && !os::link(&md), "unsafe profile entry");
+            #[cfg(windows)]
+            if entry
+                .file_name()
+                .to_str()
+                .is_some_and(crate::recovery::is_ticket)
+            {
+                continue;
+            }
             ensure!(
                 matches!(
                     entry.file_name().to_str(),
@@ -91,8 +101,6 @@ impl Agent {
                 ),
                 "unexpected file in profile"
             );
-            let md = entry.metadata()?;
-            ensure!(md.is_file() && !os::link(&md), "unsafe profile entry");
         }
         let lock = profile
             .lock_file()
@@ -128,9 +136,13 @@ impl Agent {
         Ok(Self {
             db,
             _lock: lock,
-            _profile: profile,
+            profile,
             _root: root,
         })
+    }
+
+    pub fn profile(&self) -> &Path {
+        self.profile.path()
     }
 
     pub fn start(&mut self, operation: &str) -> Result<i64> {

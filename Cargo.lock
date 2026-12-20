@@ -1017,12 +1017,15 @@ name = "tfs-agent"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "blake3",
+ "getrandom 0.4.4",
  "junction",
  "notify",
  "rusqlite",
  "rustix",
  "tempfile",
  "windows-sys",
+ "zeroize",
 ]
 
 [[package]]

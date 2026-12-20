@@ -138,7 +138,12 @@ fn upload_omits_deleted_records_and_restores_with_only_a_key() -> Result<()> {
         &fresh.path().join("copy.key"),
     )?;
     assert_eq!(restored.list()?, [2]);
-    engine::read_snapshot(&restored, 2, Some(&fresh.path().join("result")), None)?;
+    engine::read_snapshot(
+        &restored,
+        2,
+        Some((&fresh.path().join("result"), fresh.path())),
+        None,
+    )?;
     assert_eq!(
         fs::read(fresh.path().join("result/private.txt"))?,
         b"private"

@@ -208,7 +208,7 @@ pub fn list(archive: &Archive, files: bool, json: bool) -> Result<()> {
 pub fn read_snapshot(
     archive: &Archive,
     id: u64,
-    dest: Option<&Path>,
+    output: Option<(&Path, &Path)>,
     only: Option<&str>,
 ) -> Result<()> {
     let manifest = archive.load(id)?;
@@ -231,12 +231,13 @@ pub fn read_snapshot(
     );
     entries.sort_by_key(|e| &e.path);
     let bytes = total(entries.iter().copied())?;
-    let output = if let Some(dest) = dest {
+    let output = if let Some((dest, profile)) = output {
         check_space(
             dest.parent().context("Требуется родительская папка")?,
             bytes,
         )?;
-        let out = Restore::new(dest).context("Не удалось подготовить папку восстановления")?;
+        let out = Restore::tracked(dest, profile)
+            .context("Не удалось подготовить папку восстановления")?;
         if let Some(path) = only {
             for (end, _) in path.match_indices('/') {
                 out.mkdir(&path[..end])?;

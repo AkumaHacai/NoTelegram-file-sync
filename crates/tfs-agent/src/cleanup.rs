@@ -1,5 +1,4 @@
-//! A reader may outlive a failed Windows rename. Keep the original handles
-//! until cleanup, never rediscover a restore by a path or a filename pattern.
+//! Keep the original handles for the first minute after a failed Windows rename.
 use super::Restore;
 use std::fs;
 use std::sync::Mutex;
@@ -15,7 +14,10 @@ static WAITING: Mutex<Queue> = Mutex::new(Queue {
     running: false,
 });
 
-fn clear(work: &Restore) -> std::io::Result<()> {
+fn clear(work: &Restore) -> anyhow::Result<()> {
+    if let Some(ticket) = &work.ticket {
+        return ticket.clear(work.staging_path(), work.stage.stage_handle());
+    }
     // The pinned root itself is removed by TempDir as soon as the handles
     // are released. Delete unblocked siblings even if one reader persists.
     let mut result = Ok(());
@@ -29,7 +31,7 @@ fn clear(work: &Restore) -> std::io::Result<()> {
         };
         result = result.and(deletion);
     }
-    result
+    Ok(result?)
 }
 
 impl Queue {

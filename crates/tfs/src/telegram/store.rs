@@ -234,7 +234,7 @@ impl<M: Mailbox> Transfer<'_, M> {
     }
 
     pub fn pull(&mut self, key: &Path, id: u64, dest: &Path) -> Result<()> {
-        let stage = Restore::new(dest)?;
+        let stage = Restore::tracked(dest, self.profile)?;
         stage.mkdir("volumes")?;
         stage.mkdir("snapshots")?;
         {

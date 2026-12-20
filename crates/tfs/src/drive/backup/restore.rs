@@ -162,7 +162,7 @@ impl Job<'_> {
         counts.skipped = catalog.skipped;
         let stage = if let Some(dest) = &dest {
             tfs_agent::check_space(dest.parent().context(INVALID)?, total).context(SPACE)?;
-            Some(Restore::new(dest)?)
+            Some(Restore::tracked(dest, self.profile)?)
         } else {
             None
         };
