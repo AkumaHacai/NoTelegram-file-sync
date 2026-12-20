@@ -369,6 +369,31 @@ public sealed partial class MainWindow
 
     private void CheckScheduleControls()
     {
+        var choices=new StackPanel{Width=320,Spacing=8,FlowDirection=Manager.FlowDirection,VerticalAlignment=VerticalAlignment.Top};
+        if(ReceiveOption(choices,-5,true)!=null || choices.Children.Count!=0)
+            throw new InvalidDataException("A group offered downloads");
+        var receive=ReceiveOption(choices,0)??throw new InvalidDataException("Missing Saved Messages option");
+        var hint=(TextBlock)choices.Children[1];
+        var initial=hint.Text;
+        var catalog=CatalogOption(choices,"offline-layout");
+        Grid.SetRow(choices,1);
+        PageRoot.Children.Add(choices);
+        try
+        {
+            PageRoot.UpdateLayout();
+            if(receive.IsChecked!=false || catalog.IsChecked!=false || initial.Length==0 ||
+                receive.ActualHeight<30 || catalog.ActualHeight<30 || choices.ActualWidth>321)
+                throw new InvalidDataException("Folder settings defaults or layout");
+            receive.IsChecked=true;
+            if(hint.Text==initial || catalog.IsChecked!=false)
+                throw new InvalidDataException("Download warning or Explorer consent");
+            receive.IsChecked=false;
+            catalog.IsChecked=true;
+            if(hint.Text!=initial || receive.IsChecked!=false || ReceiveOption(new StackPanel(),0,true)?.IsChecked!=true)
+                throw new InvalidDataException("Folder consent not isolated");
+        }
+        finally { PageRoot.Children.Remove(choices); }
+        App.Record($"Folder direction and Explorer consent ready {Locale.Codes[Locale.Current]}");
         if(T(DayNames).Split(' ').Length!=7) throw new InvalidDataException("Weekday labels");
         foreach(bool backup in new[]{false,true})
         {

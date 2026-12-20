@@ -299,12 +299,12 @@ public sealed partial class MainWindow
             var panel=new StackPanel{Spacing=12};
             panel.Children.Add(Note(Destination(_destination),true));
             panel.Children.Add(Note(T("Освобождает место только в облачной папке NoTFS. Исходная папка на ПК не изменится.")));
-            panel.Children.Add(Note(T("В Проводнике появятся ваши документы из этого чата. При открытии NoTFS скачает файл целиком.")));
+            panel.Children.Add(Note(T("В Проводнике появятся значки ваших документов из всего чата. Если любая программа прочитает файл, NoTFS скачает его целиком."),true));
             panel.Children.Add(Note(T("Правки автоматически отправляются в этот чат новой версией. Участники видят содержимое."),true));
             panel.Children.Add(Note(T(HistoryHint)));
             panel.Children.Add(Note(T("NoTFS подключит эту папку при запуске. Для новых файлов используйте «Загрузить».")));
             panel.Children.Add(PathText(path));
-            var dialog=FolderDialog("Экономия места",panel,"Подключить папку");
+            var dialog=FolderDialog("Экономия места",panel,"Подключить весь чат");
             if(await dialog.ShowAsync()!=ContentDialogResult.Primary || App.Preview || App.Smoke) return;
             Progress.Visibility=Visibility.Visible;
         }
@@ -393,7 +393,7 @@ public sealed partial class MainWindow
         if(!resume)
         {
             Notify(selected!=null ? T("Автозагрузка включена для папки «{0}»",Path.GetFileName(path)) : CloudSummary(current));
-            await OpenSpace(current);
+            if(selected!=null) await OpenSpace(current);
         }
     }
 

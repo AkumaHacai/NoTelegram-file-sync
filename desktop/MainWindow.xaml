@@ -271,7 +271,7 @@
                 </ListView>
                 <StackPanel Grid.Row="2" Spacing="2" Padding="0,10,0,0" BorderBrush="{ThemeResource PanelEdge}" BorderThickness="0,1,0,0">
                     <Button x:Name="SyncFolderButton" Style="{StaticResource SidebarCommand}"
-                            AutomationProperties.Name="Подключить папку" ToolTipService.ToolTip="Выбрать папку на ПК, затем чат для синхронизации">
+                            AutomationProperties.Name="Подключить папку" ToolTipService.ToolTip="Выберите папку и чат. По умолчанию файлы отправляются только с ПК в Telegram.">
                         <StackPanel Orientation="Horizontal" Spacing="12">
                             <FontIcon Glyph="&#xE895;" FontSize="17" Foreground="{ThemeResource SubtleBrush}"/>
                             <TextBlock Text="Подключить папку"/>

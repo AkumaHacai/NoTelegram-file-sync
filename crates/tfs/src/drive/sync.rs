@@ -104,6 +104,7 @@ pub(super) fn import(
         chat,
         &root,
         Policy {
+            receive: false,
             snapshot: None,
             rules: &Rules::SYNC,
             limit,
@@ -134,6 +135,7 @@ pub(super) fn import(
 }
 
 struct Policy<'a> {
+    receive: bool,
     snapshot: Option<&'a Path>,
     rules: &'a Rules,
     retry: Option<&'a [String]>,
@@ -149,6 +151,8 @@ pub(super) struct Request {
     pub chat: i64,
     folder: PathBuf,
     #[serde(default)]
+    receive: bool,
+    #[serde(default)]
     repair: bool,
     approval: Option<String>,
     retry: Option<Vec<String>>,
@@ -162,6 +166,7 @@ pub(super) fn reconcile(
     Request {
         chat,
         folder,
+        receive,
         repair,
         approval,
         retry,
@@ -193,6 +198,7 @@ pub(super) fn reconcile(
         chat,
         &folder,
         Policy {
+            receive,
             snapshot: None,
             rules: &rules,
             limit,
@@ -209,6 +215,9 @@ pub(super) fn reconcile(
 struct Index {
     // Independent of sent IDs: a successful upload may not yet be searchable.
     cursor: i64,
+    // Outbound comparisons can skip remote-only paths below this cursor.
+    #[serde(default)]
+    outbound_only: bool,
     #[serde(default)]
     deferred: bool,
     records: BTreeMap<String, Record>,
@@ -797,6 +806,7 @@ fn changes(
     root: &str,
     cursor: i64,
     recent: bool,
+    local_only: Option<&BTreeMap<String, Local>>,
 ) -> Result<(i64, BTreeMap<String, Remote>)> {
     let mut changes = BTreeMap::<String, Remote>::new();
     let mut high = cursor;
@@ -812,6 +822,9 @@ fn changes(
         for file in page.files {
             if let Some(item) = parse(root, file) {
                 let id = key(&item.relative);
+                if local_only.is_some_and(|paths| !paths.contains_key(&id)) {
+                    continue;
+                }
                 if changes
                     .get(&id)
                     .is_none_or(|older| older.file.id < item.file.id)
@@ -835,6 +848,29 @@ fn changes(
         before = Some(next);
     }
     Ok((high, changes))
+}
+
+// TDLib may keep a temporary copy of the current file while we write the
+// destination. Reserve the whole incoming batch plus one such copy if both
+// paths are on the same drive. Keep the per-file checks for concurrent writes.
+fn downloads_fit(root: &Path, profile: &Path, remote: &BTreeMap<String, Remote>) -> Result<bool> {
+    let mut total = 0u64;
+    let mut largest = 0;
+    for item in remote.values() {
+        let Some(next) = total.checked_add(item.file.size) else {
+            return Ok(false);
+        };
+        total = next;
+        largest = largest.max(item.file.size);
+    }
+    let available = tfs_agent::available_space(root)?;
+    if root.ancestors().last() == profile.ancestors().last() {
+        Ok(total
+            .checked_add(largest)
+            .is_some_and(|needed| needed <= available))
+    } else {
+        Ok(total <= available && largest <= tfs_agent::available_space(profile)?)
+    }
 }
 
 #[derive(Default)]
@@ -1384,6 +1420,7 @@ fn run(
         chat,
         folder,
         Policy {
+            receive: true,
             snapshot: None,
             rules: &Rules::SYNC,
             limit,
@@ -1524,6 +1561,7 @@ fn run_progress(
     chat: i64,
     folder: &Path,
     Policy {
+        receive,
         snapshot,
         rules,
         retry,
@@ -1535,6 +1573,8 @@ fn run_progress(
     report: &mut dyn FnMut(Value) -> Result<()>,
 ) -> Result<Value> {
     rules.validate(false)?;
+    let saved_folder = chat == 0 && imports.is_none() && retry.is_none() && snapshot.is_none();
+    let receive = receive && saved_folder;
     let root = if imports.is_some() {
         import_root(folder, profile, account)?
     } else {
@@ -1591,7 +1631,7 @@ fn run_progress(
     let pending = local
         .keys()
         .any(|id| index.records.get(id).is_some_and(|r| r.id == 0));
-    let mut full = repair || pending;
+    let mut full = repair || pending || (receive && index.outbound_only);
     let mut busy = Vec::new();
     let mut dirty = false;
     let mut prechecked = BTreeSet::new();
@@ -1658,8 +1698,17 @@ fn run_progress(
             audit_group(drive, chat, label, &local, &mut index, &mut stats, None)?
         };
         (index.cursor, tagged)
+    } else if chat == 0 && !receive && local.is_empty() {
+        (index.cursor, BTreeMap::new())
     } else if chat == 0 {
-        changes(drive, label, if full { 0 } else { index.cursor }, full)?
+        // Even outbound-only jobs need evidence for a lost send receipt or a conflict.
+        changes(
+            drive,
+            label,
+            if full { 0 } else { index.cursor },
+            full,
+            (!receive).then_some(&local),
+        )?
     } else {
         let tagged = if full || oldest_edit.is_some() {
             let since = oldest_edit.filter(|_| !full).map(|id| id.max(index.cursor));
@@ -2016,8 +2065,8 @@ fn run_progress(
             }
         }
     }
-    // A delayed send must neither download unrelated files nor consume their cursor.
-    if retry.is_some() {
+    // No implicit downloads from a manual repair, a delayed send or a stale approval.
+    if !receive {
         remote.clear();
     }
     let restricted: Vec<_> = remote
@@ -2049,23 +2098,33 @@ fn run_progress(
             result["token"] = json!(token);
         }
     }
-    if chat == 0 && imports.is_none() {
+    if receive {
         let deferred = (!restricted.is_empty() && !approved) || (!repair && index.deferred);
         dirty |= index.deferred != deferred;
         index.deferred = deferred;
     }
-    for (id, item) in remote {
-        tfs_telegram::transfer::check()?;
-        let old = index.records.get(&id);
+    remote.retain(|id, item| {
+        let old = index.records.get(id);
         if old.is_some_and(|r| r.id > item.file.id || (r.id == item.file.id && !r.conflict())) {
-            continue; // A local removal is not a request to delete or re-download.
+            return false; // A local removal is not a request to delete or re-download.
         }
         if !approved && super::cloud::restricted(&item.file) {
             stats.skipped += 1;
-            continue;
+            return false;
         }
+        true
+    });
+    if !remote.is_empty() && !downloads_fit(&root, &profile, &remote)? {
+        for item in remote.values() {
+            stats.issue(&item.relative, "space");
+        }
+        retry_page = true;
+        remote.clear();
+    }
+    for (id, item) in remote {
+        tfs_telegram::transfer::check()?;
         ensure!(
-            old.is_some() || index.records.len() < MAX_ENTRIES,
+            index.records.contains_key(&id) || index.records.len() < MAX_ENTRIES,
             "Переполнен индекс синхронизации"
         );
         let Ok((parent, _pins)) = destination(&root, &item.relative, true) else {
@@ -2110,6 +2169,10 @@ fn run_progress(
     }
     // Keep the old watermark when a local lock prevented us from checking a
     // corresponding remote version. A later pass must see the conflict too.
+    if saved_folder && !retry_page && index.outbound_only == receive {
+        index.outbound_only = !receive;
+        dirty = true;
+    }
     if dirty || (!retry_page && cursor != index.cursor) {
         if !retry_page {
             index.cursor = cursor;

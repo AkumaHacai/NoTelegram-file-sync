@@ -271,6 +271,12 @@ if(OperatingSystem.IsWindows())
         Check(FileAutomation.Load(preferences)==new FileAutomation(1,BusyAction.Ask));
         File.WriteAllText(preferences,"{\"SyncMinutes\":5,\"Busy\":3}");
         Check(FileAutomation.Load(preferences)==new FileAutomation(5,BusyAction.Wait));
+        var catalogs=FileAutomation.Load(preferences);
+        Check(!catalogs.CatalogEnabled("profile-A",0) && catalogs.CatalogEnabled("profile-A",-51));
+        catalogs.WithSavedCatalog("profile-A",true).Save(preferences);
+        catalogs=FileAutomation.Load(preferences);
+        Check(catalogs.CatalogEnabled("profile-A",0) && !catalogs.CatalogEnabled("profile-B",0));
+        Check(!catalogs.WithSavedCatalog("profile-A",false).CatalogEnabled("profile-A",0));
         var syncSelection=new FileRules(true,true,true,Masks:"*.LOG, cache,*.log");
         Check(syncSelection.Valid(false) && syncSelection.Exclude.SequenceEqual(["*.log","cache"]));
         Check(!FileRules.Backup.Valid(false) && !new FileRules(EnvironmentFiles:true).Valid(false) &&
@@ -431,6 +437,19 @@ Check(group.Kind=="group" && group.Title=="Group");
 Check((await targetClient.UploadAsync(path,group.Id)).Name=="doc.txt");
 var syncEvents=new List<SyncUpdate>();
 Check(await targetClient.SyncAsync(@"C:\Тест",group.Id,syncEvents.Add,true)==new SyncResult(3,0,1,2));
+using(var directions=new StringWriter())
+using(var sender=new DriveClient(new StringReader(string.Concat(Enumerable.Repeat(
+    "{\"ok\":true,\"uploaded\":0,\"downloaded\":0,\"conflicts\":0,\"skipped\":0}\n",4))),directions))
+{
+    await sender.SyncAsync(@"C:\Test",0,repair:true);
+    await sender.SyncAsync(@"C:\Test",0,receive:true);
+    await sender.SyncAsync(@"C:\Test",group.Id,receive:true);
+    await sender.SyncAsync(@"C:\Test",0,retry:["one.txt"],receive:true);
+    Check(directions.ToString().Split('\n',StringSplitOptions.RemoveEmptyEntries)
+        .Select(line=>JsonSerializer.Deserialize<JsonElement>(line).GetProperty("receive").GetBoolean())
+        .SequenceEqual([false,true,false,false]));
+    Console.WriteLine("Passed: folder direction, targeted retries and per-account Saved Messages catalog consent.");
+}
 using(var issueClient=new DriveClient(new StringReader("""
     {"ok":true,"uploaded":3,"downloaded":0,"conflicts":0,"skipped":1,"issues":[{"relative":"media/clip.mp4","reason":"pending"}],"revisit":["doc/новый.txt"],"deferred":["full.txt"]}
     {"ok":true,"uploaded":0,"downloaded":0,"conflicts":0,"skipped":1,"issues":[{"relative":"a","reason":"arbitrary error"}]}

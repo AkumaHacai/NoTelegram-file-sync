@@ -16,6 +16,8 @@ The desktop client does not require an account with the project maintainers. Tel
 
 ## What stays on the PC
 
+Folder sync defaults to upload only. NoTFS still queries Telegram metadata and can re-read a matching document to verify an uncertain delivery. If you enable downloads for a Saved Messages folder, NoTFS can also save older documents from that same NoTFS folder to disk. A separate setting controls whether File Explorer shows Saved Messages documents. The setting uses an account-specific profile identifier. A program reading a placeholder can cause a full download. Turning either setting off leaves existing local files in place.
+
 NoTFS retains existing directory names to keep earlier installations working. A portable ZIP still uses the Windows user profile.
 
 | Location | Contents |
@@ -32,13 +34,15 @@ In 0.7.3, **Settings → Schedule** lists scheduled sync and backup jobs. Each s
 
 ### Job history in 0.7.4
 
-The 0.7.4 pre-release keeps up to 150 runs in `job-history-<profile>.dpapi` under `%LOCALAPPDATA%\TFS-Desktop`. The journal is protected for the current Windows user and scoped to the signed-in Telegram account and network. It records folder or database names, chat titles, a job identifier, timing, outcome, retry count, transfer counts and up to eight examples of skipped relative paths with reasons. The separate sync error log has its own retention.
+NoTFS 0.7.4 keeps up to 150 runs in `job-history-<profile>.dpapi` under `%LOCALAPPDATA%\TFS-Desktop`. The journal is protected for the current Windows user and scoped to the signed-in Telegram account and network. It records folder or database names, chat titles, a job identifier, timing, outcome, retry count, transfer counts and up to eight examples of skipped relative paths with reasons. The separate sync error log has its own retention.
 
-An unfinished recurring folder backup may also retain an encrypted receipt. It includes a fingerprint of the job and its file list, message identifiers and checksums. For a password-protected key, it includes a copy of the wrapped key. Job history stores no plaintext key, password, proxy credentials or file contents. A retry can read messages and download a part from the selected destination to verify it. If you chose Saved Messages for the key, NoTFS checks that location for the wrapped key.
+An unfinished recurring folder backup may also retain an encrypted receipt. It includes a fingerprint of the job and its file list, message identifiers and checksums. Before a local key is written, the first receipt also binds its planned location to the job using a fingerprint. For a password-protected key, the receipt includes a copy of the wrapped key. Job history stores no plaintext key, password, proxy credentials or file contents. A retry can read messages and download a part from the selected destination to verify it. If you chose Saved Messages for the key, NoTFS checks that location for the wrapped key.
 
 When another program locks an upload file, a marked `backup-stage-…` directory can remain under the local Telegram profile. NoTFS tries to clean it up at the next backup or sign-in.
 
-On Windows, a restore uses a private `.tfs-restore-…` folder next to the destination. It may contain unencrypted files. Before writing file contents, NoTFS records the stage in the local profile. The `.tfs-restore-…dpapi` file contains a Windows user-protected header with the stage path and verification data, followed by fixed-size fingerprints of the entries. It contains no file contents or backup keys.
+On Windows, a restore uses a private `.tfs-restore-…` folder next to the destination. It may contain unencrypted files. Before writing file contents, NoTFS records the stage in the local profile. The `.tfs-restore-…dpapi` file contains a Windows user-protected header with the stage path, destination name, volume and directory identifiers and verification data, followed by fixed-size fingerprints of the entries. It contains no file contents or backup keys.
+
+If a stage disappears from its original path, NoTFS checks for a completed restore or queries the original volume for the directory ID. It never uses this ID to delete a moved folder. Earlier records without this ID can stay pending if the original path is missing.
 
 If the final rename fails, NoTFS retries cleanup for up to one minute while running. After a crash it checks registered stages when the same profile next opens. It checks paths and Windows file identities, skips links and refuses to delete unrecognized entries. Locked or changed files, a disconnected drive or a damaged record can leave data on disk. Existing folders from older builds without a record are never adopted for cleanup.
 

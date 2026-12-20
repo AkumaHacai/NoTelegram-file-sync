@@ -224,6 +224,7 @@ internal sealed class JobAttempt(JobHistory history,JobRun run)
             .Concat((result.Restricted??[]).Select(name=>new BackupExclusion(name,false,"restricted")))
             .Concat(result.Exclusions??[]);
         var reason=result.Unconfirmed || result.Issues?.Any(i=>i.Reason=="pending")==true?JobReason.Unconfirmed:result.RetryConnection?JobReason.Offline:
+            result.Issues?.Any(i=>i.Reason=="space")==true?JobReason.Space:
             result.Conflicts>0?JobReason.Conflict:result.Busy?.Length>0?JobReason.Busy:
             result.Skipped>0?JobReason.Skipped:JobReason.None;
         Summary(new(prior.Sent+result.Uploaded,prior.Downloaded+result.Downloaded,

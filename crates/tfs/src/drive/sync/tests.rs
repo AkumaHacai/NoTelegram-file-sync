@@ -3,6 +3,7 @@ use tempfile::TempDir;
 
 #[derive(Default)]
 struct Fake {
+    downloads: usize,
     group_pages: usize,
     recent_reads: usize,
     rival_on_send: bool,
@@ -153,6 +154,7 @@ impl Drive for Fake {
     }
 
     fn download(&mut self, file: &DriveFile, dest: &Path) -> Result<blake3::Hash> {
+        self.downloads += 1;
         let (expected, bytes) = &self.messages[file.id as usize - 1];
         assert_eq!(file, expected);
         fs::write(dest, bytes)?;
@@ -167,6 +169,139 @@ fn folder() -> Result<(TempDir, PathBuf, PathBuf)> {
     fs::create_dir(&profile)?;
     fs::create_dir(&root)?;
     Ok((temp, profile, root))
+}
+
+#[test]
+fn saved_requires_opt_in_even_for_repair_and_can_receive_older_pages_later() -> Result<()> {
+    let (_temp, profile, root) = folder()?;
+    let request: Request = serde_json::from_value(json!({"chat":0, "folder":root, "repair":true}))?;
+    assert!(!request.receive);
+    let mut drive = Fake::default();
+    drive.add("old/readme.txt", b"first page in time");
+    drive.add("plain.pdf", b"personal");
+    drive.messages[1].0.caption.clear();
+    drive.add("other.txt", b"other folder");
+    drive.messages[2].0.caption = caption("Other", "other.txt", &drive.messages[2].0.unique_id);
+    drive.add("not-mine.txt", b"foreign");
+    drive.messages[3].0.mine = false;
+    drive.add("recent.txt", b"last page in time");
+    drive.add("sample.xll", b"ask first");
+    let check = |drive: &mut Fake, receive, repair, approval: Option<&str>| {
+        run_progress(
+            drive,
+            &profile,
+            41,
+            0,
+            &root,
+            Policy {
+                receive,
+                snapshot: None,
+                rules: &Rules::SYNC,
+                retry: None,
+                limit: 100,
+                repair,
+                approval,
+                imports: None,
+            },
+            &mut |_| Ok(()),
+        )
+    };
+    let empty = check(&mut drive, request.receive, request.repair, None)?;
+    assert_eq!(
+        (drive.pages, drive.recent_reads, drive.downloads),
+        (0, 0, 0)
+    );
+    assert_eq!(empty["downloaded"], 0);
+    assert_eq!(fs::read_dir(&root)?.count(), 0);
+    fs::write(root.join("local.txt"), b"keep")?;
+    assert_eq!(check(&mut drive, false, true, None)?["uploaded"], 1);
+    let scheduled = check(&mut drive, false, false, None)?;
+    assert_eq!(scheduled["downloaded"], 0);
+    assert!(scheduled.get("restricted").is_none());
+    // Verify the outgoing receipt, never any of the six remote-only documents.
+    assert_eq!((drive.downloads, drive.verifications), (0, 1));
+    assert_eq!(fs::read_dir(&root)?.count(), 1);
+    let received = check(&mut drive, true, false, None)?;
+    assert_eq!(received["downloaded"], 2);
+    assert_eq!(
+        fs::read(root.join("old/readme.txt"))?,
+        b"first page in time"
+    );
+    assert_eq!(fs::read(root.join("recent.txt"))?, b"last page in time");
+    assert_eq!(fs::read_dir(&root)?.count(), 3);
+    let prompt = check(&mut drive, true, true, None)?;
+    let token = prompt["token"].as_str().unwrap();
+    drive.add("new.txt", b"do not receive");
+    let disabled = check(&mut drive, false, true, Some(token))?;
+    assert!(disabled.get("token").is_none());
+    assert_eq!(drive.downloads, 2);
+    assert!(!root.join("sample.xll").exists() && !root.join("new.txt").exists());
+    assert_eq!(fs::read(root.join("recent.txt"))?, b"last page in time");
+    Ok(())
+}
+
+#[test]
+fn incoming_batch_checks_all_sizes_before_writing_and_retries_when_space_returns() -> Result<()> {
+    let (_temp, profile, root) = folder()?;
+    let mut drive = Fake::default();
+    let free = tfs_agent::available_space(&root)?;
+    for file in ["a.txt", "b.txt", "c.txt"] {
+        drive.add(file, b"data");
+        // A metadata-only simulation. Each file would fit on its own.
+        drive.messages.last_mut().unwrap().0.size = free / 2;
+    }
+    let blocked = run(&mut drive, &profile, 41, 0, &root, u64::MAX)?;
+    assert_eq!(blocked["downloaded"], 0);
+    assert_eq!(blocked["skipped"], 3);
+    assert_eq!(blocked["issues"][0]["reason"], "space");
+    assert_eq!(drive.downloads, 0);
+    assert_eq!(fs::read_dir(&root)?.count(), 0);
+    for (doc, data) in &mut drive.messages {
+        doc.size = data.len() as u64;
+    }
+    let resumed = run(&mut drive, &profile, 41, 0, &root, u64::MAX)?;
+    assert_eq!(resumed["downloaded"], 3);
+    assert_eq!(fs::read(root.join("a.txt"))?, b"data");
+    Ok(())
+}
+
+#[test]
+fn outbound_only_reconciles_a_lost_receipt_without_downloading_other_paths() -> Result<()> {
+    let (_temp, profile, root) = folder()?;
+    let mut drive = Fake {
+        lost: true,
+        ..Default::default()
+    };
+    drive.add("remote.txt", b"other");
+    fs::write(root.join("local.txt"), b"mine")?;
+    let send = |drive: &mut Fake| {
+        run_progress(
+            drive,
+            &profile,
+            41,
+            0,
+            &root,
+            Policy {
+                receive: false,
+                snapshot: None,
+                rules: &Rules::SYNC,
+                retry: None,
+                limit: 100,
+                repair: false,
+                approval: None,
+                imports: None,
+            },
+            &mut |_| Ok(()),
+        )
+    };
+    assert_eq!(send(&mut drive)?["issues"][0]["reason"], "pending");
+    assert_eq!(send(&mut drive)?["uploaded"], 0);
+    assert_eq!(
+        (drive.messages.len(), drive.downloads, drive.verifications),
+        (2, 0, 1)
+    );
+    assert!(!root.join("remote.txt").exists());
+    Ok(())
 }
 
 #[test]
@@ -335,6 +470,7 @@ fn bulk_edits_pause_before_any_automatic_upload() -> Result<()> {
         0,
         &root,
         Policy {
+            receive: true,
             snapshot: None,
             rules: &Rules::SYNC,
             retry: None,
@@ -631,6 +767,7 @@ fn busy_files_are_reported_and_retried_without_duplicate_uploads() -> Result<()>
         0,
         &root,
         Policy {
+            receive: true,
             snapshot: None,
             rules: &Rules::SYNC,
             retry: Some(&["editing.docx".into()]),
@@ -673,6 +810,7 @@ fn group_repairs_only_confirmed_missing_messages_and_skips_manual_copies() -> Re
             -7,
             &root,
             Policy {
+                receive: true,
                 snapshot: None,
                 rules: &Rules::SYNC,
                 retry: None,
@@ -828,6 +966,7 @@ fn cloud_batch_reuses_journal_and_never_pulls_unrelated_messages() -> Result<()>
                 chat,
                 &root,
                 Policy {
+                    receive: true,
                     snapshot: None,
                     rules: &Rules::SYNC,
                     retry: None,
@@ -871,6 +1010,7 @@ fn cloud_recovers_nested_ambiguous_receipts_and_distinguishes_same_basename() ->
             -7,
             &root,
             Policy {
+                receive: true,
                 snapshot: None,
                 rules: &Rules::SYNC,
                 retry: None,
@@ -911,6 +1051,7 @@ fn saved_restricted_requires_the_same_revision_and_explicit_consent() -> Result<
             0,
             &root,
             Policy {
+                receive: true,
                 snapshot: None,
                 rules: &Rules::SYNC,
                 retry: None,
@@ -969,6 +1110,7 @@ fn manual_recheck_hashes_equal_size_and_timestamp() -> Result<()> {
         -7,
         &root,
         Policy {
+            receive: true,
             snapshot: None,
             rules: &Rules::SYNC,
             retry: None,
@@ -999,6 +1141,7 @@ fn background_group_edit_refuses_newer_message() -> Result<()> {
         -7,
         &root,
         Policy {
+            receive: true,
             snapshot: None,
             rules: &Rules::SYNC,
             retry: None,
@@ -1484,6 +1627,7 @@ fn targeted_retry_isolated_from_missing_blocked_and_ambiguous_names() -> Result<
             0,
             &root,
             Policy {
+                receive: true,
                 snapshot: None,
                 rules: &Rules::SYNC,
                 retry: Some(&names),
@@ -1564,6 +1708,7 @@ fn selective_sync_filters_apply_to_full_retry_and_incoming_files() -> Result<()>
                     chat,
                     &root,
                     Policy {
+                        receive: true,
                         snapshot: None,
                         rules,
                         retry,
@@ -1644,6 +1789,7 @@ fn sync_exclusion_preview_is_bounded_and_rules_are_validated_once() -> Result<()
         0,
         &root,
         Policy {
+            receive: true,
             snapshot: None,
             rules: &request.rules,
             retry: None,
@@ -1788,6 +1934,7 @@ fn server_files_are_never_plain_chat_documents_even_on_targeted_retry() -> Resul
             0,
             &root,
             Policy {
+                receive: true,
                 snapshot: None,
                 rules: &Rules::SYNC,
                 retry: Some(&["data/base/184".into()]),
@@ -1962,6 +2109,7 @@ fn a_waiting_edit_is_rehashed_after_unlock_even_if_size_and_time_match() -> Resu
                     chat,
                     &root,
                     Policy {
+                        receive: true,
                         rules: &Rules::SYNC,
                         retry: (!manual).then_some(&retry),
                         repair: manual,
@@ -2021,6 +2169,7 @@ fn retry_after_crash_mid_batch_does_not_duplicate_prior_documents() -> Result<()
         }
         let rules = Rules::SYNC;
         let batch = || Policy {
+            receive: true,
             rules: &rules,
             retry: Some(&names),
             repair: false,

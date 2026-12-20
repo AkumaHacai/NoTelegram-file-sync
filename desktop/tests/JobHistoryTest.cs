@@ -103,6 +103,10 @@ internal static class JobHistoryTest
         await finished.Finish(JobStatus.Warning);
         Check(finished.Run.Examples.Length==JobRun.SampleLimit && finished.Run.Totals.Skipped==12 &&
             !history.Items.Single(r=>r.Id==cancelled.Run.Id).Retryable,"skip sample bounded, new run supersedes old");
+        var noSpace=await history.Begin(sync,JobStart.Interval,null,true);
+        noSpace.Sync(new(0,0,0,1,Issues:[new("large.bin","space")]));
+        await noSpace.Finish(JobStatus.Warning);
+        Check(noSpace.Run.Reason==JobReason.Space && noSpace.Run.Totals.Downloaded==0,"space warning before download");
         var single=await history.Begin(backup,JobStart.Manual,null,false);
         await single.Finish(JobStatus.Failed,JobReason.Offline);
         Check(single.Checkpoint==null && !single.Run.Retryable && single.Run.RetryAt==null,"one-off backup never retains a secret or retries");
@@ -205,7 +209,10 @@ internal static class JobHistoryTest
         string sent="{\"ok\":true,\"files\":1,\"parts\":1,\"bytes\":9,\"skipped\":0,\"catalog\":\"test\"}\n";
         string failed="{\"ok\":false,\"error\":\"stopped\",\"backupFailure\":\"storage\"}\n";
         const string next="{\"ok\":true,\"files\":[],\"next\":null}\n";
+        var preparing=State.Insert(1,"\"preparing\":\""+new string('b',64)+"\",");
+        Check(BackupCheckpoint.KeyId(preparing)==BackupCheckpoint.KeyId(State),"preserve the chosen local key name");
         foreach(string value in new[]{"{}",State.Replace("protected-test-receipt",new string('a',BackupCheckpoint.MaxBytes)),
+            preparing.Replace("null","\"envelope\""), State.Insert(1,"\"preparing\":\"short\","), State.Insert(1,"\"preparing\":null,"),
             State.Replace("protected-test-receipt",""),State.Insert(1,"\"password\":\"fixture\",")})
         {
             try { BackupCheckpoint.KeyId(value); throw new Exception("malformed checkpoint accepted"); }

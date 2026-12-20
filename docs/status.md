@@ -1,17 +1,28 @@
 # NoTFS alpha test results
 
-**20 December 2026 UTC · Windows 11** · [0.7.4 pre-release](https://github.com/AkumaHacai/NoTelegram-file-sync/releases/tag/v0.7.4) · [Regular channel](https://github.com/AkumaHacai/NoTelegram-file-sync/releases/latest) · [Changes](../CHANGELOG.md). Use disposable files for a first test. Keep an independent backup and recovery keys outside the source folder.
+**20 December 2026 UTC · Windows 11** · [NoTFS 0.7.4](https://github.com/AkumaHacai/NoTelegram-file-sync/releases/tag/v0.7.4) · [Regular channel](https://github.com/AkumaHacai/NoTelegram-file-sync/releases/latest) · [Changes](../CHANGELOG.md). Use disposable files for a first test. Keep an independent backup and recovery keys outside the source folder.
 
 [Getting started](../README.md) · [Руководство для Windows](desktop.md) · [Проверки на русском](#что-проверяли) · [Release checklist](release.md)
 
-## 0.7.4 pre-release checks
+## 0.7.4 release checks
 
-The Windows x64 source at `48c4296` passed 242 standard Rust tests, formatting and Clippy. The checks include seven new Windows restore tests. The earlier `9eca618` packages passed the WinUI and adapter checks and the live transfer tests below. The x64 and ARM64 builds each had 471 matching files in the MSI and ZIP.
+The final application sources passed 254 standard Rust tests on Windows x64, with five opt-in tests skipped. Formatting, Clippy, the desktop adapter and the directory copy checks passed. The earlier preview used the same version number. The checks below distinguish the last round of fixes from the earlier interruption tests.
+
+### Saved Messages and recovery checks
+
+On Windows x64 the packaged CLI and TDLib used an existing Telegram account through TG WS Proxy. The test restored two local-key backups and downloaded one matching sync fixture from three test groups. All three SHA-256 values matched the original samples. A separate build counted TDLib requests. The explicit restores made five download calls and released five temporary cache files. The login thumbnail was measured separately.
+
+- A new empty folder stayed empty on the first manual and background runs. After 60 and 120 seconds a test timer repeated the normal sync call and refreshed the listing. There were no document download requests or changes in the folder or the TDLib file cache. The test used the desktop adapter, independently of the WinUI timer.
+- With downloads enabled for a unique folder name, unrelated attachments stayed in Telegram. With downloads off, a same-name remote folder stayed remote. A synthetic local file with the same name and different bytes triggered a conflict on manual, background and single-file retries. No transfer was attempted. The name-collision test used a separate index and a guard that would block a transfer after counting it.
+- An interrupted local-key backup wrote no key before its first durable checkpoint was acknowledged. A restart reused the recorded key. The test stopped before submitting new documents. Recovery cleanup tests covered a missing parent directory and a renamed parent replaced at the original path.
+- Windows installer checks use disposable profiles on x64 and ARM64. See the [installer runs](https://github.com/AkumaHacai/NoTelegram-file-sync/actions/workflows/installer.yml) for the candidate and published packages. Explorer hydration, sudden power loss and a second independent live proxy are outside this run.
+
+### Interruption and compatibility tests
 
 | Area | How it was checked |
 | --- | --- |
 | Restart cleanup | A parent process terminated the restore worker during extraction and after a blocked rename. The next session removed the original files after the lock cleared. A replaced folder, junction, added hard link, unrelated file, truncated ticket and completed restore were all left intact. |
-| Process termination during backup | A disposable store and the Windows job journal exercised 39 stops across three key locations. After 28 stops, a manual retry completed the backup and restored the expected SHA-256. In 11 stops the process died after saving the intent but before sending. With no proof of delivery the retry stopped safely. No duplicate documents appeared. |
+| Process termination during backup | A disposable store and the Windows job journal exercised 42 stops across three key locations. After 31 stops, a manual retry completed the backup and restored the expected SHA-256. In 11 stops the process died after saving the intent but before sending. With no proof of delivery the retry stopped safely. No duplicate documents appeared. |
 | Profile compatibility | The packaged 0.7.3 library wrote a synthetic Windows profile. The 0.7.4 reader recovered the proxy, file filters, sync and backup calendars. The installer workflow repeats the test with the installed libraries on upgrades from 0.7.3 or later. |
 | Interrupted sync | A simulated timeout after acceptance left one document in the test store. Two later scans reported zero new uploads. |
 | Recurring folder backups | Lost replies for parts, wrapped keys and catalogs were simulated for all three key locations. Recovery reused confirmed parts. A multipart restore matched the original bytes. A missing reply, changed file with the same size and timestamp, corrupted part or rejected journal write could not trigger a blind resend. |
@@ -128,7 +139,9 @@ dotnet run --project desktop/tests/AdapterSmoke.csproj -c Release -- --database-
 
 ## Что проверяли
 
-**Предварительная версия 0.7.4.** На локальном стенде проверили 39 аварийных остановок во время бэкапа. В 28 случаях копия восстановилась с совпадающим SHA‑256. В остальных 11 после записи намерения отправить документ процесс завершился до отправки. Приложение сохранило квитанцию и остановило повтор до подтверждения доставки. Проверили очистку после завершения процесса, три места хранения ключа, копии из 448–450 частей и архив больше 8 ГиБ с обоими лимитами Telegram.
+**Версия 0.7.4.** На локальном стенде проверили 42 аварийные остановки во время бэкапа. В 31 случае SHA-256 восстановленного файла совпал с исходным. В остальных 11 после записи намерения отправить документ процесс завершился до отправки. Приложение сохранило квитанцию и остановило повтор до подтверждения доставки. Проверили очистку после завершения процесса, три места хранения ключа, копии из 448–450 частей и архив больше 8 ГиБ с обоими лимитами Telegram.
+
+Для финальной версии на x64 дополнительно проверили «Избранное» через TG WS Proxy. При подключении пустой папки и повторах через 60 и 120 секунд приложение не запрашивало содержимое документов. Состав и размер файлового кэша TDLib не изменились. Совпадение имени файла при разных данных привело к конфликту без перезаписи. Две резервные копии и один контрольный файл из трёх групп восстановлены с совпадением SHA-256. [Условия проверки](#saved-messages-and-recovery-checks).
 
 В трёх группах Telegram проверили обрывы связи, потерю квитанций и повтор после перезапуска. Таймер WinUI продолжил прерванную копию через 65,4 секунды. В новом процессе восстановили две копии и скачали файл синхронизации. Все три SHA‑256 совпали. В группах осталось пять тестовых документов без дублей. В сети использовали один TG WS Proxy, смену маршрута проверили на стенде. [Подробности проверки](#live-telegram-recovery-on-074)
 

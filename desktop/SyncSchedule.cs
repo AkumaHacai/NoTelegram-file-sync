@@ -58,7 +58,7 @@ public sealed partial class MainWindow
             if(CloudNative.RootIdentity(pin)!=rule.Identity || CloudNative.IsCloudPath(path))
                 throw new InvalidOperationException("Папка была заменена. Подключите её заново.");
         });
-        _connections[id]=(rule.Identity,rule.Rules);
+        _connections[id]=(rule.Identity,rule.Rules,rule.ReceiveSaved);
         _folders.Add(id,path);
         _pausedSyncReasons.Remove(id);
         if(_destination.Id==id) _comparisonFolder=path;
@@ -70,7 +70,7 @@ public sealed partial class MainWindow
         if(_syncStore==null || replacement!=null && (!replacement.Valid || replacement.Target.Id!=chat))
             throw new InvalidOperationException(SyncRuleError);
         var old=_syncRules.GetValueOrDefault(chat);
-        var changed=old?.Calendar!=replacement?.Calendar;
+        var changed=old?.Calendar!=replacement?.Calendar || old?.ReceiveSaved!=replacement?.ReceiveSaved;
         if(replacement!=null)
             replacement=replacement with {Revision=changed?Guid.NewGuid():old?.Revision};
         var updated=_syncRules.Values.Where(r=>r.Target.Id!=chat).ToList();
@@ -78,7 +78,12 @@ public sealed partial class MainWindow
         try { await _syncStore.Save(updated.ToArray()); }
         catch { throw new InvalidOperationException(SyncRuleError); }
         if(replacement==null) { _syncRules.Remove(chat); _pausedSyncReasons.Remove(chat); }
-        else _syncRules[chat]=replacement;
+        else
+        {
+            _syncRules[chat]=replacement;
+            if(_connections.TryGetValue(chat,out var active) && active.Identity==replacement.Identity)
+                _connections[chat]=(active.Identity,active.Rules,replacement.ReceiveSaved);
+        }
         UpdateScheduleClock();
         // Only a committed change supersedes the older retry. Advancing a
         // slot preserves its revision, including rules written by older builds.

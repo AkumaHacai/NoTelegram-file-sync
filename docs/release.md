@@ -30,6 +30,8 @@ Run **Check Windows installers** manually on the selected commit's branch or an 
 
 For upgrades from 0.7.3 or later, the candidate check uses the installed desktop libraries to write synthetic settings, proxy preferences and schedules before the upgrade and read them back afterwards. It uses no Telegram login.
 
+The 0.7.4 preview and the final MSI both use product version 0.7.4. The packaging script allows replacement at the same version for this release. When the preview is available under `v0.7.4` or `v0.7.4-pre.1`, the candidate workflow also installs it, upgrades it, compares the installed app and CLI with the candidate ZIP and checks the profile and Windows installer registration. The app’s update check still requires a higher version number.
+
 Packages stay on the disposable runners unless the optional one-day retention setting is selected. If retained, each architecture has a separate artifact and checksum list. Verify the commit of both runs, preserve each list and compare the extracted packages before assembling a single distribution directory. Use a matching reviewed tag for final builds.
 
 Entering an existing `vX.Y.Z` in **Published tag** instead downloads and tests that release's MSI. The same check runs after a release is published. The [workflow](../.github/workflows/installer.yml) has read-only repository access. It cannot publish a release.

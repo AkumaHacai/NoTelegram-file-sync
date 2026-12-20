@@ -77,12 +77,29 @@ public sealed partial class MainWindow
     private bool _stopping;
     private const string CatalogError="Не удалось подключить файлы чата в Проводнике.";
 
+    private CheckBox CatalogOption(StackPanel panel,string profile)
+    {
+        var option=new CheckBox { Content=Note(T("Показывать документы «Избранного» в Проводнике")),
+            IsChecked=_automation.CatalogEnabled(profile,0) };
+        panel.Children.Add(option);
+        panel.Children.Add(Note(T("Отдельный каталог NoTFS покажет значки файлов чата. При чтении любой программой файл скачается целиком. Отключение не удалит локальные копии.")));
+        return option;
+    }
+
+    private async Task SaveCatalogOption(FileAutomation actions,string profile,bool enabled)
+    {
+        if(_session==null || profile!=Profile) throw new InvalidOperationException(AccessChanged);
+        SaveAutomation(actions.WithSavedCatalog(profile,enabled));
+        if(!enabled && _catalogs.Remove(0,out var opening)) await StopCatalog(opening);
+    }
+
     private async Task IndexFiles(Target target,IReadOnlyList<DriveFile>? files)
     {
         if (_session==null || _stopping || App.Preview || App.Smoke || !target.Allowed || !ExplorerIntegration.Installed) return;
         var owner=Client;
         string profile=Profile;
         long chat=target.Id;
+        if(!_automation.CatalogEnabled(profile,chat)) return;
         bool connecting=!_catalogs.TryGetValue(chat,out var opening);
         if(opening==null)
         {
@@ -104,7 +121,8 @@ public sealed partial class MainWindow
         try
         {
             var folder=await opening;
-            if(files==null || _stopping || owner!=_client || !_catalogs.ContainsKey(chat)) return;
+            if(files==null || _stopping || owner!=_client || _catalogs.GetValueOrDefault(chat)!=opening ||
+                !_automation.CatalogEnabled(profile,chat)) return;
             await Task.Run(async ()=>
             {
                 var previous=folder.Count;
@@ -117,7 +135,7 @@ public sealed partial class MainWindow
         catch(Exception)
         {
             if(owner!=_client || _stopping) return;
-            if(opening.IsFaulted) _catalogs.Remove(chat);
+            if(opening.IsFaulted && _catalogs.GetValueOrDefault(chat)==opening) _catalogs.Remove(chat);
             if(!_linkError) Notify(CatalogError,InfoBarSeverity.Warning);
             _linkError=true;
         }
@@ -134,14 +152,19 @@ public sealed partial class MainWindow
     private async void OpenDriveFolder(object sender, RoutedEventArgs args) => await Run("Открыть папку NoTFS",async ()=>
     {
         if (App.Preview || App.Smoke) return;
-        if (!ExplorerIntegration.Installed)
+        bool install=!ExplorerIntegration.Installed;
+        if(install || _session!=null && _destination.Id==0 && !_automation.CatalogEnabled(Profile,0))
         {
             Progress.Visibility = Visibility.Collapsed;
-            var panel = new StackPanel();
+            var panel = new StackPanel {Spacing=8};
             panel.Children.Add(Note(T("Проводник покажет мои документы из Telegram. Файлы скачаются при открытии. Правки останутся на ПК.")));
-            var dialog = FolderDialog("Добавить в Проводник",panel,"Добавить в Проводник");
+            string? profile=_session==null ? null : Profile;
+            var option=profile==null ? null : CatalogOption(panel,profile);
+            var action=install ? "Добавить в Проводник" : "Открыть папку NoTFS";
+            var dialog = FolderDialog(action,panel,action);
             if (await dialog.ShowAsync() != ContentDialogResult.Primary) return;
-            ExplorerIntegration.Set(true,T("Синхронизировать с NoTFS"),T("Синхронизировать с NoTFS"));
+            if(install) ExplorerIntegration.Set(true,T("Синхронизировать с NoTFS"),T("Синхронизировать с NoTFS"));
+            if(profile!=null) await SaveCatalogOption(_automation,profile,option?.IsChecked==true);
             UpdateSettings();
         }
         if(DestinationActive) await IndexFiles(_destination,_files.ToArray());

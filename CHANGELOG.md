@@ -1,8 +1,15 @@
 # NoTFS changes
 
-## 0.7.4 · Job history and retries (pre-release)
+## 0.7.4 · Job history and retries
 
-[Download the pre-release](https://github.com/AkumaHacai/NoTelegram-file-sync/releases/tag/v0.7.4). Install it manually on Windows 11. The regular update channel stays on 0.7.3. Test with disposable files and keep a separate copy of your recovery key.
+[Download 0.7.4 for Windows 11](https://github.com/AkumaHacai/NoTelegram-file-sync/releases/tag/v0.7.4) · [Test results](docs/status.md) · [Changes since 0.7.3](https://github.com/AkumaHacai/NoTelegram-file-sync/compare/v0.7.3...v0.7.4)
+
+**Upgrading.** The app offers this release to 0.7.3 users. If you installed the 0.7.4 preview, close NoTFS and run the final MSI manually or extract the new ZIP to a fresh folder. Both builds report 0.7.4. The Windows packages are unsigned. Compare the SHA-256 of your download with the checksum list on the release page.
+
+- **Connect folder** now defaults to upload only, including schedules saved before this change. Enable downloads for a specific Saved Messages folder when connecting it or in **Settings → File settings → Folder sync**. The first download check includes older files. NoTFS checks available space for the batch before downloading.
+- Showing Saved Messages documents in File Explorer requires a separate opt-in for the current account. Turning it off keeps existing files. The separate TFS Cloud option asks before connecting the entire chat.
+- A stopped recurring backup waits for a durable checkpoint before writing a local recovery key. Recovery can continue across that checkpoint without creating a second key.
+- Restore cleanup on Windows now distinguishes a deleted stage from a moved one with a replacement parent. Only the original verified stage can be removed. Uncertain cases keep the warning.
 
 - Open **Settings → Schedule → Job history** or use the history button in the transfer queue. Select a job to see its last result, next run, counts, up to eight skipped items and the reason it stopped.
 - A temporary connection failure or an uncertain delivery can trigger up to three retries. NoTFS waits 1, 5 and 15 minutes after successive failures. **Retry** starts a check sooner. **Stop retries** leaves the next scheduled run in place. Changing the schedule cancels old retries.
@@ -13,7 +20,13 @@
 - NoTFS retries brief Windows file locks and leaves existing restore destinations intact. On the next sign-in, it checks for temporary files left by an interrupted restore. If a file is still open or its identity changed, cleanup leaves it in place.
 - Keep NoTFS open and signed in. A run interrupted by closing the app requires an explicit retry. A later regular run takes precedence over an old retry for the same job. One-off backups, database exports and temporary snapshots need a new manual operation or their next scheduled run.
 
-### Что нового в предварительной версии 0.7.4
+### Что нового в 0.7.4
+
+**Подключение папки.** По умолчанию NoTFS отправляет изменения с ПК в Telegram. Это правило действует и для старых расписаний. Чтобы получить файлы одноимённой папки, включите **Скачивать файлы этой папки из «Избранного»** при подключении или в разделе **Настройки → Работа с файлами → Синхронизация папок**. Приложение учитывает старые документы и проверяет свободное место перед загрузкой. Показ документов «Избранного» в Проводнике включается отдельно для каждого аккаунта.
+
+**Сохранность данных.** При регулярном бэкапе NoTFS сначала сохраняет квитанцию, затем записывает локальный ключ. Повтор после сбоя использует этот же ключ. При очистке после прерванного восстановления NoTFS проверяет, что нашёл именно созданную им временную папку. Если папку переместили или заменили, приложение сохранит предупреждение.
+
+**Установка.** Если у вас предварительная 0.7.4, закройте NoTFS и запустите финальный MSI вручную или распакуйте ZIP в новую папку. Оба выпуска имеют один номер, поэтому встроенная проверка пропустит обновление.
 
 Откройте **Настройки → Расписание → История заданий** или нажмите значок истории в очереди. Если передача оборвалась, проверьте причину и время повтора. При временной потере связи NoTFS делает до трёх попыток с паузами в 1, 5 и 15 минут. Можно нажать **Повторить** сразу или **Завершить повторы**, сохранив расписание.
 

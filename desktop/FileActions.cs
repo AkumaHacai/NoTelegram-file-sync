@@ -31,6 +31,24 @@ public sealed partial class MainWindow
         if(reschedule) UpdateSyncTimer();
     }
 
+    private async Task SetSavedDirection(string source,string identity,bool receive)
+    {
+        if(_transfers.Active) throw new InvalidOperationException("Дождитесь окончания операции.");
+        if(_folders.GetValueOrDefault(0)!=source || !_connections.TryGetValue(0,out var active) || active.Identity!=identity)
+            throw new InvalidOperationException(ReviewSchedule);
+        if(_syncRules.TryGetValue(0,out var rule))
+        {
+            if(rule.Source!=source || rule.Identity!=identity) throw new InvalidOperationException(ReviewSchedule);
+            await SaveSyncRule(0,rule with {ReceiveSaved=receive});
+        }
+        else
+        {
+            var target=_targets.First(t=>t.Id==0);
+            await RetireRetry(JobBinding.Sync(target,source,identity,active.Rules));
+            _connections[0]=(identity,active.Rules,receive);
+        }
+    }
+
     private Task OpenFileSettings()=>Run("Работа с файлами…",async ()=>
     {
         Progress.Visibility=Visibility.Collapsed;
@@ -52,8 +70,19 @@ public sealed partial class MainWindow
             SelectedIndex=folder!=null ? 1 : _backupsOnly ? 2 : 0};
         panel.Children.Add(section);
         var syncPanel=new StackPanel{Spacing=8};
+        var savedPath=_folders.GetValueOrDefault(0);
+        var saved=_connections.GetValueOrDefault(0);
+        CheckBox? receive=null;
+        if(savedPath!=null)
+        {
+            syncPanel.Children.Add(PathText(savedPath));
+            receive=ReceiveOption(syncPanel,0,saved.ReceiveSaved);
+        }
+        else syncPanel.Children.Add(Note(T("При подключении папки к «Избранному» по умолчанию работает только отправка. Здесь можно включить скачивание для подключённой папки.")));
         var sync=Minutes(syncPanel,"Проверять изменения по таймеру",_automation.SyncMinutes,1);
         syncPanel.Children.Add(Note(T("Этот интервал действует только для папок без своего расписания, пока открыт NoTFS.")));
+        var profile=_session==null ? null : Profile;
+        var catalog=profile==null ? null : CatalogOption(syncPanel,profile);
         var cloudPanel=new StackPanel{Spacing=8};
         ComboBox? free=null;
         if(folder!=null)
@@ -104,6 +133,9 @@ public sealed partial class MainWindow
             validation.Visibility=Visibility.Visible;
         };
         if(await settings.ShowAsync()!=ContentDialogResult.Primary) return;
+        if(profile!=null && (_session==null || profile!=Profile)) throw new InvalidOperationException(AccessChanged);
+        if(savedPath!=null && receive!=null && saved.ReceiveSaved!=(receive.IsChecked==true))
+            await SetSavedDirection(savedPath,saved.Identity,receive.IsChecked==true);
         if(folder!=null && free!=null && folder.FreeMinutes!=SelectedMinutes(free))
         {
             if(_spaces.GetValueOrDefault(chat)!=folder) throw new InvalidOperationException(AccessChanged);
@@ -112,8 +144,17 @@ public sealed partial class MainWindow
             folder.SetFreeInterval(minutes);
             ForgetBusy(chat,freeOnly:true);
         }
-        SaveAutomation(new(SelectedMinutes(sync),(BusyAction)busy.SelectedIndex,sqlite.IsChecked==true,SelectedMinutes(wait))
-            {SyncRules=syncTypes.Read(),BackupRules=backupTypes.Read(),OfferSnapshots=snapshots.IsChecked==true});
+        var actions=_automation with { SyncMinutes=SelectedMinutes(sync), Busy=(BusyAction)busy.SelectedIndex,
+            LiveSqlite=sqlite.IsChecked==true,WaitMinutes=SelectedMinutes(wait),SyncRules=syncTypes.Read(),
+            BackupRules=backupTypes.Read(),OfferSnapshots=snapshots.IsChecked==true };
+        if(profile==null) SaveAutomation(actions);
+        else
+        {
+            bool enabled=catalog?.IsChecked==true;
+            bool start=enabled && !_automation.CatalogEnabled(profile,0);
+            await SaveCatalogOption(actions,profile,enabled);
+            if(start && _destination.Id==0 && DestinationActive) await IndexFiles(_destination,_files.ToArray());
+        }
         UpdateAccount();
     });
 

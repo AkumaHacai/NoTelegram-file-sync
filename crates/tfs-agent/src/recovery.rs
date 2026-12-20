@@ -8,12 +8,12 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Seek, Write};
 use std::os::windows::{
     fs::{MetadataExt, OpenOptionsExt},
-    io::AsRawHandle,
+    io::{AsRawHandle, FromRawHandle, OwnedHandle},
 };
 use std::path::{Path, PathBuf};
 use std::ptr::{null, null_mut};
 use windows_sys::Win32::{
-    Foundation::LocalFree,
+    Foundation::{ERROR_FILE_NOT_FOUND, ERROR_INVALID_PARAMETER, INVALID_HANDLE_VALUE, LocalFree},
     Security::Cryptography::{
         CRYPT_INTEGER_BLOB, CRYPTPROTECT_UI_FORBIDDEN, CryptProtectData, CryptUnprotectData,
     },
@@ -21,7 +21,8 @@ use windows_sys::Win32::{
 };
 use zeroize::{Zeroize, Zeroizing};
 
-const MAGIC: &[u8] = b"NoTFS restore cleanup v1\0";
+const LEGACY: &[u8] = b"NoTFS restore cleanup v1\0";
+const MAGIC: &[u8] = b"NoTFS restore cleanup v2\0";
 const INVALID: &str = "restore cleanup identity mismatch";
 // Largest local snapshot plus the ancestors of a selected subtree.
 const LIMIT: usize = 200_064;
@@ -76,28 +77,39 @@ fn protect(input: &mut [u8], seal: bool) -> Result<Zeroizing<Vec<u8>>> {
     }
 }
 
-fn proof(key: &Proof, name: &str, file: &File) -> Result<Proof> {
-    let md = file.metadata()?;
-    ensure!(!os::link(&md), "{INVALID}");
+fn file_id(file: &File) -> io::Result<FILE_ID_INFO> {
     let mut id = FILE_ID_INFO::default();
-    let mut info = FILE_STANDARD_INFO::default();
-    // SAFETY: The handle stays open and each output has the requested layout.
-    unsafe {
-        if GetFileInformationByHandleEx(
+    // SAFETY: The file stays open and the output has the requested layout.
+    if unsafe {
+        GetFileInformationByHandleEx(
             file.as_raw_handle(),
             FileIdInfo,
             (&raw mut id).cast(),
             size_of_val(&id) as u32,
-        ) == 0
-            || GetFileInformationByHandleEx(
-                file.as_raw_handle(),
-                FileStandardInfo,
-                (&raw mut info).cast(),
-                size_of_val(&info) as u32,
-            ) == 0
-        {
-            return Err(io::Error::last_os_error().into());
-        }
+        )
+    } == 0
+    {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(id)
+}
+
+fn proof(key: &Proof, name: &str, file: &File) -> Result<Proof> {
+    let md = file.metadata()?;
+    ensure!(!os::link(&md), "{INVALID}");
+    let id = file_id(file)?;
+    let mut info = FILE_STANDARD_INFO::default();
+    // SAFETY: The file stays open and the output has the requested layout.
+    if unsafe {
+        GetFileInformationByHandleEx(
+            file.as_raw_handle(),
+            FileStandardInfo,
+            (&raw mut info).cast(),
+            size_of_val(&info) as u32,
+        )
+    } == 0
+    {
+        return Err(io::Error::last_os_error().into());
     }
     ensure!(
         !info.DeletePending
@@ -131,10 +143,95 @@ fn dispose(file: &File) -> Result<()> {
     Ok(())
 }
 
+// A lookup by ID is only an existence check. Never read or remove data through
+// this handle. In particular, do not follow a stage moved by the user.
+fn probe_id(volume: &File, id: FILE_ID_128) -> io::Result<()> {
+    let descriptor = FILE_ID_DESCRIPTOR {
+        dwSize: size_of::<FILE_ID_DESCRIPTOR>() as u32,
+        Type: ExtendedFileIdType,
+        Anonymous: FILE_ID_DESCRIPTOR_0 { ExtendedFileId: id },
+    };
+    // SAFETY: The volume and descriptor are live for the duration of the call.
+    let handle = unsafe {
+        OpenFileById(
+            volume.as_raw_handle(),
+            &descriptor,
+            0,
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+            null(),
+            FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
+        )
+    };
+    if handle == INVALID_HANDLE_VALUE {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: OpenFileById returned a new, valid handle owned by this scope.
+    drop(unsafe { OwnedHandle::from_raw_handle(handle) });
+    Ok(())
+}
+
+fn ntfs(volume: &File) -> bool {
+    let mut name = [0u16; 32];
+    // SAFETY: Only the filesystem name is requested, in a writable UTF-16 buffer.
+    let success = unsafe {
+        GetVolumeInformationByHandleW(
+            volume.as_raw_handle(),
+            null_mut(),
+            0,
+            null_mut(),
+            null_mut(),
+            null_mut(),
+            name.as_mut_ptr(),
+            name.len() as u32,
+        )
+    };
+    success != 0 && name[..5].iter().copied().eq("NTFS\0".encode_utf16())
+}
+
+struct Location {
+    id: FILE_ID_INFO,
+    destination: String,
+}
+
+impl Location {
+    fn capture(stage: &File, destination: &str) -> Result<Self> {
+        let mut id = file_id(stage)?;
+        // Never infer deletion from a descriptor we couldn't open while live.
+        if probe_id(stage, id.FileId).is_err() {
+            id.FileId.Identifier = [0; 16];
+        }
+        Ok(Self {
+            id,
+            destination: destination.to_owned(),
+        })
+    }
+
+    fn deleted(&self, root: &Path) -> Result<bool> {
+        let volume = os::pin(root.ancestors().last().context(INVALID)?, 0)?;
+        let disk = file_id(&volume)?;
+        // A missing disk, a different disk at the same drive letter or a
+        // filesystem without usable ID lookup cannot prove deletion.
+        ensure!(
+            self.id.FileId.Identifier != [0; 16]
+                && disk.VolumeSerialNumber == self.id.VolumeSerialNumber,
+            "{INVALID}"
+        );
+        // NTFS also reports a stale file reference as INVALID_PARAMETER. Only
+        // consider that case for a proven descriptor on a working NTFS volume.
+        let Err(error) = probe_id(&volume, self.id.FileId) else {
+            return Ok(false);
+        };
+        probe_id(&volume, disk.FileId)?;
+        Ok(error.raw_os_error() == Some(ERROR_FILE_NOT_FOUND as i32)
+            || error.raw_os_error() == Some(ERROR_INVALID_PARAMETER as i32) && ntfs(&volume))
+    }
+}
+
 pub(super) struct Ticket {
     log: File,
     key: Zeroizing<Proof>,
     stage: Proof,
+    location: Option<Location>,
     start: u64,
 }
 
@@ -150,10 +247,14 @@ fn open_log(path: &Path, new: bool) -> Result<File> {
 }
 
 impl Ticket {
-    pub fn start(profile: &Path, stage: &os::Dir) -> Result<Self> {
+    pub fn start(profile: &Path, stage: &os::Dir, dest: &Path) -> Result<Self> {
         let profile = os::Dir::open(profile)?;
         let path = stage.path().to_str().context(INVALID)?;
         let name = stage.path().file_name().context(INVALID)?;
+        let location = Location::capture(
+            stage.stage_handle(),
+            dest.file_name().and_then(|n| n.to_str()).context(INVALID)?,
+        )?;
         let mut key = Zeroizing::new([0; 32]);
         getrandom::fill(&mut *key)?;
         let stage = proof(&key, path, stage.stage_handle())?;
@@ -163,6 +264,10 @@ impl Ticket {
         plain.extend_from_slice(&stage);
         let mut write_header = || -> Result<u64> {
             plain.extend_from_slice(&proof(&key, "ticket", &log)?);
+            plain.extend_from_slice(&location.id.VolumeSerialNumber.to_le_bytes());
+            plain.extend_from_slice(&location.id.FileId.Identifier);
+            plain.extend_from_slice(location.destination.as_bytes());
+            plain.push(0);
             plain.extend_from_slice(path.as_bytes());
             let sealed = protect(&mut plain, true)?;
             ensure!(sealed.len() <= HEADER_LIMIT, "{INVALID}");
@@ -180,6 +285,7 @@ impl Ticket {
             log,
             key,
             stage,
+            location: Some(location),
             start,
         })
     }
@@ -193,12 +299,37 @@ impl Ticket {
         let mut sealed = vec![0; size];
         log.read_exact(&mut sealed)?;
         let data = protect(&mut sealed, false)?;
-        let raw = data.strip_prefix(MAGIC).context(INVALID)?;
+        let raw = data
+            .strip_prefix(MAGIC)
+            .or_else(|| data.strip_prefix(LEGACY))
+            .context(INVALID)?;
         ensure!(raw.len() > 96, "{INVALID}");
         let key = Zeroizing::new(raw[..32].try_into()?);
         let stage = raw[32..64].try_into()?;
         ensure!(proof(&key, "ticket", &log)? == raw[64..96], "{INVALID}");
-        let root = PathBuf::from(std::str::from_utf8(&raw[96..])?);
+        let (location, path_bytes) = if data.starts_with(MAGIC) {
+            let (id, names) = raw[96..].split_at_checked(24).context(INVALID)?;
+            let (destination, root) = std::str::from_utf8(names)?
+                .split_once('\0')
+                .context(INVALID)?;
+            validate_name(destination)?;
+            let id = FILE_ID_INFO {
+                VolumeSerialNumber: u64::from_le_bytes(id[..8].try_into()?),
+                FileId: FILE_ID_128 {
+                    Identifier: id[8..].try_into()?,
+                },
+            };
+            (
+                Some(Location {
+                    id,
+                    destination: destination.to_owned(),
+                }),
+                root,
+            )
+        } else {
+            (None, std::str::from_utf8(&raw[96..])?)
+        };
+        let root = PathBuf::from(path_bytes);
         ensure!(
             root.is_absolute() && root.file_name() == path.file_stem(),
             "{INVALID}"
@@ -208,6 +339,7 @@ impl Ticket {
                 log,
                 key,
                 stage,
+                location,
                 start: size as u64 + 4,
             },
             root,
@@ -254,14 +386,37 @@ impl Ticket {
 
     fn recover(path: &Path) -> Result<()> {
         let (ticket, root) = Self::load(path)?;
-        let _parent = os::Dir::open(root.parent().context(INVALID)?)?;
-        // A crash just after publication leaves a ticket with no stage.
-        // Never follow the directory to its new name.
-        if matches!(fs::symlink_metadata(&root), Err(e) if e.kind() == io::ErrorKind::NotFound) {
-            return ticket.retire();
+        let parent = root.parent().context(INVALID)?;
+        let missing = |e: &anyhow::Error| {
+            e.downcast_ref::<io::Error>()
+                .is_some_and(|e| e.kind() == io::ErrorKind::NotFound)
+        };
+        match os::Dir::open(parent) {
+            Ok(_parent) => match os::pin(&root, DELETE | FILE_LIST_DIRECTORY) {
+                Ok(guard) => return ticket.finish(&root, &guard),
+                Err(e) if missing(&e) => {
+                    // A crash between publishing and retiring the ticket is
+                    // harmless only if this exact directory was published.
+                    let location = ticket.location.as_ref().context(INVALID)?;
+                    if let Ok(dest) = os::pin(&parent.join(&location.destination), 0)
+                        && proof(&ticket.key, root.to_str().context(INVALID)?, &dest)?
+                            == ticket.stage
+                    {
+                        return ticket.retire();
+                    }
+                }
+                Err(e) => return Err(e),
+            },
+            Err(e) if missing(&e) => {}
+            Err(e) => return Err(e),
         }
-        let guard = os::pin(&root, DELETE | FILE_LIST_DIRECTORY)?;
-        ticket.finish(&root, &guard)
+        // A path disappearing is not evidence that plaintext is gone. Legacy
+        // tickets can still clear an exact stage but cannot prove deletion.
+        ensure!(
+            ticket.location.as_ref().context(INVALID)?.deleted(&root)?,
+            "{INVALID}"
+        );
+        ticket.retire()
     }
 }
 
@@ -319,5 +474,54 @@ pub(super) fn recover(profile: &Path) -> Result<()> {
         }
     }
     ensure!(!pending, "restore cleanup pending");
+    Ok(())
+}
+
+#[test]
+fn directory_id_survives_rename_but_not_deletion() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let root = temp.path().join("stage");
+    fs::create_dir(&root)?;
+    let mut location = Location::capture(&os::pin(&root, 0)?, "result")?;
+    let moved = temp.path().join("moved");
+    fs::rename(&root, &moved)?;
+    assert!(!location.deleted(&root).context("renamed")?);
+    fs::remove_dir(&moved)?;
+    assert!(location.deleted(&root).context("deleted")?);
+    location.id.VolumeSerialNumber ^= 1;
+    assert!(location.deleted(&root).is_err());
+    location.id.VolumeSerialNumber ^= 1;
+    location.id.FileId.Identifier = [0; 16];
+    assert!(location.deleted(&root).is_err());
+    Ok(())
+}
+
+#[test]
+fn legacy_receipt_waits_for_the_original_stage() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let profile = temp.path().join("profile");
+    let root = temp.path().join(".tfs-restore-legacy");
+    let moved = temp.path().join("elsewhere");
+    fs::create_dir(&profile)?;
+    fs::create_dir(&root)?;
+    let path = profile.join(".tfs-restore-legacy.dpapi");
+    let key = [42; 32];
+    {
+        let mut log = open_log(&path, true)?;
+        let name = root.to_str().context(INVALID)?;
+        let mut plain = Zeroizing::new(LEGACY.to_vec());
+        plain.extend_from_slice(&key);
+        plain.extend_from_slice(&proof(&key, name, &os::pin(&root, 0)?)?);
+        plain.extend_from_slice(&proof(&key, "ticket", &log)?);
+        plain.extend_from_slice(name.as_bytes());
+        let sealed = protect(&mut plain, true)?;
+        log.write_all(&(sealed.len() as u32).to_le_bytes())?;
+        log.write_all(&sealed)?;
+    }
+    fs::rename(&root, &moved)?;
+    assert!(recover(&profile).is_err() && path.exists());
+    fs::rename(moved, &root)?;
+    recover(&profile)?;
+    assert!(!root.exists() && !path.exists());
     Ok(())
 }

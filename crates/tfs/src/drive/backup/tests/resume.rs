@@ -38,6 +38,153 @@ impl Desktop {
 }
 
 #[test]
+fn local_key_waits_for_the_first_ack_and_recovers_before_persist() -> Result<()> {
+    let dir = tempdir()?;
+    let profile = dir.path().join("profile");
+    let writer = job(&profile)?;
+    let source = dir.path().join("docs");
+    let keys = dir.path().join("keys");
+    fs::create_dir(&source)?;
+    fs::create_dir(&keys)?;
+    fs::write(source.join("sample.txt"), b"sample")?;
+    let tag = "0123456789abcdef0123456789abcdef";
+    let path = keys.join(format!("Backup-{tag}.tfskey"));
+    let key = || key::Key::Local(path.clone());
+    let mut remote = Store::default();
+    let mut desktop = Desktop {
+        fail_write: Some(1),
+        ..Default::default()
+    };
+    assert_eq!(
+        desktop
+            .run(&writer, &mut remote, &source, key())
+            .unwrap_err()
+            .to_string(),
+        SAVE
+    );
+    assert!(desktop.state.is_none() && remote.files.is_empty());
+    assert_eq!(fs::read_dir(&keys)?.count(), 0);
+
+    // The desktop persisted the checkpoint but the process exited before its
+    // ACK reached Rust. Neither a temporary nor a final key may exist yet.
+    let plan = writer.preview(&source)?;
+    let error = writer
+        .create_with_receipts(
+            &mut remote,
+            &source,
+            key(),
+            plan["token"].as_str().unwrap(),
+            Some(json!({})),
+            &mut |event| {
+                if event["event"] == "backupCheckpoint" {
+                    assert_eq!(fs::read_dir(&keys)?.count(), 0);
+                    desktop.state = Some(event["state"].clone());
+                    anyhow::bail!("lost first ACK");
+                }
+                Ok(())
+            },
+        )
+        .unwrap_err();
+    assert_eq!(error.to_string(), SAVE);
+    let state = desktop.state.clone().unwrap();
+    assert_eq!(state["tag"], tag);
+    assert!(state["preparing"].is_string() && state["envelope"].is_null());
+    assert!(remote.files.is_empty() && !path.exists());
+    let other = key::Key::Local(keys.join("different.tfskey"));
+    assert!(desktop.run(&writer, &mut remote, &source, other).is_err());
+    desktop.state.as_mut().unwrap()["sealed"] = json!("changed");
+    assert!(desktop.run(&writer, &mut remote, &source, key()).is_err());
+    assert_eq!(fs::read_dir(&keys)?.count(), 0);
+    desktop.state = Some(state);
+    let (_, root) = desktop.run(&writer, &mut remote, &source, key())?;
+    assert_eq!(fs::read_dir(&keys)?.count(), 1);
+    assert_eq!(remote.files.len(), 2);
+    assert!(desktop.state.as_ref().unwrap().get("preparing").is_none());
+    writer.verify(&mut remote, &root, key(), &mut |_| Ok(()))?;
+    Ok(())
+}
+
+#[test]
+fn local_key_race_does_not_replace_or_adopt_an_unrelated_key() -> Result<()> {
+    let dir = tempdir()?;
+    let profile = dir.path().join("profile");
+    let writer = job(&profile)?;
+    let source = dir.path().join("docs");
+    fs::create_dir(&source)?;
+    fs::write(source.join("sample.txt"), b"sample")?;
+    let path = dir.path().join("key.tfskey");
+    let key = || key::Key::Local(path.clone());
+    let plan = writer.preview(&source)?;
+    let mut remote = Store::default();
+    let mut desktop = Desktop::default();
+    let mut foreign = String::new();
+    let result = writer.create_with_receipts(
+        &mut remote,
+        &source,
+        key(),
+        plan["token"].as_str().unwrap(),
+        Some(json!({})),
+        &mut |event| {
+            if event["event"] == "backupCheckpoint" {
+                desktop.state = Some(event["state"].clone());
+                BackupCodec::create(&path)?;
+                foreign = tfs_archive::vault_tag(&path)?;
+            }
+            Ok(())
+        },
+    );
+    assert!(result.is_err() && !foreign.is_empty());
+    assert_eq!(
+        desktop
+            .run(&writer, &mut remote, &source, key())
+            .unwrap_err()
+            .to_string(),
+        INVALID_STATE
+    );
+    assert!(remote.files.is_empty());
+    assert_eq!(tfs_archive::vault_tag(&path)?, foreign);
+    Ok(())
+}
+
+#[test]
+fn missing_local_key_after_send_never_regenerates_or_resends() -> Result<()> {
+    let dir = tempdir()?;
+    let profile = dir.path().join("profile");
+    let writer = job(&profile)?;
+    let source = dir.path().join("docs");
+    fs::create_dir(&source)?;
+    fs::write(source.join("sample.txt"), b"sample")?;
+    let path = dir.path().join("key.tfskey");
+    let key = || key::Key::Local(path.clone());
+    let mut remote = Store::default();
+    let mut desktop = Desktop {
+        fail_write: Some(3),
+        ..Default::default()
+    };
+    assert!(desktop.run(&writer, &mut remote, &source, key()).is_err());
+    assert_eq!(remote.files.len(), 1);
+    let receipt = desktop.state.clone().unwrap();
+    assert!(receipt.get("preparing").is_none());
+    let moved = dir.path().join("moved.tfskey");
+    fs::rename(&path, &moved)?;
+    assert_eq!(
+        desktop
+            .run(&writer, &mut remote, &source, key())
+            .unwrap_err()
+            .to_string(),
+        INVALID_STATE
+    );
+    assert_eq!(desktop.state.as_ref(), Some(&receipt));
+    assert_eq!(remote.files.len(), 1);
+    assert!(!path.exists());
+    fs::rename(moved, &path)?;
+    let (_, root) = desktop.run(&writer, &mut remote, &source, key())?;
+    assert_eq!(remote.files.len(), 2);
+    writer.verify(&mut remote, &root, key(), &mut |_| Ok(()))?;
+    Ok(())
+}
+
+#[test]
 fn lost_receipt_reuses_part_envelope_and_catalog_in_all_key_modes() -> Result<()> {
     for mode in ["local", "saved", "chat"] {
         let dir = tempdir()?;

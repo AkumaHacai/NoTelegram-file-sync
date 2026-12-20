@@ -150,12 +150,17 @@ internal sealed record BackupCheckpoint(string? State,Func<string,Task> Save)
     internal const int MaxBytes=180*1024;
     internal static string Read(JsonElement state)
     {
+        bool preparing=state.ValueKind==JsonValueKind.Object && state.TryGetProperty("preparing",out _);
         if(state.ValueKind!=JsonValueKind.Object || !state.TryGetProperty("tag",out var tag) ||
             !Guid.TryParseExact(tag.GetString(),"N",out _) ||
             !state.TryGetProperty("sealed",out var payload) || string.IsNullOrEmpty(payload.GetString()) ||
             !state.TryGetProperty("envelope",out var envelope) ||
             envelope.ValueKind is not (JsonValueKind.String or JsonValueKind.Null) ||
-            state.EnumerateObject().Count()!=3) throw new InvalidDataException();
+            state.EnumerateObject().Count()!=(preparing ? 4 : 3)) throw new InvalidDataException();
+        if(preparing && (envelope.ValueKind!=JsonValueKind.Null ||
+            state.GetProperty("preparing") is not {ValueKind:JsonValueKind.String} marker ||
+            marker.GetString() is not {Length:64} value || !value.All(Uri.IsHexDigit)))
+            throw new InvalidDataException();
         string raw=state.GetRawText();
         if(Encoding.UTF8.GetByteCount(raw)>MaxBytes) throw new InvalidDataException();
         return raw;
@@ -551,10 +556,11 @@ internal sealed partial class DriveClient : IDisposable
         (await RequestAsync(new { op="comparefolder",folder,chat,paths,rules=(selection??FileRules.Sync).Wire(false) })).Deserialize<Comparison>(Json)
             ?? throw new InvalidDataException();
 
-    internal async Task<SyncResult> SyncAsync(string folder,long chat,Action<SyncUpdate>? progress=null,bool repair=false,string? approval=null,string[]? retry=null,FileRules? selection=null)
+    internal async Task<SyncResult> SyncAsync(string folder,long chat,Action<SyncUpdate>? progress=null,bool repair=false,string? approval=null,string[]? retry=null,FileRules? selection=null,bool receive=false)
     {
         var rules=(selection??FileRules.Sync).Wire(false);
-        return ReadSync(await RequestAsync(new {op="sync",folder,chat,repair,approval,retry,rules},progress:progress ?? (_=>{})));
+        receive=receive && chat==0 && retry==null;
+        return ReadSync(await RequestAsync(new {op="sync",folder,chat,repair,approval,retry,rules,receive},progress:progress ?? (_=>{})));
     }
 
     private static SyncResult ReadSync(JsonElement response)

@@ -105,7 +105,15 @@ pub(super) enum Publication {
 }
 
 impl Key {
-    pub(super) fn prepare(self, folder: &Path) -> Result<(BackupCodec, String, Publication)> {
+    pub(super) fn prepare(
+        self,
+        folder: &Path,
+    ) -> Result<(
+        BackupCodec,
+        String,
+        Publication,
+        Option<tfs_archive::PendingKey>,
+    )> {
         match self {
             Key::Local(path) => {
                 let key = files::selection(&path).context(KEY)?;
@@ -114,22 +122,22 @@ impl Key {
                     !paths::overlaps(folder, &key) && !key.try_exists()?,
                     "{KEY}"
                 );
-                let codec = BackupCodec::create(&key).context(KEY)?;
+                let (codec, pending) = BackupCodec::prepare(&key).context(KEY)?;
                 let tag = match key
                     .file_stem()
                     .and_then(|s| s.to_str())
                     .and_then(|s| s.strip_prefix("Backup-"))
                 {
                     Some(id) if valid_tag(id) => id.to_owned(),
-                    _ => tfs_archive::vault_tag(&key)?,
+                    _ => pending.tag(),
                 };
-                Ok((codec, tag, Publication::Local(key)))
+                Ok((codec, tag, Publication::Local(key), Some(pending)))
             }
             Key::Cloud { saved, password } => {
                 let (codec, name, bytes) =
                     BackupCodec::create_wrapped(&password).context(UPLOAD)?;
                 let tag = tag(&name, ".tfswrapped")?.to_owned();
-                Ok((codec, tag, Publication::Cloud { saved, name, bytes }))
+                Ok((codec, tag, Publication::Cloud { saved, name, bytes }, None))
             }
         }
     }

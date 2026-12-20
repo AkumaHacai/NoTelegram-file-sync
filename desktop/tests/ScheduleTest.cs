@@ -79,6 +79,15 @@ internal static class ScheduleTest
         var loaded=(await syncs.Read()).Single();
         var resumed=now.AddDays(20);
         Check(loaded==sync && loaded.DueAt<resumed && loaded.Next(resumed).DueAt>resumed,"coalesce missed scans");
+        var saved=sync with { Target=new(0,"Saved","saved") };
+        var legacySaved=System.Text.Json.JsonSerializer.SerializeToNode(saved)!.AsObject();
+        legacySaved.Remove("ReceiveSaved");
+        Check(System.Text.Json.JsonSerializer.Deserialize<SyncRule>(legacySaved) is {Valid:true,ReceiveSaved:false},
+            "legacy schedules upload only");
+        Check(!(sync with {ReceiveSaved=true}).Valid,"groups cannot receive");
+        await syncs.Save([saved with {ReceiveSaved=true}]);
+        var enabled=(await syncs.Read()).Single();
+        Check(enabled.Valid && enabled.Next(resumed).ReceiveSaved,"scheduled receive requires persisted consent");
         Check((await new WorkJournal<SyncRule>(storage,"other-account","sync-schedules").Read()).Length==0,"account separation");
         await syncs.Save([]);
         Check((await syncs.Read()).Length==0,"stop persists");

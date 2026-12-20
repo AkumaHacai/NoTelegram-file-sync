@@ -127,6 +127,7 @@ public sealed partial class MainWindow
         {
             menu.Items.Add(new MenuFlyoutSeparator());
             var rule=_syncRules.GetValueOrDefault(_destination.Id);
+            menu.Items.Add(new MenuFlyoutItem{Text=SyncDirection(_connections.GetValueOrDefault(_destination.Id).ReceiveSaved),IsEnabled=false});
             menu.Items.Add(new MenuFlyoutItem{Text=rule==null ? SyncFrequency() : CalendarLabel(rule.Calendar),IsEnabled=false});
             AddMenu(menu,"Синхронизировать сейчас",()=>Run("Проверить изменения",()=>Reconcile(true)));
             AddMenu(menu,ScheduleTitle,()=>Run(ScheduleTitle,()=>EditSchedule(new(_destination,path,rule))),

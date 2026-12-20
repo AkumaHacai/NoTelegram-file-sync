@@ -98,6 +98,52 @@ fn restart_cleans_after_crash_before_commit_and_after_blocked_rename() -> Result
     Ok(())
 }
 
+// Keep the crash fixture's profile outside the restore parent during recovery.
+fn interrupted_parent(base: &Path) -> Result<(PathBuf, PathBuf, PathBuf)> {
+    let parent = base.join("original");
+    let profile = base.join("profile");
+    fs::create_dir(&parent)?;
+    let stage = interrupt(&parent, false)?;
+    fs::rename(parent.join("profile"), &profile)?;
+    Ok((parent, stage, profile))
+}
+
+fn check_parent_move(recreate: bool) -> Result<()> {
+    let temp = tempdir()?;
+    let (root, stage, profile) = interrupted_parent(temp.path())?;
+    let other = temp.path().join("moved");
+    fs::rename(&root, &other)?;
+    if recreate {
+        fs::create_dir(&root)?;
+        fs::write(root.join("unrelated"), b"keep")?;
+    }
+    assert!(Restore::recover_pending(&profile).is_err());
+    assert_eq!(fs::read_dir(&profile)?.count(), 1);
+    let sample = other
+        .join(stage.file_name().unwrap())
+        .join("документы/open");
+    assert_eq!(fs::read(&sample)?, b"sample");
+    if recreate {
+        assert_eq!(fs::read(root.join("unrelated"))?, b"keep");
+        fs::rename(&root, temp.path().join("replacement"))?;
+    }
+    fs::rename(&other, &root)?;
+    Restore::recover_pending(&profile)?;
+    assert!(!stage.exists());
+    assert_eq!(fs::read_dir(&profile)?.count(), 0);
+    Ok(())
+}
+
+#[test]
+fn restart_parent_move_and_return() -> Result<()> {
+    check_parent_move(false)
+}
+
+#[test]
+fn restart_parent_move_recreate_and_return() -> Result<()> {
+    check_parent_move(true)
+}
+
 #[test]
 fn restart_preserves_published_files_if_the_ticket_outlived_the_rename() -> Result<()> {
     let temp = tempdir()?;
@@ -208,5 +254,35 @@ fn a_damaged_ticket_cannot_authorize_deletion() -> Result<()> {
     fs::write(receipt, bytes)?;
     assert!(Restore::recover_pending(&profile).is_err());
     assert_eq!(fs::read(stage.join("документы/open"))?, b"sample");
+    Ok(())
+}
+
+#[test]
+fn restart_retires_a_ticket_after_the_restore_parent_was_deleted() -> Result<()> {
+    let temp = tempdir()?;
+    let (parent, _, profile) = interrupted_parent(temp.path())?;
+    assert_eq!(fs::read_dir(&profile)?.count(), 1);
+    fs::remove_dir_all(parent)?;
+    Restore::recover_pending(&profile)?;
+    assert_eq!(fs::read_dir(&profile)?.count(), 0);
+    Ok(())
+}
+
+#[test]
+fn restart_never_mistakes_a_different_destination_for_publication() -> Result<()> {
+    let temp = tempdir()?;
+    let (parent, stage, profile) = interrupted_parent(temp.path())?;
+    let moved = parent.join("renamed");
+    let unrelated = parent.join("result");
+    fs::rename(&stage, &moved)?;
+    fs::create_dir(&unrelated)?;
+    fs::write(unrelated.join("keep"), b"unrelated")?;
+    assert!(Restore::recover_pending(&profile).is_err());
+    assert_eq!(fs::read_dir(&profile)?.count(), 1);
+    assert_eq!(fs::read(moved.join("документы/open"))?, b"sample");
+    fs::rename(moved, &stage)?;
+    Restore::recover_pending(&profile)?;
+    assert!(!stage.exists());
+    assert_eq!(fs::read(unrelated.join("keep"))?, b"unrelated");
     Ok(())
 }

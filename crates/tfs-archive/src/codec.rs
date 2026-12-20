@@ -4,7 +4,8 @@ use anyhow::{Context, Result, anyhow, bail, ensure};
 use zstd::bulk::{Compressor, Decompressor};
 
 use super::{
-    BLOCK_SIZE, Keys, MAX_MANIFEST, OVERHEAD, Object, hex, load_recovery, prepare_key, publish,
+    BLOCK_SIZE, Keys, MAX_MANIFEST, OVERHEAD, Object, RecoveryKey, generate_key, hex,
+    load_recovery, publish, recovery_tag, write_key,
 };
 
 const RAW: u8 = 0;
@@ -74,6 +75,25 @@ fn check_extension(key: &Path) -> Result<()> {
     Ok(())
 }
 
+/// A local key kept only in zeroizing memory until its owner confirms the
+/// checkpoint. Dropping it leaves neither a final key nor a temporary file.
+#[must_use]
+pub struct PendingKey {
+    path: std::path::PathBuf,
+    recovery: RecoveryKey,
+}
+
+impl PendingKey {
+    pub fn tag(&self) -> String {
+        recovery_tag(&self.recovery)
+    }
+
+    pub fn persist(self) -> Result<()> {
+        let secret = write_key(&self.path, &self.recovery)?;
+        publish(secret, &self.path).context("сбой записи ключа восстановления")
+    }
+}
+
 impl BackupCodec {
     pub(super) fn new(keys: Keys) -> Result<Self> {
         Ok(Self {
@@ -84,11 +104,24 @@ impl BackupCodec {
 
     /// Atomically create a new unwrapped recovery key. Never send it with the backup.
     pub fn create(key: &Path) -> Result<Self> {
-        check_extension(key)?;
-        let (keys, secret) = prepare_key(key)?;
-        let codec = Self::new(keys)?;
-        publish(secret, key).context("сбой записи ключа восстановления")?;
+        let (codec, pending) = Self::prepare(key)?;
+        pending.persist()?;
         Ok(codec)
+    }
+
+    /// Prepare a key for a resumable backup. Persist it before sending any bytes.
+    pub fn prepare(key: &Path) -> Result<(Self, PendingKey)> {
+        check_extension(key)?;
+        ensure!(!key.try_exists()?, "файл ключа уже существует");
+        let recovery = generate_key()?;
+        let codec = Self::new(Keys::from_key(&recovery)?)?;
+        Ok((
+            codec,
+            PendingKey {
+                path: key.to_owned(),
+                recovery,
+            },
+        ))
     }
 
     /// Validate the key file. Authenticating the catalog establishes that it matches.

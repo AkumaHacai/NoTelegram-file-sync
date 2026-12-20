@@ -46,6 +46,7 @@ public sealed partial class MainWindow
             backup.Hours==0 ? T("Повторить") : T("Каждые {0} ч",backup.Hours);
         bool paused=Paused(item);
         if(backup!=null) when+="   "+T("Ключ ({0})",ModeText(backup.Mode));
+        else when+="   "+SyncDirection(item.Sync?.ReceiveSaved??_connections.GetValueOrDefault(item.Target.Id).ReceiveSaved);
         row.Children.Add(Note(when));
         if(paused) row.Children.Add(Note(PauseReason(item),true));
         else if(NextCheck(item) is {} due) row.Children.Add(Note(DueText(due)));
@@ -133,6 +134,8 @@ public sealed partial class MainWindow
         Progress.Visibility=Visibility.Collapsed;
         var panel=ScheduleDetails(item);
         var backup=item.Backup;
+        var receive=backup==null ? ReceiveOption(panel,item.Target.Id,
+            item.Sync?.ReceiveSaved??_connections.GetValueOrDefault(item.Target.Id).ReceiveSaved) : null;
         var editor=new ScheduleEditor(backup!=null,true,item.Sync?.Calendar??backup?.Calendar,backup?.Hours??0);
         panel.Children.Add(editor.Panel);
         if(backup==null) panel.Children.Add(Note(T(item.Target.Id==0 ? SyncResumeNote : CalendarSyncNote)));
@@ -173,7 +176,8 @@ public sealed partial class MainWindow
         if(editor.Calendar is not {} calendar || _syncRules.GetValueOrDefault(id)!=item.Sync)
             throw new InvalidOperationException(SyncRuleError);
         bool paused=!_folders.ContainsKey(id);
-        if(!paused && item.Sync?.Calendar==calendar) return;
+        bool receiveSaved=receive?.IsChecked==true;
+        if(!paused && item.Sync?.Calendar==calendar && item.Sync.ReceiveSaved==receiveSaved) return;
         if(paused && item.Sync is {} saved)
         {
             if(id<0) await WarmDirectory(Client);
@@ -185,8 +189,9 @@ public sealed partial class MainWindow
                 throw new InvalidOperationException(ReviewSchedule);
             using var pin=CloudNative.LockRoot(item.Source);
             if(CloudNative.RootIdentity(pin)!=connection.Identity) throw new InvalidOperationException(ReviewSchedule);
+            var due=!paused && item.Sync?.Calendar==calendar ? item.Sync.Due : calendar.Next(now);
             var next=new SyncRule(item.Target,item.Source,connection.Identity,connection.Rules,calendar,
-                calendar.Next(now),item.Sync?.ApprovedState??"known");
+                due,item.Sync?.ApprovedState??"known") {ReceiveSaved=receiveSaved};
             await SaveSyncRule(id,next);
             Notify(NextLabel(next.DueAt));
         }

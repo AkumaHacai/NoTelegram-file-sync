@@ -91,6 +91,7 @@ public sealed partial class MainWindow
                 panel.Children.Add(Note(Destination(target),true));
                 panel.Children.Add(PathText(entry.Root));
                 panel.Children.Add(Note(T("В очереди остались занятые файлы. Возобновить синхронизацию всей папки с этим чатом?")));
+                var receive=ReceiveOption(panel,entry.Chat);
                 ShowSelection(panel,entry.Rules);
                 panel.Children.Add(Note(SyncFrequency()));
                 Progress.Visibility=Visibility.Collapsed;
@@ -98,7 +99,7 @@ public sealed partial class MainWindow
                 if(await dialog.ShowAsync()!=ContentDialogResult.Primary) continue;
                 await Task.Run(()=>CloudFolder.RequireLocalSource(entry.Root));
                 if(await Client.FolderStatusAsync(entry.Root,entry.Chat)!="known") throw new InvalidOperationException(AccessChanged);
-                _connections[entry.Chat]=(entry.Identity,entry.Rules);
+                _connections[entry.Chat]=(entry.Identity,entry.Rules,receive?.IsChecked==true);
                 _folders.Add(entry.Chat,entry.Root);
                 if(_destination.Id==entry.Chat) _comparisonFolder=entry.Root;
                 AttachWaits(target,entry.Root,null);

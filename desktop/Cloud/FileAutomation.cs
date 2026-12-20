@@ -26,6 +26,12 @@ internal sealed record FileRules(bool Scripts=false,bool Programs=false,bool Dot
 internal sealed record FileAutomation(int SyncMinutes=1,BusyAction Busy=BusyAction.Ask,bool LiveSqlite=false,int WaitMinutes=0)
 {
     public bool OfferSnapshots {get;init;}
+    public string? SavedCatalogProfile {get;init;}
+    internal bool CatalogEnabled(string profile,long chat)=>chat!=0 || SavedCatalogProfile==profile;
+    internal FileAutomation WithSavedCatalog(string profile,bool enabled)=>this with
+    {
+        SavedCatalogProfile=enabled ? profile : SavedCatalogProfile==profile ? null : SavedCatalogProfile
+    };
     public FileRules SyncRules {get;init;}=FileRules.Sync;
     public FileRules BackupRules {get;init;}=FileRules.Backup;
     private bool Valid=>ValidInterval(SyncMinutes) && ValidInterval(WaitMinutes) && Enum.IsDefined(Busy) &&

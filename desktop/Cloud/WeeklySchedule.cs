@@ -41,8 +41,10 @@ internal sealed record SyncRule(Target Target,string Source,string Identity,File
     WeeklySchedule Calendar,DateTimeOffset Due,string ApprovedState)
 {
     public Guid? Revision {get;init;}
+    // Older schedules never asked for permission to populate a local folder.
+    public bool ReceiveSaved {get;init;}
     internal bool Valid=>Target?.Allowed==true && !string.IsNullOrEmpty(Source) && Path.IsPathFullyQualified(Source) &&
-        !string.IsNullOrEmpty(Identity) && Rules?.Valid(false)==true && Calendar?.Valid==true &&
+        (!ReceiveSaved || Target.Id==0) && !string.IsNullOrEmpty(Identity) && Rules?.Valid(false)==true && Calendar?.Valid==true &&
         (ApprovedState is "new" or "shared" or "existing" or "known") &&
         Due!=default && Calendar.Includes(Due.DayOfWeek);
     internal DateTimeOffset DueAt=>Calendar.DueAt(Due);

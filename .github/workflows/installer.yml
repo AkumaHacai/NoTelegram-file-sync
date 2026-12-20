@@ -71,10 +71,10 @@ jobs:
               throw "Checksum mismatch for $name"
             }
           }
-          function Save-NoTFSRelease([string]$tag, [string]$folder) {
-            gh release download $tag --repo "$env:GITHUB_REPOSITORY" -D $folder -p "NoTFS-$($tag.Substring(1))-win-$env:ARCH.msi" -p SHA256SUMS.txt
+          function Save-NoTFSRelease([string]$tag, [string]$folder, [string]$productVersion=$tag.Substring(1)) {
+            gh release download $tag --repo "$env:GITHUB_REPOSITORY" -D $folder -p "NoTFS-$productVersion-win-$env:ARCH.msi" -p SHA256SUMS.txt
             if ($LASTEXITCODE) { throw 'Cannot download installer' }
-            Confirm-NoTFSFile "$folder/NoTFS-$($tag.Substring(1))-win-$env:ARCH.msi"
+            Confirm-NoTFSFile "$folder/NoTFS-$productVersion-win-$env:ARCH.msi"
           }
           if ($env:TAG) {
             $version = $env:TAG.Substring(1)
@@ -84,11 +84,15 @@ jobs:
             Confirm-NoTFSFile "current/NoTFS-$version-win-$env:ARCH.msi"
             Confirm-NoTFSFile "current/NoTFS-$version-win-$env:ARCH.zip"
           }
-          $releases = gh release list --repo "$env:GITHUB_REPOSITORY" --exclude-drafts --exclude-pre-releases --json tagName | ConvertFrom-Json
+          $releases = gh release list --repo "$env:GITHUB_REPOSITORY" --exclude-drafts --json tagName,isPrerelease | ConvertFrom-Json
           if ($LASTEXITCODE) { throw 'Cannot list releases' }
-          $older = $releases.tagName | Where-Object { $_ -cmatch '^v[0-9]+\.[0-9]+\.[0-9]+$' -and [version]$_.Substring(1) -lt [version]$version } |
+          $older = ($releases | Where-Object { !$_.isPrerelease }).tagName | Where-Object { $_ -cmatch '^v[0-9]+\.[0-9]+\.[0-9]+$' -and [version]$_.Substring(1) -lt [version]$version } |
             Sort-Object { [version]$_.Substring(1) } -Descending | Select-Object -First 1
           if ($older) { Save-NoTFSRelease $older previous }
+          if (!$env:TAG -and $version -eq '0.7.4') {
+            $preview = $releases | Where-Object { $_.isPrerelease -and $_.tagName -cin @("v$version","v$version-pre.1") } | Select-Object -First 1
+            if ($preview) { Save-NoTFSRelease $preview.tagName preview $version }
+          }
       - name: Test portable startup, installation, upgrade and removal without an account
         run: |
           $msi = (Get-Item current/*.msi).FullName
@@ -143,6 +147,27 @@ jobs:
             Invoke-NoTFSInstaller i
             try { Confirm-NoTFSApp $app } finally { Invoke-NoTFSInstaller x }
             if (Test-Path "$app\TfsDesktop.exe") { throw 'Clean uninstall failed' }
+          }
+          if (Test-Path preview/*.msi) {
+            Invoke-NoTFSInstaller i (Get-Item preview/*.msi).FullName
+            $previewVersion = [Reflection.AssemblyName]::GetAssemblyName("$app\TfsDesktop.dll").Version.ToString(3)
+            $store = Join-Path $env:RUNNER_TEMP 'NoTFS-preview-settings'
+            dotnet run --project tools/upgrade/Upgrade.csproj -c Release -- seed $app $store $previewVersion
+            if ($LASTEXITCODE) { throw 'Could not seed the preview profile' }
+            Invoke-NoTFSInstaller i $msi
+            try {
+              Confirm-NoTFSApp $app
+              foreach ($file in 'TfsDesktop.dll','tfs.exe') {
+                if ((Get-FileHash "$app\$file").Hash -ne (Get-FileHash "portable\$file").Hash) { throw "Preview file remains: $file" }
+              }
+              $entries = @(Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*' |
+                Where-Object { $_.DisplayName -eq 'NoTFS' -and $_.WindowsInstaller -eq 1 })
+              if ($entries.Count -ne 1) { throw "Expected a single NoTFS installation, found $($entries.Count)" }
+              dotnet run --project tools/upgrade/Upgrade.csproj -c Release --no-build -- check $app $store $previewVersion
+              if ($LASTEXITCODE) { throw 'Upgrade changed the preview profile' }
+              Write-Host "PASS same-version preview upgrade on $env:ARCH"
+            } finally { Invoke-NoTFSInstaller x }
+            if (Test-Path "$app\TfsDesktop.exe") { throw 'Preview upgrade uninstall failed' }
           }
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: env.TAG == '' && inputs.keep_packages

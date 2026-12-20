@@ -11,7 +11,7 @@ use std::io::{BufWriter, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, ensure};
-pub use codec::{BACKUP_CATALOG_OVERHEAD, BACKUP_OVERHEAD, BackupCodec};
+pub use codec::{BACKUP_CATALOG_OVERHEAD, BACKUP_OVERHEAD, BackupCodec, PendingKey};
 use crypto::{Keys, OVERHEAD, Object, RecoveryKey, generate_key};
 use serde::{Deserialize, Serialize};
 use tempfile::NamedTempFile;
@@ -176,10 +176,8 @@ fn publish(file: NamedTempFile, path: &Path) -> Result<()> {
     Ok(())
 }
 
-fn prepare_key(key: &Path) -> Result<(Keys, NamedTempFile)> {
+fn write_key(key: &Path, recovery: &RecoveryKey) -> Result<NamedTempFile> {
     ensure!(!key.try_exists()?, "файл ключа уже существует");
-    let recovery = generate_key()?;
-    let keys = Keys::from_key(&recovery)?;
     let parent = key.parent().context("не указан файл ключа")?;
     let parent = if parent.as_os_str().is_empty() {
         Path::new(".")
@@ -191,14 +189,17 @@ fn prepare_key(key: &Path) -> Result<(Keys, NamedTempFile)> {
         .context("не удалось ограничить доступ к ключу. Выберите закрытую папку на NTFS")?;
     #[cfg(not(windows))]
     let mut secret = NamedTempFile::new_in(parent)?;
-    secret.write_all(&*recovery)?;
-    Ok((keys, secret))
+    secret.write_all(&**recovery)?;
+    Ok(secret)
 }
 
 /// Create a new repository and a portable, unwrapped recovery key.
 /// Store the key separately in a directory restricted to the owner.
 pub fn init(repo: &Path, key: &Path) -> Result<()> {
-    let (keys, secret) = prepare_key(key)?;
+    let recovery = generate_key()?;
+    let keys = Keys::from_key(&recovery)?;
+    let secret = write_key(key, &recovery)?;
+    drop(recovery);
     let mut header = Vec::new();
     keys.seal(Object::Header, &mut header)?;
     fs::create_dir(repo).context("не удалось создать новый архив")?;

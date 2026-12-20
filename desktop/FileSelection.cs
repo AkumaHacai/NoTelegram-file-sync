@@ -5,7 +5,7 @@ namespace TfsDesktop;
 
 public sealed partial class MainWindow
 {
-    private readonly Dictionary<long,(string Identity,FileRules Rules)> _connections=[];
+    private readonly Dictionary<long,(string Identity,FileRules Rules,bool ReceiveSaved)> _connections=[];
     private FileRules SyncRules(long id)=>_connections.TryGetValue(id,out var connection)?connection.Rules:_automation.SyncRules;
 
     private sealed class RuleEditor

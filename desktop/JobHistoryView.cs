@@ -38,7 +38,7 @@ public sealed partial class MainWindow
         JobReason.Stopped=>"Задание остановлено до подтверждения результата.",
         JobReason.Export=>DatabaseSource.Failed,
         JobReason.Throttled=>"Telegram ограничил частоту запросов. Повторите позже.",
-        JobReason.Space=>"Недостаточно места для временной копии. Освободите место на системном диске.",
+        JobReason.Space=>"Недостаточно места. Проверьте свободное место на диске с папкой и на системном диске.",
         _=>"Не удалось выполнить операцию. Повторите попытку."
     });
 

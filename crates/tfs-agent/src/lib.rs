@@ -251,7 +251,7 @@ impl Restore {
         #[cfg(windows)]
         {
             let mut work = work;
-            work.ticket = Some(recovery::Ticket::start(profile, &work.stage)?);
+            work.ticket = Some(recovery::Ticket::start(profile, &work.stage, &work.dest)?);
             // From this point on, never recursively delete by pathname.
             if let Some(cleanup) = work.cleanup.take() {
                 let _ = cleanup.keep();

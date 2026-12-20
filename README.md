@@ -6,11 +6,13 @@
 
 NoTFS connects a folder on your PC to **Saved Messages**, a group you administer or a private channel you manage. Sync changes on weekdays, make an encrypted backup every evening or open files on demand in File Explorer.
 
-**Windows 11 x64 and ARM64 · Alpha · Apache-2.0**
+**Windows 11 x64 and ARM64 · NoTFS 0.7.4 · Apache-2.0**
 
 [Download MSI or ZIP](https://github.com/AkumaHacai/NoTelegram-file-sync/releases/latest) · [Get started](#get-started) · [Schedule](#schedule-sync-and-backups) · [Proxy](#connect-through-a-proxy) · [Restore a backup](#restore-a-backup) · [Test results](docs/status.md) · [Roadmap](ROADMAP.md)
 
-**[Try the 0.7.4 pre-release](https://github.com/AkumaHacai/NoTelegram-file-sync/releases/tag/v0.7.4)** · See why a job stopped, check the retry time and resume a folder backup. Install this build manually. The walkthrough uses sample files.
+**[What’s new in 0.7.4](https://github.com/AkumaHacai/NoTelegram-file-sync/releases/tag/v0.7.4)** · **Connect folder** now uploads changes from your PC by default. You can turn on downloads for a matching folder in Saved Messages. Job history shows what stopped and when NoTFS will try again.
+
+[MSI x64](https://github.com/AkumaHacai/NoTelegram-file-sync/releases/download/v0.7.4/NoTFS-0.7.4-win-x64.msi) · [MSI ARM64](https://github.com/AkumaHacai/NoTelegram-file-sync/releases/download/v0.7.4/NoTFS-0.7.4-win-arm64.msi) · [ZIP x64](https://github.com/AkumaHacai/NoTelegram-file-sync/releases/download/v0.7.4/NoTFS-0.7.4-win-x64.zip) · [ZIP ARM64](https://github.com/AkumaHacai/NoTelegram-file-sync/releases/download/v0.7.4/NoTFS-0.7.4-win-arm64.zip) · [SHA-256](https://github.com/AkumaHacai/NoTelegram-file-sync/releases/download/v0.7.4/SHA256SUMS.txt)
 
 > Start with copies of a few files. Keep an independent backup. NoTFS is an unofficial client that uses the Telegram API. Signing in grants it access to your account. **Only the Backups feature encrypts files before upload.** Chat members can read ordinary uploads, synced files and their relative paths.
 
@@ -42,7 +44,9 @@ Keep NoTFS open and signed in. After sleep or a restart, each overdue job runs o
 
 ![Set Documents to sync Monday through Friday at 09:30 and keep its encrypted daily backup at 21:00.](brand/folder-schedule.gif)
 
-**In the 0.7.4 pre-release** · Open **Settings → Schedule → Job history** to see why a run stopped, which files were skipped and when the next attempt is due. Select **Retry** to check an interrupted sync or recurring folder backup. [How retries work](CHANGELOG.md#074--job-history-and-retries-pre-release)
+Open **Settings → Schedule → Job history** to see why a run stopped, which files were skipped and when the next attempt is due. Select **Retry** to check an interrupted sync or recurring folder backup. [How retries work](CHANGELOG.md#074--job-history-and-retries)
+
+After a minute without progress, NoTFS stops the transfer attempt. Temporary connection failures can trigger three retries with delays of 1, 5 and 15 minutes. Keep NoTFS open. If you quit during a transfer, sign in again and select **Retry**.
 
 ## Connect through a proxy
 
@@ -69,7 +73,9 @@ Windows protects the saved settings for your user account. NoTFS leaves Telegram
 
 *NoTFS downloads each uploaded file again and compares it with the original before freeing space. Keep the app running for on-demand downloads. A preview or a search indexer can trigger a full download.*
 
-**Sync limits.** One active folder per chat. Groups and channels receive uploads only. Saved Messages can also fetch missing files from your own matching NoTFS folder. Existing local files are preserved. Folders without a schedule use the shared timer, set to one minute by default, and need reconnecting after you close the app. Scheduled folders and space-saving folders reconnect when you sign back in to the same account. Changes from another PC do not automatically appear in space-saving folders.
+**Does Connect folder download the whole chat?** No. The default is **Upload only**. NoTFS can display a list of documents from the whole chat. To receive files, select **Download this folder’s files from Saved Messages** when connecting or under **Settings → File settings → Folder sync**. This can fetch older and new documents from your own NoTFS folder of the same name. Ordinary chat attachments are skipped. Existing local files are preserved. NoTFS checks free space before downloading a batch. If a send confirmation is missing, it may temporarily fetch the matching file to verify delivery.
+
+**Sync limits.** One active folder per chat. Groups, channels and schedules from older builds start in upload-only mode. Only Saved Messages supports downloads through folder sync. Folders without a schedule use the shared timer, set to one minute by default, and need reconnecting after you close the app. Scheduled folders and space-saving folders reconnect when you sign back in to the same account. Changes from another PC do not automatically appear in space-saving folders.
 
 **Free up space or disconnect.** To reclaim space again, choose **Cloud connected → Keep files online only… → Free up space**. Delete can lose unsent edits. To stop using on-demand files, choose **Cloud connected → Disconnect folder → Download and disconnect**. Wait for completion and open the local copies before uninstalling. Verification and rehydration use network traffic.
 
@@ -87,6 +93,8 @@ Sign in, choose **Restore folders** and select the chat, author and folders. Ena
 
 Optional **Settings → Add to File Explorer** adds a sidebar entry and a **Sync with NoTFS** context menu command. Edits made in the sidebar’s document browser stay on your PC. Use the connected folder to send changes.
 
+To browse Saved Messages in Explorer, separately enable **Show Saved Messages documents in File Explorer** under Folder sync. It is off by default. Icons show logical file sizes. Any app that reads a file can trigger a full download. Turning the option off keeps local copies.
+
 ## Restore a backup
 
 1. **Before backing up**, choose **Settings → Backup keys**. Each run creates a new key. Keep local `.tfskey` files separately. If you store a protected key in Telegram, keep the `.tfswrapped` message and save the backup password elsewhere.
@@ -97,11 +105,15 @@ A missing part, key or chat can prevent recovery. The maintainer [restored backu
 
 Select **Verify recovery after upload** to download and check the archive again. For a full recovery test, restore it into a new folder and compare the files. [Live Windows x64 test](docs/status.md#live-telegram-test)
 
+Recurring backups save a checkpoint before writing a local key. A retry reuses the key and checks previously sent parts. Large backups now use smaller receipts. After an interrupted restore, NoTFS checks temporary files at the next sign-in and leaves anything it cannot identify in place.
+
 ![Select a snapshot in Backups, choose Restore, enter the backup password and select a parent folder.](brand/restore-backup.gif)
 
 *This example uses a protected key in Saved Messages. For a local key, select the matching .tfskey file instead. NoTFS restores into a new folder.*
 
 ## Updates and development
+
+**Updating to 0.7.4.** Use the built-in update check from 0.7.3. If you installed the 0.7.4 preview, close NoTFS and run the new MSI manually or extract the new ZIP to a fresh folder. The updater only offers higher version numbers. Existing schedules start in upload-only mode. Review the download option for your Saved Messages folder.
 
 **Upgrading from 0.7.0?** Look for NoTFS in the Start menu. This is the new name for NotTelegram File Sync. Your existing profile, earlier backups and interval-based jobs carry over. Before going back to 0.7.0 or 0.7.1, switch calendar backups to hourly intervals or remove those jobs in 0.7.3. Those older versions cannot read a backup schedule containing fixed times and may connect directly.
 

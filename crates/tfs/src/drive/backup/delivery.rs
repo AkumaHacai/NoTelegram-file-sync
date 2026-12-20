@@ -174,6 +174,34 @@ struct State {
     tag: String,
     envelope: Option<String>,
     sealed: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    preparing: Option<String>,
+}
+
+impl State {
+    // Only the very first local checkpoint can precede key publication. Bind
+    // this marker to the exact job, path and sealed empty book. The desktop
+    // protects the entire receipt; no key bytes or key path cross the pipe here.
+    fn reservation(&self, plan: &Plan, path: &Path) -> Result<String> {
+        let fields = (&plan.binding, path, &self.tag, &self.sealed);
+        Ok(blake3::hash(&serde_json::to_vec(&fields)?).to_string())
+    }
+
+    fn needs_key(&self, key: &key::Key, plan: &Plan) -> Result<bool> {
+        let Some(marker) = &self.preparing else {
+            return Ok(false);
+        };
+        let key::Key::Local(path) = key else {
+            anyhow::bail!(INVALID_STATE);
+        };
+        let path = files::selection(path)?;
+        ensure!(
+            self.envelope.is_none()
+                && !self.sealed.is_empty()
+                && *marker == self.reservation(plan, &path)?
+        );
+        Ok(!path.try_exists()?)
+    }
 }
 
 struct Journal {
@@ -184,22 +212,34 @@ struct Journal {
 
 impl Journal {
     fn save(&self, codec: &BackupCodec, report: &mut Report<'_>) -> Result<()> {
+        self.checkpoint(codec, report, None)
+    }
+
+    fn checkpoint(
+        &self,
+        codec: &BackupCodec,
+        report: &mut Report<'_>,
+        preparing: Option<(&Plan, &Path)>,
+    ) -> Result<()> {
         let sealed = codec.seal_catalog(&serde_json::to_vec(&self.book)?)?;
-        let state = State {
+        let mut state = State {
             tag: self.book.tag.clone(),
             envelope: self.envelope.clone(),
             sealed: URL_SAFE_NO_PAD.encode(sealed),
+            preparing: None,
         };
+        if let Some((plan, path)) = preparing {
+            ensure!(self.book.confirmed.is_empty() && self.book.receipts.is_empty());
+            state.preparing = Some(state.reservation(plan, path)?);
+        }
         report(json!({"event":"backupCheckpoint","state":state})).context(SAVE)
     }
 
     fn reopen(
-        state: Value,
+        state: State,
         key: key::Key,
         plan: &Plan,
     ) -> Result<(Self, BackupCodec, key::Publication)> {
-        let state: State = serde_json::from_value(state)?;
-        ensure!(key::valid_tag(&state.tag));
         let (codec, publication, saved) = match key {
             key::Key::Local(path) => {
                 ensure!(state.envelope.is_none());
@@ -228,6 +268,9 @@ impl Journal {
         let clear = codec.open_catalog(&data)?;
         let mut book: Book = serde_json::from_slice(&clear)?;
         ensure!(book.tag == state.tag && book.saved == saved);
+        if state.preparing.is_some() {
+            ensure!(book.confirmed.is_empty() && book.receipts.is_empty());
+        }
         book.resume(plan)?;
         Ok((
             Self {
@@ -259,25 +302,29 @@ impl Delivery {
         if let Some(state) = resume
             && !state.as_object().is_some_and(serde_json::Map::is_empty)
         {
-            let (journal, codec, publication) =
-                Journal::reopen(state, key, plan).context(INVALID_STATE)?;
-            let tag = journal.book.tag.clone();
-            return Ok((
-                Self {
-                    codec,
-                    journal: Some(journal),
-                    blocks,
-                },
-                tag,
-                publication,
-            ));
+            let state: State = serde_json::from_value(state).context(INVALID_STATE)?;
+            ensure!(key::valid_tag(&state.tag), "{INVALID_STATE}");
+            if !state.needs_key(&key, plan).context(INVALID_STATE)? {
+                let (journal, codec, publication) =
+                    Journal::reopen(state, key, plan).context(INVALID_STATE)?;
+                let tag = journal.book.tag.clone();
+                return Ok((
+                    Self {
+                        codec,
+                        journal: Some(journal),
+                        blocks,
+                    },
+                    tag,
+                    publication,
+                ));
+            }
         }
-        let (codec, tag, publication) = key.prepare(&plan.root)?;
+        let (codec, tag, publication, pending) = key.prepare(&plan.root)?;
         let journal = if tracked {
-            let (envelope, saved) = match &publication {
-                key::Publication::Local(_) => (None, None),
+            let (envelope, saved, preparing) = match &publication {
+                key::Publication::Local(path) => (None, None, Some((plan, path.as_path()))),
                 key::Publication::Cloud { bytes, saved, .. } => {
-                    (Some(STANDARD.encode(bytes)), Some(*saved))
+                    (Some(STANDARD.encode(bytes)), Some(*saved), None)
                 }
             };
             let journal = Journal {
@@ -292,11 +339,14 @@ impl Delivery {
                 envelope,
                 cursor: 0,
             };
-            journal.save(&codec, report)?;
+            journal.checkpoint(&codec, report, preparing)?;
             Some(journal)
         } else {
             None
         };
+        if let Some(pending) = pending {
+            pending.persist().context(KEY)?;
+        }
         Ok((
             Self {
                 codec,
@@ -411,7 +461,7 @@ fn largest_supported_plan_fits_the_desktop_receipt_with_a_pending_document() -> 
     assert!(blocks.div_ceil(per_part) + 2 <= MAX_DOCUMENTS);
     let tmp = tempfile::tempdir()?;
     let key = key::Key::Local(tmp.path().join("local.tfskey"));
-    let (codec, tag, _) = key.prepare(&tmp.path().join("source"))?;
+    let (codec, tag, _, _) = key.prepare(&tmp.path().join("source"))?;
     let name = format!("Backup-{tag}-2048.tfspart");
     let logical = "f".repeat(64);
     let item = proof(&name, &logical, i64::MAX, &"z".repeat(512))?;

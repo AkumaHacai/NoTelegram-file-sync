@@ -9,6 +9,9 @@ $ErrorActionPreference='Stop'
 $Arch=$Arch.ToLowerInvariant()
 $repo=Split-Path -Parent $PSScriptRoot
 $version=([xml](Get-Content "$repo/desktop/TfsDesktop.csproj" -Raw)).Project.PropertyGroup.Version
+# The public 0.7.4 preview already used this three-part MSI version. Replace
+# its product registration instead of installing a second copy alongside it.
+$replacePreview=if ($version -eq '0.7.4') { 'yes' } else { 'no' }
 $name="NoTFS-$version-win-$Arch"
 $work=New-Item -ItemType Directory -Path "$repo/target/$name-$([guid]::NewGuid())"
 $stage="$work/app"
@@ -59,7 +62,7 @@ $xml=@"
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
   <Package Name="NoTFS" Manufacturer="NoTFS" Version="$version"
            Scope="perUser" UpgradeCode="65A320AF-50EC-49CA-9F52-E6EE7E07BC91" InstallerVersion="500">
-    <MajorUpgrade DowngradeErrorMessage="A newer version of NoTFS is already installed." />
+    <MajorUpgrade AllowSameVersionUpgrades="$replacePreview" DowngradeErrorMessage="A newer version of NoTFS is already installed." />
     <MediaTemplate EmbedCab="yes" />
     <StandardDirectory Id="LocalAppDataFolder">
       <Directory Id="Programs" Name="Programs">$directories</Directory>

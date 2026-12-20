@@ -26,12 +26,18 @@ public sealed partial class MainWindow
     {
         RebuildPicker();
         if (!App.Smoke && !App.Preview) RepairExplorer();
-        ExplorerButton.Click += (_,_) =>
+        ExplorerButton.Click += async (_,_) =>
         {
             try
             {
                 bool enable = !ExplorerIntegration.Installed;
                 ExplorerIntegration.Set(enable,T("Синхронизировать с NoTFS"),T("Синхронизировать с NoTFS"));
+                if(!enable)
+                {
+                    var catalogs=_catalogs.Values.ToArray();
+                    _catalogs.Clear();
+                    await Task.WhenAll(catalogs.Select(StopCatalog));
+                }
                 UpdateSettings();
                 Notify(enable ? "NoTFS добавлен в меню и боковую панель Проводника." : "Команды убраны. Файлы сохранены.");
             }
@@ -217,6 +223,24 @@ public sealed partial class MainWindow
         });
     }
 
+    private static string SyncDirection(bool receive)=>T(receive?"Отправка и скачивание":"Только отправка");
+
+    private static CheckBox? ReceiveOption(StackPanel panel,long chat,bool enabled=false)
+    {
+        if(chat!=0) return null;
+        var option=new CheckBox { Content=Note(T("Скачивать файлы этой папки из «Избранного»")),IsChecked=enabled };
+        var hint=Note("");
+        void Describe()=>hint.Text=option.IsChecked==true
+            ? T("На диск скачаются старые и новые файлы только из одноимённой папки NoTFS. Файлы на ПК останутся на месте.")
+            : T("Только отправка. NoTFS не добавит в эту папку файлы из чата.");
+        Describe();
+        option.Checked+=(_,_)=>Describe();
+        option.Unchecked+=(_,_)=>Describe();
+        panel.Children.Add(option);
+        panel.Children.Add(hint);
+        return option;
+    }
+
     private async Task ConfirmFolder(string path,bool direct=false,bool startScheduled=false)
     {
         if (_session==null) throw new IOException();
@@ -237,7 +261,12 @@ public sealed partial class MainWindow
         var panel=new StackPanel{Spacing=12};
         panel.Children.Add(new TextBlock{Text=Destination(target),TextWrapping=TextWrapping.Wrap,FontWeight=Microsoft.UI.Text.FontWeights.SemiBold});
         panel.Children.Add(new TextBlock{Text=path,TextWrapping=TextWrapping.Wrap,FlowDirection=FlowDirection.LeftToRight,IsTextSelectionEnabled=true});
-        panel.Children.Add(Note(T("NoTFS отправит файлы из этой папки и подпапок. Участники чата увидят их содержимое и пути.")));
+        var receive=ReceiveOption(panel,target.Id);
+        if(target.Id!=0)
+        {
+            panel.Children.Add(Note(T("NoTFS отправит файлы из этой папки и подпапок. Участники чата увидят их содержимое и пути.")));
+            panel.Children.Add(Note(T("В этом чате работает только отправка. Файлы других участников не скачиваются.")));
+        }
         ShowSelection(panel,_automation.SyncRules);
         var editor=new ScheduleEditor(false,startScheduled:startScheduled && _syncStore!=null);
         if(_syncStore!=null) panel.Children.Add(editor.Panel);
@@ -246,9 +275,6 @@ public sealed partial class MainWindow
         var resume=Note(T(SyncResumeNote));
         panel.Children.Add(resume);
         panel.Children.Add(Note(T(HistoryHint)));
-        panel.Children.Add(new TextBlock{Text=T(target.Id==0 ?
-            "Новые файлы из одноимённой папки NoTFS в Избранном будут скачаны. Существующие файлы останутся на месте." :
-            "В этом чате работает только отправка. Файлы других участников не скачиваются."), TextWrapping=TextWrapping.Wrap});
         if(target.Id!=0) panel.Children.Add(Note(T("При запуске NoTFS проверит журнал и отправит заново файлы, которых больше нет в чате.")));
         panel.Children.Add(Note(T("Файлы больше {0} NoTFS разделит на части и соберёт при скачивании.",DriveFile.Bytes(_session.Limit))));
         var dialog=FolderDialog("Синхронизация папки",panel,"Начать");
@@ -268,13 +294,15 @@ public sealed partial class MainWindow
         UseStorage(target);
         CheckFolder(path);
         var identity=CloudNative.RootIdentity(rootPin);
+        bool receiveSaved=receive?.IsChecked==true;
         if(editor.Calendar is {} calendar)
         {
-            var rule=new SyncRule(target,path,identity,_automation.SyncRules,calendar,calendar.Next(DateTimeOffset.UtcNow),approvedState);
+            var rule=new SyncRule(target,path,identity,_automation.SyncRules,calendar,calendar.Next(DateTimeOffset.UtcNow),approvedState)
+                {ReceiveSaved=receiveSaved};
             await SaveSyncRule(target.Id,rule);
             Notify(NextLabel(rule.DueAt),InfoBarSeverity.Success,TargetLabel(target));
         }
-        _connections[target.Id]=(identity,_automation.SyncRules);
+        _connections[target.Id]=(identity,_automation.SyncRules,receiveSaved);
         _folders.Add(target.Id,path);
         if(!editor.Timed) AttachWaits(target,path,null);
         if(_comparisonFolder!=path) ResetComparison();
@@ -323,7 +351,7 @@ public sealed partial class MainWindow
     }
 
     private static string SyncReason(string reason)=>T(reason switch {
-        "space"=>"Недостаточно места для временной копии. Освободите место на системном диске.",
+        "space"=>"Недостаточно места. Проверьте свободное место на диске с папкой и на системном диске.",
         "missing"=>"Файл перемещён или удалён. Проверьте путь.",
         "denied"=>"Нет доступа к файлу. Проверьте разрешения Windows.",
         "rules"=>"Файл исключён правилами синхронизации.",
@@ -405,30 +433,32 @@ public sealed partial class MainWindow
                 job.Token.ThrowIfCancellationRequested();
                 using var rootPin=CloudNative.LockRoot(path);
                 string identity=CloudNative.RootIdentity(rootPin);
-                if(_connections.GetValueOrDefault(id).Identity!=identity)
+                if(!_connections.TryGetValue(id,out var active) || active.Identity!=identity)
                     throw new InvalidOperationException("Папка была заменена. Подключите её заново.");
+                bool receive=id==0 && active.ReceiveSaved && retry==null;
                 if(retry==null && _syncRules.TryGetValue(id,out var saved))
                 {
                     FolderSafety.Require(path);
-                    if(saved.Source!=path || saved.Rules!=SyncRules(id) || CloudRoots().Any(root=>Overlap(root,path)) ||
+                    if(saved.Source!=path || saved.Rules!=active.Rules || saved.ReceiveSaved!=active.ReceiveSaved ||
+                        CloudRoots().Any(root=>Overlap(root,path)) ||
                         !saved.Matches(target,identity,await Client.FolderStatusAsync(path,id)))
                         throw new InvalidOperationException(ReviewSchedule);
                     await Task.Run(()=>CloudFolder.RequireLocalSource(path),job.Token);
                     job.Token.ThrowIfCancellationRequested();
                     AttachWaits(target,path,null);
                 }
-                result=await Client.SyncAsync(path,id,Report,manual,retry:retry,selection:SyncRules(id));
+                result=await Client.SyncAsync(path,id,Report,manual,retry:retry,selection:active.Rules,receive:receive);
                 trace?.Sync(result);
                 if(_syncRules.TryGetValue(id,out var bound) && bound.ApprovedState!="known")
                     await SaveSyncRule(id,bound with {ApprovedState="known"});
-                if(manual && id==0 && result is {Restricted.Length:>0,Token.Length:64})
+                if(manual && receive && result is {Restricted.Length:>0,Token.Length:64})
                 {
                     await WaitForDialog(job.Token);
                     var choice=await RestrictedFilesDialog(id,_session!.Account,result.Restricted).ShowAsync();
                     job.Token.ThrowIfCancellationRequested();
-                    if(choice==ContentDialogResult.Primary && _folders.GetValueOrDefault(id)==path)
+                    if(choice==ContentDialogResult.Primary && _folders.GetValueOrDefault(id)==path && _connections.GetValueOrDefault(id)==active)
                     {
-                        var next=await Client.SyncAsync(path,id,Report,true,result.Token,selection:SyncRules(id));
+                        var next=await Client.SyncAsync(path,id,Report,true,result.Token,selection:active.Rules,receive:receive);
                         result=next with {Uploaded=result.Uploaded+next.Uploaded,Downloaded=result.Downloaded+next.Downloaded,
                             RetryConnection=result.RetryConnection || next.RetryConnection,
                             Unconfirmed=result.Unconfirmed || next.Unconfirmed,
