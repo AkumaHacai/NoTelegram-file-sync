@@ -30,6 +30,14 @@ Windows user protection is available to other programs running as that user. It 
 
 In 0.7.3, **Settings → Schedule** lists scheduled sync and backup jobs. Each sync schedule stores the folder path and identity, destination chat, file selection, local time, weekdays and next run in a Windows-protected journal scoped to the Telegram account and network. Choosing a calendar schedule authorizes automatic reconnection after sign-in. An overdue job runs once when NoTFS is open and signed in again. Removing a sync schedule disconnects that folder and keeps the files.
 
+### Job history in 0.7.4
+
+The development build keeps up to 150 runs in `job-history-<profile>.dpapi` under `%LOCALAPPDATA%\TFS-Desktop`. The journal is protected for the current Windows user and scoped to the signed-in Telegram account and network. It records folder or database names, chat titles, a job identifier, timing, outcome, retry count, transfer counts and up to eight examples of skipped relative paths with reasons. The separate sync error log has its own retention.
+
+An unfinished recurring folder backup may also retain an encrypted record of the parts, message identifiers and checksums needed to resume it. For a password-protected key, this includes a copy of the wrapped key. Job history stores no plaintext key, password, proxy credentials or file contents. A retry can read messages and download a part from the selected destination to verify it. If you chose Saved Messages for the key, NoTFS checks that location for the wrapped key.
+
+**Job history → Clear** removes finished records across all filters. A pending retry keeps its record. Use **Stop retries** before clearing to discard that run’s recovery data. Neither action removes Telegram messages, local keys or schedules. If the journal cannot be opened, scheduled jobs pause. **Reset history** discards all history and unfinished retries for that profile.
+
 ### Telegram proxy settings in 0.7.3
 
 The desktop app starts in direct mode. **Paste link** reads clipboard text only when pressed and fills the form locally. It never follows the link. Treat proxy links as passwords. They can contain credentials and may remain in clipboard history.

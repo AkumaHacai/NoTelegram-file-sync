@@ -183,6 +183,27 @@ internal sealed class ConnectionStore(string directory,bool test)
     }
     internal Task Save(ProxyProfile selected)=>journal.Save(selected==ProxyProfile.Direct?[]:[selected.Validate()]);
 
+    // Reconnect only the route approved in Settings. Losing the protected
+    // preference during a session must never turn a retry into direct traffic.
+    internal async Task<ProxyProfile?> Reconnect(DriveClient session,ProxyProfile? active)
+    {
+        var selected=await Load();
+        if(selected==ProxyProfile.Direct)
+        {
+            if(active!=null) throw new InvalidDataException(ProxyProfile.InvalidStore);
+            return null;
+        }
+        var route=selected.Resolve()??throw new InvalidDataException(ProxyProfile.SystemMissing);
+        if(active==null || selected!=ProxyProfile.SystemProxy && route!=active)
+            throw new InvalidDataException(ProxyProfile.InvalidStore);
+        try { await session.ChangeProxyAsync(route); }
+        catch(InvalidOperationException ex) when(ex is not (TemporaryDriveException or RejectedDriveException))
+        {
+            throw new InvalidOperationException(ProxyProfile.RestoreFailed);
+        }
+        return route;
+    }
+
     // Keep the current session and the next login in sync. A rejected route or a
     // failed local write restores the exact active endpoint, even in Windows mode.
     internal async Task<ProxyProfile?> Apply(ProxyProfile choice,DriveClient? session,ProxyProfile? previous)

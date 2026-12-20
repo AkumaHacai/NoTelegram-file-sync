@@ -1,27 +1,24 @@
 use super::*;
 use tempfile::tempdir;
 
+mod resume;
+
 #[derive(Default)]
 struct Store {
     files: Vec<(DriveFile, Vec<u8>)>,
     fail_at: Option<usize>,
 }
 impl Transport for Store {
-    fn send_catalog(&mut self, path: &Path, caption: &str) -> Result<DriveFile> {
-        self.send(path)?;
-        let file = &mut self.files.last_mut().unwrap().0;
-        file.caption = caption.into();
-        Ok(file.clone())
-    }
-
-    fn send_wrapped(&mut self, saved: bool, path: &Path, bytes: &[u8]) -> Result<DriveFile> {
-        self.send(path)?;
-        let (file, data) = self.files.last_mut().unwrap();
-        assert_eq!(data, bytes);
-        if saved {
-            file.chat_id = 0;
-        }
-        Ok(file.clone())
+    fn receipt(&mut self, saved: bool, name: &str, id: Option<i64>) -> Result<Option<DriveFile>> {
+        Ok(self
+            .files
+            .iter()
+            .find(|(f, _)| {
+                f.chat_id == if saved { 0 } else { -15 }
+                    && f.name == name
+                    && id.is_none_or(|v| v == f.id)
+            })
+            .map(|(f, _)| f.clone()))
     }
 
     fn fetch_wrapped(
@@ -42,15 +39,28 @@ impl Transport for Store {
         Ok(())
     }
 
-    fn send(&mut self, path: &Path) -> Result<DriveFile> {
+    fn submit(
+        &mut self,
+        doc: &Upload<'_>,
+        mark: &mut dyn FnMut(blake3::Hash) -> Result<()>,
+    ) -> Result<DriveFile> {
+        let path = doc.path;
         ensure!(self.fail_at != Some(self.files.len()), "offline");
         let data = fs::read(path)?;
+        if let Some((_, bytes)) = doc.wrapped {
+            assert_eq!(data, bytes);
+        }
+        mark(blake3::hash(&data))?;
         let file = DriveFile {
             id: self.files.len() as i64 + 1,
-            chat_id: -15,
+            chat_id: if matches!(doc.wrapped, Some((true, _))) {
+                0
+            } else {
+                -15
+            },
             mine: true,
             name: path.file_name().unwrap().to_string_lossy().into_owned(),
-            caption: String::new(),
+            caption: doc.caption.into(),
             date: 1,
             size: data.len() as u64,
             unique_id: blake3::hash(&data).to_string(),

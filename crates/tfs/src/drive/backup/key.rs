@@ -169,7 +169,7 @@ impl Key {
     }
 }
 
-fn valid_tag(id: &str) -> bool {
+pub(super) fn valid_tag(id: &str) -> bool {
     id.len() == 32 && id.bytes().all(|c| c.is_ascii_hexdigit())
 }
 
@@ -188,6 +188,8 @@ impl Publication {
         tmp: &Path,
         chat: i64,
         catalog: &[u8],
+        delivery: &mut Delivery,
+        report: &mut Report<'_>,
     ) -> Result<String> {
         match self {
             Self::Local(key) => {
@@ -202,9 +204,16 @@ impl Publication {
                 output.write_all(&bytes).context(SPACE)?;
                 drop(output);
                 checkpoint()?;
-                let sent = transport
-                    .send_wrapped(saved, &path, &bytes)
-                    .context(UPLOAD)?;
+                let sent = delivery.publish(
+                    transport,
+                    Upload {
+                        path: &path,
+                        caption: "",
+                        wrapped: Some((saved, &bytes)),
+                    },
+                    blake3::hash(&bytes),
+                    report,
+                )?;
                 ensure!(
                     sent.mine
                         && sent.id > 0

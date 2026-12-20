@@ -322,6 +322,40 @@ fn switching_routes_removes_stale_entries_and_requires_explicit_direct() -> Resu
 }
 
 #[test]
+fn retry_after_route_failure_uses_only_the_new_selection() -> Result<()> {
+    let sim = Script::default();
+    let mut c = sim.client();
+    let a = route();
+    let b = serde_json::from_value(json!({"kind":"http","server":"127.0.0.1","port":3128}))?;
+    c.change_proxy(Some(&a))?;
+    assert_eq!(sim.0.borrow().proxies[0]["proxy"]["port"], 1080);
+    sim.0.borrow_mut().fail = "addProxy";
+    assert!(c.change_proxy(Some(&a)).is_err());
+    assert!(sim.0.borrow().proxies.is_empty());
+    assert_eq!(
+        &sim.history()[4..],
+        ["networkTypeNone", "getProxies", "removeProxy", "addProxy"]
+    );
+    sim.0.borrow_mut().fail = "";
+    for _ in 0..2 {
+        c.change_proxy(Some(&b))?;
+        let state = sim.0.borrow();
+        assert_eq!(state.proxies.len(), 1);
+        assert_eq!(state.proxies[0]["proxy"]["port"], 3128);
+        assert_eq!(state.proxies[0]["proxy"]["type"]["@type"], "proxyTypeHttp");
+        assert_eq!(state.sent.last().unwrap(), "networkTypeOther");
+    }
+    assert_eq!(
+        sim.history()
+            .iter()
+            .filter(|item| *item == "networkTypeOther")
+            .count(),
+        3
+    );
+    Ok(())
+}
+
+#[test]
 fn cancelling_a_login_allows_cleanup() -> Result<()> {
     struct Monitor(Rc<Cell<bool>>);
     impl transfer::Monitor for Monitor {

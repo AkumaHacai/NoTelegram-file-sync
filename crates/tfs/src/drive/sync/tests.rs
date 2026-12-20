@@ -10,6 +10,7 @@ struct Fake {
     chat: i64,
     pages: usize,
     lost: bool,
+    timeout_after_send: bool,
     verifications: usize,
     cancel: bool,
     reject: bool,
@@ -114,6 +115,9 @@ impl Drive for Fake {
         let sent = &mut self.messages.last_mut().unwrap().0;
         sent.caption = super::caption(label, relative, &sent.unique_id);
         assert_eq!(sent.caption, caption);
+        if std::mem::take(&mut self.timeout_after_send) {
+            anyhow::bail!(tfs_telegram::SyncStop::timeout());
+        }
         ensure!(!std::mem::take(&mut self.lost), "lost acknowledgement");
         Ok(sent.clone())
     }
@@ -1110,6 +1114,29 @@ fn media_receipt_loss_does_not_stop_folder_or_duplicate_after_restart() -> Resul
         );
         assert_eq!(drive.verifications, checks);
         assert_eq!(drive.messages.len(), 4);
+    }
+    Ok(())
+}
+
+#[test]
+fn timeout_after_upload_records_a_retry_and_reconciles_without_resending() -> Result<()> {
+    let (_temp, profile, root) = folder()?;
+    let mut drive = Fake {
+        chat: -7,
+        timeout_after_send: true,
+        ..Default::default()
+    };
+    fs::write(root.join("a.jpg"), b"abc")?;
+    let first = run(&mut drive, &profile, 41, -7, &root, 100)?;
+    assert_eq!(first["retryConnection"], true);
+    assert_eq!(first["issues"][0]["reason"], "pending");
+    assert_eq!(drive.messages.len(), 1);
+    for _ in 0..2 {
+        let next = run(&mut drive, &profile, 41, -7, &root, 100)?;
+        assert!(next.get("retryConnection").is_none());
+        assert_eq!(next["uploaded"], 0);
+        assert_eq!(next["skipped"], 0);
+        assert_eq!(drive.messages.len(), 1);
     }
     Ok(())
 }

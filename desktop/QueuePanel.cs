@@ -88,6 +88,16 @@ public sealed partial class MainWindow
         _queueRows.Clear();
     }
 
+    private async void QueueHistoryClick(object sender,RoutedEventArgs args)
+    {
+        QueuePopup.Hide();
+        await Run(JobHistoryTitle,async ()=>
+        {
+            Progress.Visibility=Visibility.Collapsed;
+            await ShowJobHistory(null);
+        });
+    }
+
     private void RenderQueue()
     {
         var jobs = _transfers.Jobs;
@@ -106,6 +116,9 @@ public sealed partial class MainWindow
         QueuePanel.FlowDirection = Manager.FlowDirection;
         QueuePanel.Language = PageRoot.Language;
         QueueHeading.Text = T("Очередь передач");
+        AutomationProperties.SetName(QueueHistory,T(JobHistoryTitle));
+        ToolTipService.SetToolTip(QueueHistory,T(JobHistoryTitle));
+        QueueHistory.IsEnabled=!_busy && _history!=null;
         QueueEmpty.Text = T("Передач пока нет");
         QueueEmpty.Visibility = VisibleIf(jobs.Count == 0);
         QueueScroll.Visibility = VisibleIf(jobs.Count > 0);

@@ -2,6 +2,29 @@ use super::*;
 use std::fs;
 
 #[test]
+fn backup_checkpoint_blocks_until_the_desktop_confirms_storage() -> Result<()> {
+    for (input, stored) in [
+        ("{\"stored\":true}\n", true),
+        ("{\"stored\":false}\n", false),
+        ("{\"stored\":true,\"op\":\"sync\"}\n", false),
+        ("{\"ok\":true}\n", false),
+        ("{\"stored\":true}", false),
+        ("", false),
+    ] {
+        let mut pipe = Pipe {
+            input: input.as_bytes(),
+            output: Vec::new(),
+        };
+        pipe.report(json!({"event":"backup","stage":"pack"}))?;
+        assert_eq!(pipe.input.len(), input.len());
+        let res = pipe.report(json!({"event":"backupCheckpoint","state":{}}));
+        assert_eq!(res.is_ok(), stored);
+        assert_eq!(String::from_utf8(pipe.output)?.lines().count(), 2);
+    }
+    Ok(())
+}
+
+#[test]
 fn desktop_proxy_commands_are_strict_and_do_not_echo_credentials() -> Result<()> {
     assert!(serde_json::from_value::<Request>(json!({"op":"setproxy"})).is_err());
     assert!(matches!(

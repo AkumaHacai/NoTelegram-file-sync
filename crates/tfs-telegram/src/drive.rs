@@ -636,7 +636,7 @@ impl Session {
     }
 
     pub fn drive_send_caption(&mut self, path: &Path, caption: &str) -> Result<DriveFile> {
-        self.send_at(self.drive_chat, path, caption, None, &mut || Ok(()))
+        self.send_at(self.drive_chat, path, caption, None, &mut |_| Ok(()))
     }
     fn send_at(
         &mut self,
@@ -644,7 +644,7 @@ impl Session {
         path: &Path,
         caption: &str,
         envelope: Option<&[u8]>,
-        checkpoint: &mut dyn FnMut() -> Result<()>,
+        checkpoint: &mut dyn FnMut(blake3::Hash) -> Result<()>,
     ) -> Result<DriveFile> {
         transfer::check()?;
         ensure!(
@@ -703,7 +703,7 @@ impl Session {
         // After the sync uncertainty record is written, wait for the definitive
         // send outcome. Never delete or retry a potentially accepted message.
         transfer::check()?;
-        checkpoint()?;
+        checkpoint(digest)?;
         let sent = self.client.send_document(
             json!({
                 "@type":"sendMessage", "chat_id":chat,
@@ -1054,7 +1054,7 @@ mod tests {
                 reply.clone(),
             ]);
             let mut pending = false;
-            let info = client.send_at(ME, &path, caption, None, &mut || {
+            let info = client.send_at(ME, &path, caption, None, &mut |_| {
                 pending = true;
                 Ok(())
             })?;

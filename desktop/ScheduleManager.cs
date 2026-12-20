@@ -44,12 +44,19 @@ public sealed partial class MainWindow
         var calendar=item.Sync?.Calendar??backup?.Calendar;
         var when=calendar!=null ? CalendarLabel(calendar) : backup==null ? SyncFrequency() :
             backup.Hours==0 ? T("Повторить") : T("Каждые {0} ч",backup.Hours);
-        bool paused=backup!=null ? _pausedBackups.Contains(backup.Id) :
-            item.Sync!=null && !_folders.ContainsKey(item.Target.Id);
+        bool paused=Paused(item);
         if(backup!=null) when+="   "+T("Ключ ({0})",ModeText(backup.Mode));
         row.Children.Add(Note(when));
-        if(paused) row.Children.Add(Note(T("Приостановлено. Проверьте задание."),true));
-        else if(item.Due is {} due) row.Children.Add(Note(NextLabel(due)));
+        if(paused) row.Children.Add(Note(PauseReason(item),true));
+        else if(NextCheck(item) is {} due) row.Children.Add(Note(DueText(due)));
+        if(Binding(item) is {} binding && _history?.Last(binding.Key) is {} last)
+        {
+            row.Children.Add(Note(LastResult(last),true));
+            if(last.Reason!=JobReason.None && (!paused || PauseReason(item)!=ReasonText(last.Reason)))
+                row.Children.Add(Note(ReasonText(last.Reason)));
+            if(!paused && last.RetryAt is {} retry && (item.Due==null || retry<item.Due))
+                row.Children.Add(Note(RetryLabel(retry)));
+        }
         return row;
     }
 
@@ -63,6 +70,9 @@ public sealed partial class MainWindow
         var addBackup=new Button{Content=Note(T("Добавить копию")),HorizontalAlignment=HorizontalAlignment.Stretch,
             IsEnabled=_ruleStore!=null && !_transfers.Active};
         panel.Children.Add(CommandPair(addSync,addBackup));
+        var history=new Button{Content=Note(T(JobHistoryTitle)),HorizontalAlignment=HorizontalAlignment.Stretch};
+        panel.Children.Add(history);
+        if(_history is {Ready:false}) panel.Children.Add(Note(T(JobHistory.Unavailable),true));
         if(_transfers.Active) panel.Children.Add(Note(T("Дождитесь окончания операции.")));
         if(_syncStore==null && !App.Preview) panel.Children.Add(Note(T(SyncRuleError)));
         if(_ruleStore==null && !App.Preview) panel.Children.Add(Note(T(RuleError)));
@@ -77,6 +87,8 @@ public sealed partial class MainWindow
         dialog.CloseButtonText=T("Закрыть");
         dialog.IsPrimaryButtonEnabled=dialog.IsSecondaryButtonEnabled=false;
         bool? createBackup=null;
+        bool showHistory=false;
+        history.Click+=(_,_)=>{showHistory=true;dialog.Hide();};
         addSync.Click+=(_,_)=>{ createBackup=false; dialog.Hide(); };
         addBackup.Click+=(_,_)=>{ createBackup=true; dialog.Hide(); };
         list.SelectionChanged+=(_,_)=>
@@ -87,6 +99,12 @@ public sealed partial class MainWindow
             dialog.IsSecondaryButtonEnabled=!_transfers.Active && item?.Due!=null;
         };
         var action=await dialog.ShowAsync();
+        if(showHistory)
+        {
+            string? filter=list.SelectedIndex>=0?Binding(items[list.SelectedIndex])?.Key:null;
+            await ShowJobHistory(filter);
+            return;
+        }
         if(_transfers.Active) return;
         if(createBackup is {} backup)
         {
@@ -119,6 +137,8 @@ public sealed partial class MainWindow
         panel.Children.Add(editor.Panel);
         if(backup==null) panel.Children.Add(Note(T(item.Target.Id==0 ? SyncResumeNote : CalendarSyncNote)));
         else panel.Children.Add(Note(T("Ключ ({0})",ModeText(backup.Mode))));
+        if(Binding(item) is {} binding && _history?.Last(binding.Key) is {Retryable:true})
+            panel.Children.Add(Note(T("Если изменить расписание, повторы прошлого запуска прекратятся.")));
         panel.Children.Add(Note(T(CalendarNote)));
         var dialog=FolderDialog(backup==null?"Синхронизация папки":"Расписание копий",panel,"Применить");
         dialog.IsPrimaryButtonEnabled=editor.Ready;
@@ -132,6 +152,7 @@ public sealed partial class MainWindow
             var updated=backup.WithSchedule(editor.Hours,editor.Calendar);
             if(!_pausedBackups.Contains(backup.Id) && updated==backup) return;
             var next=updated.Next(now)!;
+            await RetireRetry(Binding(item));
             await SaveRule(backup.Id,next);
             Notify(NextLabel(next.DueAt));
             return;
@@ -178,7 +199,11 @@ public sealed partial class MainWindow
         dialog.DefaultButton=ContentDialogButton.Close;
         if(await dialog.ShowAsync()!=ContentDialogResult.Primary) return;
         if(_transfers.Active) throw new InvalidOperationException("Дождитесь окончания операции.");
-        if(item.Backup is {} backup) await SaveRule(backup.Id,null);
+        if(item.Backup is {} backup)
+        {
+            await RetireRetry(Binding(item));
+            await SaveRule(backup.Id,null);
+        }
         else if(item.Sync!=null) await RemoveScheduledSync(item.Target.Id);
     }
 }

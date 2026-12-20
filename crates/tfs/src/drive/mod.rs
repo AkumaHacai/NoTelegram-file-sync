@@ -160,6 +160,7 @@ enum Request {
         live_sqlite: bool,
     },
     Backup {
+        resume: Option<Value>,
         #[serde(default)]
         rules: Option<sync::Rules>,
         chat: i64,
@@ -242,12 +243,53 @@ impl<R: BufRead, W: Write> Pipe<R, W> {
         Ok(())
     }
 
+    fn report(&mut self, event: Value) -> Result<()> {
+        let durable = event["event"] == "backupCheckpoint";
+        self.send(event)?;
+        if durable {
+            #[derive(Deserialize)]
+            #[serde(deny_unknown_fields)]
+            struct Ack {
+                stored: bool,
+            }
+            ensure!(
+                self.read::<Ack>()?.is_some_and(|ack| ack.stored),
+                "{}",
+                backup::SAVE
+            );
+        }
+        Ok(())
+    }
+
     fn error(&mut self, error: anyhow::Error) -> Result<()> {
         if error.is::<tfs_telegram::transfer::Cancelled>() {
             return self.send(json!({"ok":false,"cancelled":true,"error":"Передача отменена"}));
         }
-        self.send(json!({"ok":false,"error":error.to_string(),
-            "transient":tfs_telegram::SyncStop::is_transient(&error)}))
+        // A rate limit or revoked permission takes precedence over a pending
+        // receipt. An automatic reconnect cannot resolve either condition.
+        let transient = tfs_telegram::SyncStop::is_transient(&error);
+        if !transient && tfs_telegram::stops_sync(&error) {
+            let stop = error.downcast_ref::<tfs_telegram::SyncStop>();
+            let reason = if stop.is_some_and(|s| s.throttled) {
+                "throttled"
+            } else {
+                "access"
+            };
+            let message = stop.map_or_else(|| error.to_string(), ToString::to_string);
+            return self.send(json!({"ok":false,"error":message,"stop":reason,"transient":false}));
+        }
+        let message = error.to_string();
+        let backup = match message.as_str() {
+            backup::PENDING => Some("pending"),
+            backup::INVALID_STATE | backup::CHANGED => Some("changed"),
+            backup::SAVE => Some("storage"),
+            _ => None,
+        };
+        let mut reply = json!({"ok":false,"error":message,"transient":transient});
+        if let Some(reason) = backup {
+            reply["backupFailure"] = json!(reason);
+        }
+        self.send(reply)
     }
 }
 
@@ -524,6 +566,7 @@ impl Library {
                 Ok(plan)
             }
             Request::Backup {
+                resume,
                 rules,
                 chat,
                 folder,
@@ -547,7 +590,8 @@ impl Library {
                     limit: session.drive_limit()?,
                 };
                 let recovery_key = verify.then(|| key.clone());
-                let (mut result, root) = job.create(session, &folder, key, &token, report)?;
+                let (mut result, root) =
+                    job.create_with_receipts(session, &folder, key, &token, resume, report)?;
                 // Publication is final even when the subsequent download fails or is cancelled.
                 if let Some(key) = recovery_key {
                     result["verified"] = json!(job.verify(session, &root, key, report).is_ok());
@@ -749,7 +793,7 @@ fn serve(test: bool, pipe: &mut Pipe<impl BufRead, impl Write>) -> Result<()> {
     while let Some(request) = pipe.read()? {
         let logout = matches!(request, Request::Logout);
         // Keep cloud leases per chat across changes of the foreground selection.
-        let mut report = |event| pipe.send(event);
+        let mut report = |event| pipe.report(event);
         // Releasing local bytes never depends on network access or chat membership.
         let result = if let Request::ShadowRelease { chat, token } = &request {
             workers.get_mut(chat).map_or_else(

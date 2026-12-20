@@ -35,8 +35,24 @@ impl Session {
         path: &Path,
         encrypted: &[u8],
     ) -> Result<DriveFile> {
+        self.drive_send_backup(path, "", Some((saved, encrypted)), &mut |_| Ok(()))
+    }
+
+    /// Record the exact ciphertext digest after upload preparation and immediately
+    /// before the only call that can publish a document to the chat.
+    pub fn drive_send_backup(
+        &mut self,
+        path: &Path,
+        caption: &str,
+        wrapped: Option<(bool, &[u8])>,
+        checkpoint: &mut dyn FnMut(blake3::Hash) -> Result<()>,
+    ) -> Result<DriveFile> {
+        let Some((saved, encrypted)) = wrapped else {
+            return self.send_at(self.drive_chat, path, caption, None, checkpoint);
+        };
         ensure!(
-            encrypted.len() as u64 == KEY_BYTES
+            caption.is_empty()
+                && encrypted.len() as u64 == KEY_BYTES
                 && encrypted.starts_with(b"TFSWRP01")
                 && path
                     .file_name()
@@ -45,7 +61,38 @@ impl Session {
             "Неверный формат ключа"
         );
         let chat = self.key_chat(saved)?;
-        self.send_at(chat, path, "", Some(encrypted), &mut || Ok(()))
+        self.send_at(chat, path, "", Some(encrypted), checkpoint)
+    }
+
+    /// A missing search result can mean that Telegram hasn't indexed the upload.
+    /// Only a wrapped key may be looked up outside the selected destination.
+    pub fn drive_backup_receipt(
+        &mut self,
+        saved: bool,
+        name: &str,
+        id: Option<i64>,
+    ) -> Result<Option<DriveFile>> {
+        ensure!(
+            wrapped_name(name)
+                || !saved && (name.ends_with(".tfspart") || name.ends_with(".tfsbackup")),
+            "Проверьте имя части копии."
+        );
+        let chat = self.key_chat(saved)?;
+        if let Some(id) = id {
+            return Ok(Some(self.drive_message(chat, id)?.0));
+        }
+        let mut cursor = None;
+        for _ in 0..4 {
+            let page = self.search_at(chat, cursor, name, Search::Documents)?;
+            if let Some(file) = page.files.into_iter().find(|f| f.mine && f.name == name) {
+                return Ok(Some(file));
+            }
+            if page.next.is_none() {
+                break;
+            }
+            cursor = page.next;
+        }
+        Ok(None)
     }
 
     pub fn drive_fetch_wrapped(

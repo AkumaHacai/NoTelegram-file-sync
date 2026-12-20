@@ -12,7 +12,13 @@ struct LinkedDocuments {
 }
 
 impl Transport for LinkedDocuments {
-    fn send(&mut self, path: &Path) -> Result<DriveFile> {
+    fn submit(
+        &mut self,
+        doc: &Upload<'_>,
+        _mark: &mut dyn FnMut(blake3::Hash) -> Result<()>,
+    ) -> Result<DriveFile> {
+        let path = doc.path;
+        ensure!(doc.wrapped.is_none() && doc.caption.is_empty());
         ensure!(path.canonicalize()?.starts_with(&self.root));
         let id = self.documents.len() as i64 + 1;
         let size = path.metadata()?.len();

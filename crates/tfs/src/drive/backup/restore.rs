@@ -125,7 +125,7 @@ impl Job<'_> {
         let codec = key.open(transport, root, tmp.path())?;
         checkpoint()?;
         if verify {
-            transport.download_fresh(root, &path)
+            transport.download_fresh(root, &path).map(drop)
         } else {
             transport.download(root, &path)
         }
@@ -211,7 +211,7 @@ impl Job<'_> {
                     counts.emit(report, "download")?;
                     tfs_agent::check_space(self.profile, part.size * 2).context(SPACE)?;
                     if verify {
-                        transport.download_fresh(&file, &part_path)
+                        transport.download_fresh(&file, &part_path).map(drop)
                     } else {
                         transport.download(&file, &part_path)
                     }

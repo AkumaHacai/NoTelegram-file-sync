@@ -4,7 +4,7 @@
     <TargetFramework>net10.0-windows10.0.26100.0</TargetFramework>
     <TargetPlatformMinVersion>10.0.22000.0</TargetPlatformMinVersion>
     <RootNamespace>TfsDesktop</RootNamespace>
-    <Version>0.7.3</Version>
+    <Version>0.7.4</Version>
     <Platforms>x64;ARM64</Platforms>
     <PlatformTarget Condition="'$(Platform)'=='ARM64'">ARM64</PlatformTarget>
     <PlatformTarget Condition="'$(Platform)'!='ARM64'">x64</PlatformTarget>
@@ -32,7 +32,7 @@
     <RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>
   </PropertyGroup>
   <ItemGroup>
-    <EmbeddedResource Include="Translations.txt;Labels.txt;ManagerLabels.txt;StorageLabels.txt;CloudLabels.txt;UpdateLabels.txt;ScheduleLabels.txt;ProxyLabels.txt" />
+    <EmbeddedResource Include="Translations.txt;Labels.txt;ManagerLabels.txt;StorageLabels.txt;CloudLabels.txt;UpdateLabels.txt;ScheduleLabels.txt;ProxyLabels.txt;JobLabels.txt" />
     <Content Include="..\brand\NoTFS.ico"
              Link="Brand\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest"
              CopyToPublishDirectory="PreserveNewest" />

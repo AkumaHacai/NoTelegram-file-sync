@@ -86,6 +86,65 @@ fn wrapped_key_uses_saved_without_changing_group_and_only_downloads_exact_own_or
 }
 
 #[test]
+fn backup_receipt_rejects_foreign_and_forwarded_parts_and_keeps_the_selected_chat() -> Result<()> {
+    let name = "Backup-1234567890abcdef1234567890abcdef-0001.tfspart";
+    let mut original = message(32);
+    original["chat_id"] = json!(GROUP);
+    original["content"]["document"]["file_name"] = json!(name);
+    let mut foreign = original.clone();
+    foreign["sender_id"]["user_id"] = json!(456);
+    let mut forwarded = original.clone();
+    forwarded["forward_info"] = json!({"@type":"messageForwardInfo"});
+    let mut elsewhere = original.clone();
+    elsewhere["chat_id"] = json!(ME);
+    let (mut client, sent) = fake(vec![
+        supergroup(),
+        admin(),
+        supergroup(),
+        admin(),
+        json!({"@type":"foundChatMessages","messages":[foreign,forwarded,elsewhere],"next_from_message_id":32}),
+        supergroup(),
+        admin(),
+        json!({"@type":"foundChatMessages","messages":[original],"next_from_message_id":0}),
+        supergroup(),
+        admin(),
+        original,
+        supergroup(),
+        admin(),
+        saved(),
+        json!({"@type":"foundChatMessages","messages":[wrapped(77)],"next_from_message_id":0}),
+    ]);
+    client.drive_select(GROUP)?;
+    assert!(client.drive_backup_receipt(true, name, None).is_err());
+    let found = client.drive_backup_receipt(false, name, None)?.unwrap();
+    assert_eq!(found.chat_id, GROUP);
+    assert_eq!(found.id, 32);
+    assert!(found.mine);
+    assert_eq!(
+        client.drive_backup_receipt(false, name, Some(32))?,
+        Some(found)
+    );
+    let key = client.drive_backup_receipt(true, WRAPPED, None)?.unwrap();
+    assert_eq!((key.chat_id, key.id), (0, 77));
+    assert_eq!(client.drive_target_id(), GROUP);
+    let requests = sent.borrow();
+    assert!(!requests.iter().any(|q| kind(q) == "sendMessage"));
+    let pages: Vec<_> = requests
+        .iter()
+        .filter(|q| kind(q) == "searchChatMessages")
+        .collect();
+    assert_eq!(pages.len(), 3);
+    assert!(
+        pages
+            .iter()
+            .take(2)
+            .all(|q| q["chat_id"] == GROUP && q["query"] == name)
+    );
+    assert_eq!(pages[2]["chat_id"], ME);
+    Ok(())
+}
+
+#[test]
 fn confirmed_key_id_does_not_depend_on_search_indexing() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let source = dir.path().join("key");

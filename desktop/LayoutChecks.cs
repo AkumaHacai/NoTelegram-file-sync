@@ -194,6 +194,7 @@ public sealed partial class MainWindow
                 throw new InvalidDataException($"File rules layout {backup} {section.Panel.DesiredSize}");
         }
         CheckScheduleControls();
+        CheckHistoryControls();
         CheckProxyControls();
         var download=RestrictedFilesDialog(-5,8,["setup.exe"],true);
         if(download.DefaultButton!=ContentDialogButton.Close || download.PrimaryButtonText!=T("Скачать без запуска") ||
@@ -407,6 +408,38 @@ public sealed partial class MainWindow
             }
         }
         App.Record($"Schedule controls ready {Locale.Codes[Locale.Current]}");
+    }
+
+    private void CheckHistoryControls()
+    {
+        var target=new Target(-11,"Studio","group");
+        var now=DateTimeOffset.UtcNow;
+        var folder=@"C:\Work\Docs";
+        var binding=JobBinding.Sync(target,folder,"sample",FileRules.Sync);
+        var run=new JobRun(Guid.NewGuid(),binding,JobStart.Calendar,now.AddHours(-2),now,true)
+        {
+            Totals=new(2,1,1),Examples=[new("notes.txt",false,"pending")]
+        };
+        run=run.End(JobStatus.Failed,JobReason.Unconfirmed,now);
+        var row=HistoryRow(run);
+        var details=HistoryDetails(run,new(target,folder));
+        var panel=new StackPanel{Spacing=8,Width=340,FlowDirection=Manager.FlowDirection,VerticalAlignment=VerticalAlignment.Top};
+        panel.Children.Add(row);
+        panel.Children.Add(details);
+        Grid.SetRow(panel,1);
+        PageRoot.Children.Add(panel);
+        try
+        {
+            PageRoot.UpdateLayout();
+            if(row.ActualHeight<32 || row.ActualWidth>341 || details.ActualWidth>341 ||
+                details.ActualHeight<100 || !details.Children.OfType<Expander>().Any() ||
+                !details.Children.OfType<TextBlock>().Any(label=>label.Text==RetryLabel(run.RetryAt!.Value)))
+                throw new InvalidDataException($"Job history layout {row.ActualWidth}, {row.ActualHeight}, {details.ActualHeight}");
+            foreach(var value in Enum.GetValues<JobReason>().Where(v=>v!=JobReason.None))
+                if(string.IsNullOrEmpty(ReasonText(value))) throw new InvalidDataException("Job reason missing");
+            App.Record($"Job history ready {Locale.Codes[Locale.Current]}");
+        }
+        finally { PageRoot.Children.Remove(panel); }
     }
 
     private void CheckFolderCommands()

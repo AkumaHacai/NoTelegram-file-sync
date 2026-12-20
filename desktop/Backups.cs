@@ -198,7 +198,8 @@ public sealed partial class MainWindow
         AutomationProperties.SetName(list,title);
         list.ItemsSource=items.Select(e=>
         {
-            string reason=T(e.Reason switch
+            string reason=e.Reason is "read" or "pending" or "send" or "verify" or "download" or
+                "space" or "missing" or "rules" or "denied" ? SyncReason(e.Reason):T(e.Reason switch
             {
                 "name"=>"Недопустимое имя для Windows",
                 "service"=>"Служебное имя",
@@ -208,6 +209,7 @@ public sealed partial class MainWindow
                 "database"=>"База открыта или найден её журнал",
                 "mask"=>"Совпадение с маской исключения",
                 "sensitive"=>"Файл с настройками окружения",
+                "restricted"=>"Нужно подтверждение перед отправкой.",
                 "databaseType"=>"Для базы данных выберите зашифрованную копию",
                 "server"=>"Для папки серверной базы используйте экспорт базы данных.",
                 _=>"Имя или тип исключён правилами копирования"
@@ -468,14 +470,20 @@ public sealed partial class MainWindow
                 return;
             }
         }
+        var binding=JobBinding.Backup(target,source,rule,database);
         if(stage!=null || database!=null)
         {
-            await SendBackup(preparation!,stage?.Path??source,target,plan,key,mode,password,liveSqlite,rule,check);
+            await TrackJob(preparation!,binding,JobStart.Manual,null,false,null,trace=>
+                SendBackup(preparation!,stage?.Path??source,target,plan,key,mode,password,liveSqlite,rule,check,trace));
             return;
         }
         Schedule(target,WithName("Резервная копия",DriveClient.Display(Path.GetFileName(source))),async job=>
         {
-            try { await SendBackup(job,source,target,plan,key,mode,password,liveSqlite,rule,check); }
+            try
+            {
+                await TrackJob(job,binding,JobStart.Manual,null,rule?.Recurring==true,null,trace=>
+                    SendBackup(job,source,target,plan,key,mode,password,liveSqlite,rule,check,trace));
+            }
             catch(InvalidOperationException ex) when(rule is {RetryBusy:true} && ex.Message==AllBusy)
             {
                 await RetryBackup(rule,null);

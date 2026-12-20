@@ -829,6 +829,7 @@ fn changes(
 #[derive(Default)]
 struct Stats {
     issues: Vec<Value>,
+    retry_connection: bool,
     unreadable: BTreeSet<String>,
     audited: i64,
     exclusions: Option<Vec<Exclusion>>,
@@ -1906,6 +1907,7 @@ fn run_progress(
                     if tfs_telegram::SyncStop::is_transient(&e) {
                         // Only probe the connection. The send may already have succeeded.
                         read_retry(|| drive.recent())?;
+                        stats.retry_connection = true;
                         stats.issue(&relative, reason);
                     } else {
                         stats.failure(&relative, reason, e)?;
@@ -2089,6 +2091,9 @@ fn run_progress(
     }
     if !stats.issues.is_empty() {
         result["issues"] = Value::Array(stats.issues);
+    }
+    if stats.retry_connection {
+        result["retryConnection"] = json!(true);
     }
     if !deferred.is_empty() {
         result["deferred"] = json!(deferred);

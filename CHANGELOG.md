@@ -1,5 +1,19 @@
 # NoTFS changes
 
+## 0.7.4 · Job history and retries (unreleased)
+
+- Open **Settings → Schedule → Job history** or use the history button in the transfer queue. Select a job to see its last result, next run, counts, up to eight skipped items and the reason it stopped.
+- A temporary connection failure or an uncertain delivery can trigger up to three retries. NoTFS waits 1, 5 and 15 minutes after successive failures. **Retry** starts a check sooner. **Stop retries** leaves the next scheduled run in place. Changing the schedule cancels old retries.
+- Sync checks the existing file journal. A recurring folder backup reuses its key and checks previously sent parts before continuing. If Telegram lost the reply, NoTFS checks the original encrypted bytes. If delivery remains uncertain, that attempt stops without sending the same item again.
+- Retries use the connection selected in Settings. NoTFS keeps the proxy selection during an outage. A refused request or rate limit stops automatic retries for that run.
+- Keep NoTFS open and signed in. A run interrupted by closing the app requires an explicit retry. A later regular run takes precedence over an old retry for the same job. One-off backups, database exports and temporary snapshots need a new manual operation or their next scheduled run.
+
+### Что нового в разработке 0.7.4
+
+Откройте **Настройки → Расписание → История заданий** или нажмите значок истории в очереди. Если передача оборвалась, проверьте причину и время повтора. При временной потере связи NoTFS делает до трёх попыток с паузами в 1, 5 и 15 минут. Можно нажать **Повторить** сразу или **Завершить повторы**, сохранив расписание.
+
+При повторе синхронизации NoTFS сверяет журнал файлов. Для регулярной копии папки использует прежний ключ и проверяет части в Telegram. Если отправку не удалось подтвердить, повтор останавливается. [Инструкция для Windows](docs/desktop.md#история-заданий-и-повторы) · [Local storage](PRIVACY.md#job-history-in-074)
+
 ## 0.7.3 · Folder schedules and Telegram proxies
 
 This Windows 11 alpha includes the work from the 0.7.1 and 0.7.2 development builds. The previous public version was [0.7.0](https://github.com/AkumaHacai/NoTelegram-file-sync/releases/tag/v0.7.0).

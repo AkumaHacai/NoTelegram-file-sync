@@ -32,7 +32,13 @@ public sealed partial class MainWindow
 
     private void UpdateScheduleClock()
     {
-        if(_rules.Count==0 && _syncRules.Count==0 || _stopping) { _scheduleClock?.Stop(); return; }
+        bool regular=_rules.Count>0 || _syncRules.Count>0;
+        if(_stopping || _history is {Ready:false} || !regular && (_folders.Count==0 ||
+            _history?.Items.Any(job=>job.RetryAt!=null && CurrentJob(job)!=null)!=true))
+        {
+            _scheduleClock?.Stop();
+            return;
+        }
         if(_scheduleClock==null)
         {
             _scheduleClock=DispatcherQueue.CreateTimer();
@@ -58,35 +64,49 @@ public sealed partial class MainWindow
 
     private void CheckSchedules(DispatcherQueueTimer timer,object args)
     {
-        if(_busy || _stopping || _session==null || _transfers.Active) return;
+        if(_busy || _stopping || _session==null || _transfers.Active || _history is {Ready:false}) return;
         var now=DateTimeOffset.UtcNow;
         var rule=_rules.Where(r=>!_pausedBackups.Contains(r.Id) && r.DueAt<=now).MinBy(r=>r.DueAt);
         var sync=_syncRules.Values.Where(r=>_folders.GetValueOrDefault(r.Target.Id)==r.Source && r.DueAt<=now)
             .MinBy(r=>r.DueAt);
+        if(RetryDue(now,rule==null || sync!=null && sync.DueAt<rule.DueAt ? sync?.DueAt : rule.DueAt)) return;
         if(sync!=null && (rule==null || sync.DueAt<rule.DueAt))
         {
             if(_targets.Find(t=>t.Id==sync.Target.Id && t.Kind==sync.Target.Kind && t.Allowed) is {} target)
                 QueueSync(target,sync.Source,false,scheduled:sync);
             else
             {
+                _pausedSyncReasons[sync.Target.Id]=JobReason.Access;
                 DisconnectSync(sync.Target.Id);
                 UpdateAccount();
                 Notify(ReviewSchedule,InfoBarSeverity.Warning);
             }
             return;
         }
-        if(rule==null) return;
+        if(rule!=null) QueueBackup(rule);
+    }
+
+    private void QueueBackup(BackupRule rule,JobRun? previous=null)
+    {
         Schedule(rule.Target,WithName("Резервная копия",DriveClient.Display(rule.Database?.Label??Path.GetFileName(rule.Source))),async job=>
         {
             if(!_rules.Contains(rule)) return;
-            // Record the next calendar slot before a transfer can publish anything.
-            if(rule.Calendar!=null) await SaveRule(rule.Id,rule.Next(DateTimeOffset.UtcNow));
+            var start=rule.Attempts>0?JobStart.BusyFiles:rule.Calendar!=null?JobStart.Calendar:JobStart.Interval;
+            await TrackJob(job,JobBinding.Backup(rule.Target,rule.Source,rule),start,rule.DueAt,
+                rule.Recurring && rule.Database==null,previous,trace=>Execute(job,trace));
+        });
+
+        async Task Execute(TransferJob job,JobAttempt? trace)
+        {
+            // Claim the slot for both hourly and calendar rules before publishing.
+            // A retry belongs to that slot and must not move the next one.
+            if(previous==null) await SaveRule(rule.Id,rule.Next(DateTimeOffset.UtcNow));
             job.Token.ThrowIfCancellationRequested();
             try
             {
                 using var root=rule.Database==null?CloudNative.LockRoot(rule.Source):null;
                 using var keys=rule.Mode=="local"?CloudNative.LockRoot(rule.Keys):null;
-                var key=rule.NewKey();
+                var key=rule.NewKey(trace?.Run.Receipt is {} state?BackupCheckpoint.KeyId(state):null);
                 if(rule.Database==null && CloudRoots().Any(r=>Overlap(r,rule.Source)) ||
                     key!="" && (rule.Database==null && Inside(rule.Source,key) || CloudRoots().Concat(_folders.Values).Any(r=>Inside(r,key))))
                     throw new InvalidOperationException("Выберите место вне синхронизируемой папки.");
@@ -96,30 +116,26 @@ public sealed partial class MainWindow
                     job.Report(T(DatabaseTitle));
                     await db.Export(stage.Path,job.Token);
                     var dump=await Client.PlanBackupAsync(stage.Path,rule.Target.Id);
-                    await SendBackup(job,stage.Path,rule.Target,dump,key,rule.Mode,rule.Secret,false,rule,rule.Verify);
+                    await SendBackup(job,stage.Path,rule.Target,dump,key,rule.Mode,rule.Secret,false,rule,rule.Verify,trace);
                     return;
                 }
                 if(await Task.Run(rule.StillLocked))
                 {
+                    trace?.Summary(new(Skipped:rule.Waiting?.Length??0),
+                        (rule.Waiting??[]).Select(name=>new BackupExclusion(name,false,"busy")),JobReason.Busy);
                     job.Warning=await RetryBackup(rule,rule.Waiting);
                     return;
                 }
                 var plan=await Client.PlanBackupAsync(rule.Source,rule.Target.Id,rule.LiveSqlite,rule.Rules);
                 if(plan.Server) throw new InvalidOperationException("Для папки серверной базы используйте экспорт базы данных.");
-                await SendBackup(job,rule.Source,rule.Target,plan,key,rule.Mode,rule.Secret,rule.LiveSqlite,rule,rule.Verify);
+                await SendBackup(job,rule.Source,rule.Target,plan,key,rule.Mode,rule.Secret,rule.LiveSqlite,rule,rule.Verify,trace);
             }
             catch(InvalidOperationException ex) when(rule.RetryBusy && ex.Message==AllBusy)
             {
                 await RetryBackup(rule,rule.Waiting);
                 throw;
             }
-            catch
-            {
-                // A failed network response can follow an already published catalog.
-                if(_rules.Contains(rule)) await SaveRule(rule.Id,rule.Next(DateTimeOffset.UtcNow));
-                throw;
-            }
-        });
+        }
     }
 
     private async Task<string> RetryBackup(BackupRule rule,string[]? paths,bool notify=true)
@@ -133,7 +149,7 @@ public sealed partial class MainWindow
     }
 
     private async Task SendBackup(TransferJob job,string source,Target target,BackupPlan plan,string key,string mode,
-        string password,bool liveSqlite,BackupRule? rule,bool verify)
+        string password,bool liveSqlite,BackupRule? rule,bool verify,JobAttempt? trace)
     {
         long chat=target.Id;
         _creatingBackup=chat;
@@ -142,14 +158,14 @@ public sealed partial class MainWindow
         {
             if(CloudRoots().Any(root=>Overlap(root,source))) throw new InvalidOperationException(CloudFolder.LocalOnly);
             await Task.Run(()=>CloudFolder.RequireLocalSource(source));
-            var result=await Client.BackupAsync(source,key,chat,plan.Token,p=>ShowBackupProgress(job,p,plan.Bytes),mode,password,liveSqlite,verify,plan.PreSkipped,plan.Rules);
+            var result=await Client.BackupAsync(source,key,chat,plan.Token,p=>ShowBackupProgress(job,p,plan.Bytes),mode,password,liveSqlite,verify,plan.PreSkipped,plan.Rules,trace?.Checkpoint);
+            trace?.Backup(result,plan,verify);
             if(result.File is {} catalog) Published(target,catalog);
             string retry="";
             if(rule!=null)
             {
                 if(result.Busy is {Length:>0} && rule.RetryBusy) retry=await RetryBackup(rule,result.Busy,false)+" ";
-                else if(rule.Recurring) await SaveRule(rule.Id,rule.Next(DateTimeOffset.UtcNow));
-                else if(_rules.Any(r=>r.Id==rule.Id)) await SaveRule(rule.Id,null);
+                else if(!rule.Recurring && _rules.Any(r=>r.Id==rule.Id)) await SaveRule(rule.Id,null);
             }
             var failed=verify && result.Verified!=true;
             var checkedText=!verify?"":T(failed?"Восстановление не подтверждено. Сохраните ключ и проверьте копию вручную.":"Данные архива проверены.")+" ";

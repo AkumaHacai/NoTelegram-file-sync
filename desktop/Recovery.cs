@@ -16,8 +16,10 @@ public sealed partial class MainWindow
     {
         _stopping=true;
         _scheduleClock?.Stop();
+        _history=null;
         _syncStore=null;
         _syncRules.Clear();
+        _pausedSyncReasons.Clear();
         _pausedBackups.Clear();
         _ruleStore=null;
         _rules.Clear();

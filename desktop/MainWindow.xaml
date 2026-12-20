@@ -375,11 +375,15 @@
                                             </Style>
                                         </Flyout.FlyoutPresenterStyle>
                                         <Grid x:Name="QueuePanel" RowDefinitions="Auto,Auto" Width="432">
-                                            <Grid Padding="16,9,10,9" ColumnDefinitions="*,Auto" ColumnSpacing="8" MinHeight="52">
+                                            <Grid Padding="16,9,10,9" ColumnDefinitions="*,Auto,Auto" ColumnSpacing="6" MinHeight="52">
                                                 <TextBlock x:Name="QueueHeading" FontSize="16" FontWeight="SemiBold"
                                                            TextWrapping="Wrap" Foreground="{ThemeResource HeadingBrush}" VerticalAlignment="Center"/>
                                                 <Button Grid.Column="1" x:Name="ClearQueueButton" Style="{StaticResource SubtleButtonStyle}"
                                                         FontSize="13" Padding="8,5" Click="ClearFinishedTransfers" Visibility="Collapsed"/>
+                                                <Button Grid.Column="2" x:Name="QueueHistory" Style="{StaticResource SubtleButtonStyle}"
+                                                        Width="34" Height="34" Padding="0" Click="QueueHistoryClick">
+                                                    <FontIcon Glyph="&#xE81C;" FontSize="16"/>
+                                                </Button>
                                             </Grid>
                                             <TextBlock Grid.Row="1" x:Name="QueueEmpty" Margin="16,16,16,30" HorizontalAlignment="Center"
                                                        TextWrapping="Wrap" Foreground="{ThemeResource SubtleBrush}"/>

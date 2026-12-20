@@ -6,6 +6,10 @@
 
 Windows 11 users can [schedule sync and encrypted backups](README.md#schedule-sync-and-backups) separately and [test a Telegram proxy](README.md#connect-through-a-proxy) before sign-in. A [live x64 run](docs/status.md#live-telegram-test) verified that the two jobs share a queue, a missed sync runs once after restart and the restored bytes match. The maintainer also [checked recovery](docs/recovery-test.md#results) on a clean Windows profile with all three key locations.
 
+## In development
+
+The 0.7.4 branch adds [job history and retries](CHANGELOG.md#074--job-history-and-retries-unreleased). Local tests cover lost replies, interrupted transfers, restarts and switching proxy profiles. Before release, test the full transfer and restore flow through two independently working Telegram routes.
+
 ## Proposed priorities
 
 Dates and scope depend on test results and [user reports](https://github.com/AkumaHacai/NoTelegram-file-sync/issues/new/choose). Describe a workflow using invented file and chat names. Keep credentials, proxy links and logs private.
@@ -31,7 +35,7 @@ A mobile app, a separate drive letter and a media player are outside these Windo
 
 Сроки и состав следующих версий зависят от результатов испытаний и отзывов.
 
-1. **0.7.4. История заданий и связь.** Показать последний результат, следующий запуск, пропуски и причину остановки. Проверить обрыв передачи, отключение прокси и смену двух рабочих маршрутов без дублей.
+1. **0.7.4 в разработке.** [История заданий](docs/desktop.md#история-заданий-и-повторы) показывает последний результат, ближайший запуск, пропуски и причину остановки. Локально проверили пропажу ответа, перезапуск и смену прокси. До выпуска нужно повторить передачу и восстановление через два независимых рабочих маршрута Telegram и проверить отсутствие дублей.
 2. **0.8. Проверка копии перед восстановлением.** Показать, какой нужен ключ, все ли части доступны, сколько места и трафика потребуется. Проверить неверный пароль, потерянную часть, нехватку места и повтор после прерывания. Существующие файлы должны остаться целыми.
 3. **0.9. Работа в фоне по выбору пользователя.** Автозапуск при входе в Windows, управление через трей, пауза и полный выход. После сна или перезапуска каждое пропущенное задание должно выполниться один раз.
 4. **Готовность к 1.0.** Проверить весь путь от установки до скачивания и отключения папки на обеих архитектурах. Провести испытания с новыми пользователями и решить вопрос подписи издателя.

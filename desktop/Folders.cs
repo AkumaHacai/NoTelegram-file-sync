@@ -20,6 +20,7 @@ public sealed partial class MainWindow
     private readonly Dictionary<long,string> _folders=[];
     private string? _folder=>_folders.GetValueOrDefault(_destination.Id);
     private DispatcherQueueTimer? _syncTimer;
+    private DateTimeOffset _nextSyncCheck;
 
     private void SetupFolders()
     {
@@ -295,6 +296,7 @@ public sealed partial class MainWindow
         if(_folders.Keys.All(_syncRules.ContainsKey) || _automation.SyncMinutes==0) return;
         _syncTimer=DispatcherQueue.CreateTimer();
         _syncTimer.Interval=TimeSpan.FromMinutes(_automation.SyncMinutes);
+        _nextSyncCheck=DateTimeOffset.UtcNow+_syncTimer.Interval;
         _syncTimer.Tick+=SyncTick;
         _syncTimer.Start();
     }
@@ -303,9 +305,15 @@ public sealed partial class MainWindow
 
     private void SyncTick(DispatcherQueueTimer timer,object args)
     {
-        if(timer!=_syncTimer || _busy || _stopping || _session==null) return;
+        if(timer!=_syncTimer) return;
+        _nextSyncCheck=DateTimeOffset.UtcNow+timer.Interval;
+        if(_busy || _stopping || _session==null || _history is {Ready:false}) return;
         foreach(var (id,path) in _folders.ToArray())
-            if(!_syncRules.ContainsKey(id) && _targets.FirstOrDefault(t=>t.Id==id) is {} target) QueueSync(target,path,false);
+        {
+            if(_syncRules.ContainsKey(id) || _targets.FirstOrDefault(t=>t.Id==id) is not {} target) continue;
+            if(Binding(new(target,path)) is {} binding && _history?.Last(binding.Key)?.RetryAt!=null) continue;
+            QueueSync(target,path,false);
+        }
     }
 
     private Task Reconcile(bool manual)
@@ -342,7 +350,8 @@ public sealed partial class MainWindow
         catch { Notify("Не удалось сохранить журнал синхронизации.",InfoBarSeverity.Warning); }
     }
 
-    private TransferJob QueueSync(Target target,string path,bool manual,WaitingFile[]? resumed=null,SyncRule? scheduled=null)
+    private TransferJob QueueSync(Target target,string path,bool manual,WaitingFile[]? resumed=null,SyncRule? scheduled=null,
+        JobRun? previous=null)
     {
         var retry=resumed?.Select(file=>file.Name).ToArray();
         var id=target.Id;
@@ -362,13 +371,32 @@ public sealed partial class MainWindow
         {
             if(_folders.GetValueOrDefault(id)!=path) throw new OperationCanceledException();
             if(scheduled!=null && _syncRules.GetValueOrDefault(id)!=scheduled) return;
-            if(scheduled==null && !manual && retry==null && (_automation.SyncMinutes==0 || _syncRules.ContainsKey(id))) return;
+            if(scheduled==null && previous==null && !manual && retry==null && (_automation.SyncMinutes==0 || _syncRules.ContainsKey(id))) return;
+            // An individual busy-file probe is a continuation of its existing
+            // queue, not a new whole-folder run that could supersede a retry.
+            if(retry!=null) await Execute(job,null);
+            else
+            {
+                var binding=Binding(new(target,path,scheduled))??throw new InvalidOperationException(ReviewSchedule);
+                var start=scheduled!=null?JobStart.Calendar:manual?JobStart.Manual:JobStart.Interval;
+                await TrackJob(job,binding,start,scheduled?.DueAt,true,previous,trace=>Execute(job,trace));
+            }
+        },()=>{ if(!_syncRules.ContainsKey(id)) Pause(); });
+
+        async Task Execute(TransferJob job,JobAttempt? trace)
+        {
+            int sent=0;
             var progress=new Progress<SyncUpdate>(update=>
             {
                 if(!job.Active) return;
                 job.Report(WithName(update.Stage=="sent"?"Отправлен":"Отправляется",DriveClient.Display(update.Relative,55)));
                 if(_destination.Id==id && _folder==path) ShowFileProgress(update);
             });
+            void Report(SyncUpdate update)
+            {
+                if(update.Stage=="sent") Interlocked.Increment(ref sent);
+                ((IProgress<SyncUpdate>)progress).Report(update);
+            }
             var profile=Profile;
             SyncResult result;
             try
@@ -389,7 +417,8 @@ public sealed partial class MainWindow
                     job.Token.ThrowIfCancellationRequested();
                     AttachWaits(target,path,null);
                 }
-                result=await Client.SyncAsync(path,id,((IProgress<SyncUpdate>)progress).Report,manual,retry:retry,selection:SyncRules(id));
+                result=await Client.SyncAsync(path,id,Report,manual,retry:retry,selection:SyncRules(id));
+                trace?.Sync(result);
                 if(_syncRules.TryGetValue(id,out var bound) && bound.ApprovedState!="known")
                     await SaveSyncRule(id,bound with {ApprovedState="known"});
                 if(manual && id==0 && result is {Restricted.Length:>0,Token.Length:64})
@@ -399,16 +428,19 @@ public sealed partial class MainWindow
                     job.Token.ThrowIfCancellationRequested();
                     if(choice==ContentDialogResult.Primary && _folders.GetValueOrDefault(id)==path)
                     {
-                        var next=await Client.SyncAsync(path,id,((IProgress<SyncUpdate>)progress).Report,true,result.Token,selection:SyncRules(id));
+                        var next=await Client.SyncAsync(path,id,Report,true,result.Token,selection:SyncRules(id));
                         result=next with {Uploaded=result.Uploaded+next.Uploaded,Downloaded=result.Downloaded+next.Downloaded,
+                            RetryConnection=result.RetryConnection || next.RetryConnection,
                             Deferred=(result.Deferred??[]).Concat(next.Deferred??[]).Distinct().ToArray(),
                             Revisit=(result.Revisit??[]).Concat(next.Revisit??[]).Distinct().ToArray(),
                             Issues=(result.Issues??[]).Concat(next.Issues??[]).Distinct().ToArray()};
+                        trace?.Sync(result);
                     }
                 }
             }
             catch(TemporaryDriveException ex)
             {
+                trace?.InterruptedSync(sent,JobReason.Offline);
                 if(_folders.GetValueOrDefault(id)!=path || !_connections.TryGetValue(id,out var connection)) return;
                 // Resume by reconciling the journal, never by repeating a raw send.
                 var now=DateTimeOffset.UtcNow;
@@ -421,8 +453,11 @@ public sealed partial class MainWindow
                 await RecordSyncIssues(profile,target,path,[new("",DriveClient.Display(ErrorMessage(ex)))]);
                 return;
             }
-            catch(Exception ex) when(ex is not OperationCanceledException)
+            catch(Exception ex)
             {
+                trace?.InterruptedSync(sent,JobFailure(ex));
+                if(ex is OperationCanceledException) throw;
+                if(_syncRules.ContainsKey(id)) _pausedSyncReasons[id]=JobFailure(ex);
                 Pause();
                 await RecordSyncIssues(profile,target,path,[new("",DriveClient.Display(ErrorMessage(ex)))]);
                 throw;
@@ -448,7 +483,7 @@ public sealed partial class MainWindow
                     result.Conflicts+result.Skipped>0 ? InfoBarSeverity.Warning : InfoBarSeverity.Success,TargetLabel(target));
             if(result.Exclusions is {Length:>0} excluded)
                 Status.ActionButton=SkippedFiles(excluded,result.Busy??[],result.ExcludedCount);
-        },()=>{ if(!_syncRules.ContainsKey(id)) Pause(); });
+        }
     }
 
     private void DisconnectSync(long id)
@@ -459,6 +494,7 @@ public sealed partial class MainWindow
         if(_syncJobs.Remove(id,out var job)) _transfers.Cancel(job);
         if(id==_destination.Id) { _rowStages.Clear(); SyncStatus.Text=""; }
         UpdateSyncTimer();
+        UpdateScheduleClock();
     }
 
     private void StopSync(bool all=false)

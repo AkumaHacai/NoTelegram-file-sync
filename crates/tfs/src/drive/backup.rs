@@ -15,7 +15,10 @@ use tfs_agent::{Item, Restore};
 use tfs_archive::{BACKUP_CATALOG_OVERHEAD, BACKUP_OVERHEAD, BLOCK_SIZE, BackupCodec};
 use tfs_telegram::{DriveFile, PREMIUM_LIMIT, Session};
 
+mod delivery;
+pub(super) use delivery::{INVALID_STATE, PENDING, SAVE};
 pub(super) mod key;
+use delivery::{Delivery, Upload};
 #[cfg(test)]
 mod large;
 mod restore;
@@ -25,7 +28,7 @@ mod tests;
 
 const MAX_CATALOG: usize = 64 * 1024 * 1024;
 const INVALID: &str = "Копия повреждена или неполна. Восстановление отменено.";
-const CHANGED: &str = "Папка или лимит изменились. Проверьте состав копии заново.";
+pub(super) const CHANGED: &str = "Папка или лимит изменились. Проверьте состав копии заново.";
 const KEY: &str = "Выберите новый ключ .tfskey вне исходной папки.";
 const SPACE: &str = "Недостаточно места для временной части или восстановления.";
 const SEND: &str = "Передача прервана. Проверьте чат перед повтором. Сохраните ключ.";
@@ -70,13 +73,18 @@ struct Part {
 }
 
 pub(super) trait Transport {
-    fn send(&mut self, path: &Path) -> Result<DriveFile>;
-    fn send_catalog(&mut self, path: &Path, caption: &str) -> Result<DriveFile> {
-        ensure!(caption.is_empty());
-        self.send(path)
-    }
-    fn send_wrapped(&mut self, _saved: bool, _path: &Path, _bytes: &[u8]) -> Result<DriveFile> {
-        anyhow::bail!("unsupported key destination")
+    fn submit(
+        &mut self,
+        doc: &Upload<'_>,
+        mark: &mut dyn FnMut(blake3::Hash) -> Result<()>,
+    ) -> Result<DriveFile>;
+    fn receipt(
+        &mut self,
+        _saved: bool,
+        _name: &str,
+        _id: Option<i64>,
+    ) -> Result<Option<DriveFile>> {
+        anyhow::bail!("unsupported receipt lookup")
     }
     fn fetch_wrapped(
         &mut self,
@@ -89,17 +97,24 @@ pub(super) trait Transport {
     }
     fn info(&mut self, id: i64) -> Result<DriveFile>;
     fn download(&mut self, file: &DriveFile, dest: &Path) -> Result<()>;
-    fn download_fresh(&mut self, file: &DriveFile, dest: &Path) -> Result<()> {
-        self.download(file, dest)
+    fn download_fresh(&mut self, file: &DriveFile, dest: &Path) -> Result<blake3::Hash> {
+        self.download(file, dest)?;
+        Ok(blake3::Hasher::new()
+            .update_reader(File::open(dest)?)?
+            .finalize())
     }
 }
 
 impl Transport for Session {
-    fn send_catalog(&mut self, path: &Path, caption: &str) -> Result<DriveFile> {
-        self.drive_send_caption(path, caption)
+    fn submit(
+        &mut self,
+        doc: &Upload<'_>,
+        mark: &mut dyn FnMut(blake3::Hash) -> Result<()>,
+    ) -> Result<DriveFile> {
+        self.drive_send_backup(doc.path, doc.caption, doc.wrapped, mark)
     }
-    fn send_wrapped(&mut self, saved: bool, path: &Path, bytes: &[u8]) -> Result<DriveFile> {
-        self.drive_send_wrapped(saved, path, bytes)
+    fn receipt(&mut self, saved: bool, name: &str, id: Option<i64>) -> Result<Option<DriveFile>> {
+        self.drive_backup_receipt(saved, name, id)
     }
     fn fetch_wrapped(
         &mut self,
@@ -110,17 +125,14 @@ impl Transport for Session {
     ) -> Result<()> {
         self.drive_fetch_wrapped(saved, name, hint, dest)
     }
-    fn send(&mut self, path: &Path) -> Result<DriveFile> {
-        self.drive_send(path)
-    }
     fn info(&mut self, id: i64) -> Result<DriveFile> {
         self.drive_info(id)
     }
     fn download(&mut self, file: &DriveFile, dest: &Path) -> Result<()> {
         self.drive_download(file, dest)
     }
-    fn download_fresh(&mut self, file: &DriveFile, dest: &Path) -> Result<()> {
-        self.drive_download_fresh(file, dest).map(drop)
+    fn download_fresh(&mut self, file: &DriveFile, dest: &Path) -> Result<blake3::Hash> {
+        self.drive_download_fresh(file, dest)
     }
 }
 
@@ -287,12 +299,25 @@ impl Job<'_> {
         )
     }
 
-    pub(super) fn create(
+    #[cfg(test)]
+    fn create(
         &self,
         transport: &mut impl Transport,
         folder: &Path,
         key: key::Key,
         token: &str,
+        report: &mut Report<'_>,
+    ) -> Result<(Value, DriveFile)> {
+        self.create_with_receipts(transport, folder, key, token, None, report)
+    }
+
+    pub(super) fn create_with_receipts(
+        &self,
+        transport: &mut impl Transport,
+        folder: &Path,
+        key: key::Key,
+        token: &str,
+        resume: Option<Value>,
         report: &mut Report<'_>,
     ) -> Result<(Value, DriveFile)> {
         let plan = self.scan(folder)?;
@@ -322,7 +347,8 @@ impl Job<'_> {
         );
         tfs_agent::check_space(self.profile, reserve.min(self.limit)).context(SPACE)?;
         checkpoint()?;
-        let (codec, tag, publication) = key.prepare(&plan.root)?;
+        let (mut delivery, tag, publication) =
+            Delivery::prepare(key, &plan.root, token, resume, report)?;
         let mut catalog = Catalog {
             version: if plan.items.iter().any(|item| {
                 !sync::backup_allowed(
@@ -378,7 +404,7 @@ impl Job<'_> {
                     );
                 }
                 let data = &buffer[..n];
-                codec.encode_into(data, &mut record)?;
+                delivery.codec.encode_into(data, &mut record)?;
                 let stored = record.len() as u64;
                 ensure!(
                     stored <= self.limit && stored <= (n + BACKUP_OVERHEAD) as u64,
@@ -386,7 +412,14 @@ impl Job<'_> {
                 );
                 if used + stored > self.limit {
                     drop(volume.take());
-                    catalog.flush(transport, tmp.path(), used, &mut counts, report)?;
+                    catalog.flush(
+                        transport,
+                        tmp.path(),
+                        used,
+                        &mut counts,
+                        report,
+                        &mut delivery,
+                    )?;
                     used = 0;
                 }
                 if volume.is_none() {
@@ -397,9 +430,11 @@ impl Job<'_> {
                     .context(INVALID)?
                     .write_all(&record)
                     .context(SPACE)?;
+                let digest = blake3::hash(data);
+                delivery.block(n, record.len(), digest);
                 entry.blocks.push(Block {
                     stored: stored as u32,
-                    hash: blake3::hash(data).to_hex().to_string(),
+                    hash: digest.to_hex().to_string(),
                 });
                 used += stored;
                 left -= n as u64;
@@ -415,7 +450,14 @@ impl Job<'_> {
         catalog.skipped = counts.skipped;
         if volume.is_some() {
             drop(volume);
-            catalog.flush(transport, tmp.path(), used, &mut counts, report)?;
+            catalog.flush(
+                transport,
+                tmp.path(),
+                used,
+                &mut counts,
+                report,
+                &mut delivery,
+            )?;
         }
         // A live SQLite snapshot is bound to a read transaction, not a timestamp.
         let current = sync::checked_root(folder, self.profile, self.account)?;
@@ -442,18 +484,35 @@ impl Job<'_> {
         ensure!(catalog.validate()? == counts.bytes, "{INVALID}");
         let bytes = serde_json::to_vec(&catalog)?;
         ensure!(bytes.len() <= MAX_CATALOG, "{TOO_LARGE}");
-        let data = codec.seal_catalog(&bytes)?;
+        let fingerprint = blake3::hash(&bytes);
+        let data = delivery.codec.seal_catalog(&bytes)?;
         drop(bytes);
         checkpoint()?;
         if matches!(publication, key::Publication::Cloud { .. }) {
             counts.emit(report, "upload")?;
         }
-        let caption = publication.confirm(transport, tmp.path(), self.chat, &data)?;
+        let caption = publication.confirm(
+            transport,
+            tmp.path(),
+            self.chat,
+            &data,
+            &mut delivery,
+            report,
+        )?;
         let path = tmp.path().join(catalog.filename());
         fs::write(&path, &data).context(SPACE)?;
         checkpoint()?;
         counts.emit(report, "upload")?;
-        let root = transport.send_catalog(&path, &caption).context(SEND)?;
+        let root = delivery.publish(
+            transport,
+            Upload {
+                path: &path,
+                caption: &caption,
+                wrapped: None,
+            },
+            fingerprint,
+            report,
+        )?;
         ensure!(
             root.chat_id == self.chat
                 && root.mine
@@ -492,12 +551,23 @@ impl Catalog {
         size: u64,
         counts: &mut Counts,
         report: &mut Report<'_>,
+        delivery: &mut Delivery,
     ) -> Result<()> {
         checkpoint()?;
         let name = self.next_name();
         let path = dir.join(&name);
         counts.emit(report, "upload")?;
-        let sent = transport.send(&path).context(SEND)?;
+        let fingerprint = delivery.finish_part();
+        let sent = delivery.publish(
+            transport,
+            Upload {
+                path: &path,
+                caption: "",
+                wrapped: None,
+            },
+            fingerprint,
+            report,
+        )?;
         ensure!(
             sent.chat_id == self.chat
                 && sent.mine

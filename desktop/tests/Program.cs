@@ -219,6 +219,7 @@ if(OperatingSystem.IsWindows())
         var retryRule=BackupRule.Create(new(-5,"Group","group"),nested,"local","",Path.Combine(sibling,"key.tfskey"),true);
         await ScheduleTest.Journals(nested,sibling,Identity(nested),retryRule);
         await ProxyTest.Store(sibling);
+        await JobHistoryTest.Run(sibling,retryRule);
         var now=DateTimeOffset.UtcNow;
         var again=retryRule.Retry(now,["busy.db"])!;
         Check(again.Due==now.AddMinutes(1) && again.NewKey()!=again.NewKey() && !again.StillLocked());

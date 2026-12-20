@@ -40,6 +40,8 @@ Choose the folder and destination, check the next run in Windows local time and 
 
 Keep NoTFS open and signed in. After sleep or a restart, each overdue job runs once when you return to the same account. Jobs run one at a time. If both are due together, the backup goes first. Removing a sync job disconnects its folder and leaves the files in place.
 
+**In development for 0.7.4.** Open **Settings → Schedule → Job history** to see why a run stopped, which files were skipped and when the next attempt is due. Select **Retry** to check an interrupted sync or recurring folder backup. [How retries work](CHANGELOG.md#074--job-history-and-retries-unreleased)
+
 ## Connect through a proxy
 
 NoTFS connects directly by default. Before sign-in or during a session, open **Settings → Proxy**. Choose the manual Windows proxy, SOCKS5, HTTP CONNECT or MTProto.

@@ -1,0 +1,210 @@
+#if WINDOWS
+using System.Text;
+using System.Text.Json;
+using TfsDesktop;
+
+internal static class JobHistoryTest
+{
+    private static void Check(bool value,string message)
+    {
+        if(!value) throw new Exception("Job history: "+message);
+    }
+
+    private static readonly string State=JsonSerializer.Serialize(new
+    {
+        tag=Guid.NewGuid().ToString("N"),envelope=(string?)null,@sealed="protected-test-receipt"
+    });
+
+    internal static async Task Run(string root,BackupRule original)
+    {
+        string storage=Directory.CreateDirectory(Path.Combine(root,"history-only")).FullName;
+        var now=DateTimeOffset.UtcNow;
+        var rule=original with {Hours=1,Target=new(-5,"History fixture","group")};
+        var backup=JobBinding.Backup(rule.Target,rule.Source,rule);
+        var sync=JobBinding.Sync(rule.Target,rule.Source,rule.Identity,FileRules.Sync);
+        Check(sync.Key!=backup.Key,"distinct sync and backup");
+        Check(sync.Key!=JobBinding.Sync(rule.Target,rule.Source,rule.Identity+"-replaced",FileRules.Sync).Key,
+            "folder replacement cannot inherit pending work");
+        Check(backup.Key!=JobBinding.Backup(rule.Target,rule.Source,rule with {Id=Guid.NewGuid()}).Key,
+            "new schedule cannot inherit a backup");
+        Check(backup.Key==JobBinding.Backup(rule.Target,rule.Source,rule.Next(now)).Key,"next slot preserves identity");
+
+        var history=new JobHistory(storage,"one");
+        await history.Load();
+        var trace=await history.Begin(backup,JobStart.Calendar,now,true);
+        await trace.Checkpoint!.Save(State);
+        var file=Path.Combine(storage,"job-history-one.dpapi");
+        var bytes=await File.ReadAllBytesAsync(file);
+        foreach(var encoding in new[]{Encoding.UTF8,Encoding.Unicode})
+        {
+            string compact=encoding.GetString(bytes);
+            Check(!compact.Contains("History fixture") && !compact.Contains("protected-test-receipt"),"protected journal");
+        }
+        try { await history.Begin(backup,JobStart.Manual,null,true); throw new Exception("overlapping backup"); }
+        catch(InvalidOperationException) {}
+        history=new JobHistory(storage,"one");
+        await history.Load();
+        var interrupted=history.Items.Single();
+        Check(interrupted is {Status:JobStatus.Interrupted,Retryable:true,RetryAt:null} &&
+            interrupted.Receipt==State,"recovered interrupted snapshot without auto-send");
+        var restoredKey=rule.NewKey(BackupCheckpoint.KeyId(interrupted.Receipt!));
+        Check(Path.GetFileName(restoredKey)==$"Backup-{BackupCheckpoint.KeyId(State):N}.tfskey","same local key");
+        await history.Clear();
+        Check(history.Items.Count==1,"clear keeps recoverable attempts");
+        var retry=await history.Begin(backup,JobStart.Calendar,null,true,interrupted);
+        Check(retry.Checkpoint!.State==State && retry.Run.Id==interrupted.Id && retry.Run.Retries==1,"receipt survives restart");
+        retry.Backup(new(2,34,1,1,"archive",Verified:true),new(2,34,1,1024,"token",[new("file.tmp",false,"mask")]),true);
+        await retry.Finish(JobStatus.Warning);
+        Check(history.Items.Single() is {Status:JobStatus.Warning,Retryable:false,Receipt:null,
+            Examples.Length:1,Totals:{Verified:true,Parts:1,Skipped:1}},"committed result discards recovery data");
+        try { await history.Begin(backup,JobStart.Calendar,null,true,interrupted); throw new Exception("stale retry"); }
+        catch(InvalidOperationException) {}
+
+        var other=new JobHistory(storage,"two");
+        await other.Load();
+        Check(other.Items.Count==0,"profile separation");
+        File.Copy(file,Path.Combine(storage,"job-history-two.dpapi"));
+        try { await other.Load(); throw new Exception("accepted another account's journal"); }
+        catch(JobHistoryException) {}
+        Check(!other.Ready,"invalid journal fails closed");
+        await other.Reset();
+        Check(other.Ready && other.Items.Count==0,"explicit reset after corruption");
+
+        JobRun? pending=null;
+        foreach(int delay in new[]{1,5,15,0})
+        {
+            var attempt=await history.Begin(sync,JobStart.Calendar,now,true,pending);
+            attempt.Sync(new(1,0,0,1,Issues:[new("test.txt","pending")]));
+            await attempt.Finish(JobStatus.Failed);
+            pending=history.Last(sync.Key)!;
+            Check(pending.Id==attempt.Run.Id && pending.Retryable &&
+                pending.RetryAt==(delay==0?null:pending.Finished!.Value.AddMinutes(delay)),"bounded retry delay");
+            Check(history.Items.Count==2,"retries stay with original run");
+            history=new JobHistory(storage,"one");
+            await history.Load();
+            pending=history.Last(sync.Key)!;
+        }
+        await history.Retire(sync.Key);
+        Check(!history.Last(sync.Key)!.Retryable,"explicitly stop retrying");
+        var cancelled=await history.Begin(sync,JobStart.Manual,null,true);
+        await cancelled.Finish(JobStatus.Cancelled,JobReason.Stopped);
+        Check(cancelled.Run is {RetryAt:null,Retryable:true},"no automatic replay of cancelled work");
+        var finished=await history.Begin(sync,JobStart.Interval,null,true);
+        finished.Sync(new(3,4,0,12,Busy:Enumerable.Range(0,12).Select(i=>$"test{i}.txt").ToArray()));
+        await finished.Finish(JobStatus.Warning);
+        Check(finished.Run.Examples.Length==JobRun.SampleLimit && finished.Run.Totals.Skipped==12 &&
+            !history.Items.Single(r=>r.Id==cancelled.Run.Id).Retryable,"skip sample bounded, new run supersedes old");
+        var single=await history.Begin(backup,JobStart.Manual,null,false);
+        await single.Finish(JobStatus.Failed,JobReason.Offline);
+        Check(single.Checkpoint==null && !single.Run.Retryable && single.Run.RetryAt==null,"one-off backup never retains a secret or retries");
+        await history.Clear();
+        Check(history.Items.Count==0 && !File.Exists(file),"explicit clear");
+        var partial=await history.Begin(sync,JobStart.Interval,null,true);
+        partial.InterruptedSync(2,JobReason.Offline);
+        await partial.Finish(JobStatus.Failed);
+        var continued=await history.Begin(sync,JobStart.Interval,null,true,partial.Run);
+        continued.Sync(new(1,1,0,0));
+        await continued.Finish(JobStatus.Completed);
+        Check(continued.Run is {Previous:JobReason.Offline,RetryAt:null,Totals:{Sent:3,Downloaded:1}},
+            "confirmed transfers survive a retry");
+        foreach(var reason in new[]{JobReason.Throttled,JobReason.Access,JobReason.Changed,JobReason.Replaced})
+        {
+            var stopped=await history.Begin(backup,JobStart.Calendar,now,true);
+            await stopped.Checkpoint!.Save(State);
+            await stopped.Finish(JobStatus.Failed,reason);
+            Check(stopped.Run is {RetryAt:null,Retryable:false,Receipt:null},"permanent refusal stops the job");
+        }
+        await Limit(storage,backup,now);
+        await Protocol();
+        await Routes(storage);
+        Console.WriteLine("Passed: job history, encrypted checkpoints, interrupted runs, bounded retries and proxy recovery.");
+    }
+
+    private static async Task Limit(string storage,JobBinding binding,DateTimeOffset now)
+    {
+        var store=new WorkJournal<JobRun>(storage,"bounded","job-history");
+        JobRun Fixture(int id)=>new JobRun(Guid.NewGuid(),binding with {Key=id.ToString("X64")},
+            JobStart.Calendar,now,now,true).End(JobStatus.Failed,JobReason.Offline,now);
+        var pending=Enumerable.Range(1,JobHistory.Limit).Select(Fixture).ToArray();
+        await store.Save(pending);
+        var history=new JobHistory(storage,"bounded");
+        await history.Load();
+        try { await history.Begin(binding,JobStart.Calendar,now,true); throw new Exception("evicted pending state"); }
+        catch(InvalidOperationException) {}
+        await history.Retire(pending[0].Binding.Key);
+        var next=await history.Begin(binding,JobStart.Interval,null,true);
+        await next.Finish(JobStatus.Completed);
+        await history.Load();
+        Check(history.Items.Count==JobHistory.Limit && history.Last(pending[0].Binding.Key)==null &&
+            history.Items.Last().Id==pending[^1].Id && history.Items.First().Id==next.Run.Id,
+            "trim only finished jobs, never pending receipts");
+    }
+
+    private static async Task Protocol()
+    {
+        string sample="{\"event\":\"backupCheckpoint\",\"state\":"+State+"}\n";
+        string sent="{\"ok\":true,\"files\":1,\"parts\":1,\"bytes\":9,\"skipped\":0,\"catalog\":\"test\"}\n";
+        string failed="{\"ok\":false,\"error\":\"stopped\",\"backupFailure\":\"storage\"}\n";
+        const string next="{\"ok\":true,\"files\":[],\"next\":null}\n";
+        foreach(string value in new[]{"{}",State.Replace("protected-test-receipt",new string('a',BackupCheckpoint.MaxBytes)),
+            State.Replace("protected-test-receipt",""),State.Insert(1,"\"password\":\"fixture\",")})
+        {
+            try { BackupCheckpoint.KeyId(value); throw new Exception("malformed checkpoint accepted"); }
+            catch(InvalidDataException) {}
+        }
+        foreach(string reason in new[]{"access","throttled"})
+        {
+            string stop=JsonSerializer.Serialize(new{ok=false,error="fixture",stop=reason});
+            using var refused=new DriveClient(new StringReader(stop),new StringWriter());
+            try { await refused.ListAsync(null); throw new Exception("refusal was ignored"); }
+            catch(RejectedDriveException rejected) { Check(rejected.Throttled==(reason=="throttled"),"typed stop reason"); }
+        }
+        foreach(bool fail in new[]{false,true})
+        {
+            using var log=new StringWriter();
+            using var client=new DriveClient(new StringReader(sample+(fail?failed:sent)+next),log);
+            string? saved=null;
+            var checkpoint=new BackupCheckpoint(State,s=>
+            {
+                if(fail) throw new IOException("fixture");
+                saved=s;
+                return Task.CompletedTask;
+            });
+            try
+            {
+                var response=await client.BackupAsync("folder","fixture.tfskey",0,"token",_=>{},checkpoint:checkpoint);
+                Check(!fail && response.Files==1 && saved==State,"persist before acknowledgement");
+            }
+            catch(BackupDeliveryException ex) when(fail && ex.Reason=="storage") {}
+            Check((await client.ListAsync(null)).Files.Count==0,"drain failure before next command");
+            var lines=log.ToString().Split('\n',StringSplitOptions.RemoveEmptyEntries).Select(s=>JsonSerializer.Deserialize<JsonElement>(s)).ToArray();
+            Check(lines.Length==3 && lines[0].GetProperty("resume").GetProperty("sealed").GetString()=="protected-test-receipt" &&
+                lines[1].GetProperty("stored").GetBoolean()!=fail,"resume existing checkpoint and acknowledge commit");
+        }
+    }
+
+    private static async Task Routes(string root)
+    {
+        var store=new ConnectionStore(root,false);
+        var a=new ProxyProfile("socks5","127.0.0.1",1080);
+        var b=new ProxyProfile("http","127.0.0.1",9090);
+        const string ok="{\"ok\":true}\n";
+        const string offline="{\"ok\":false,\"error\":\"offline\",\"transient\":true}\n";
+        using var log=new StringWriter();
+        using var client=new DriveClient(new StringReader(ok+offline+ok+ok),log);
+        await store.Apply(a,client,null);
+        try { await store.Reconnect(client,a); throw new Exception("offline proxy continued"); }
+        catch(TemporaryDriveException) {}
+        Check(await store.Load()==a,"outage preserves the original choice");
+        await store.Apply(b,client,a);
+        var reopened=new ConnectionStore(root,false);
+        Check(await reopened.Reconnect(client,b)==b,"retry on new route after restart");
+        await reopened.Save(ProxyProfile.Direct);
+        try { await reopened.Reconnect(client,b); throw new Exception("missing profile fell back to direct"); }
+        catch(InvalidDataException) {}
+        var ports=log.ToString().Split('\n',StringSplitOptions.RemoveEmptyEntries)
+            .Select(s=>JsonSerializer.Deserialize<JsonElement>(s).GetProperty("proxy").GetProperty("port").GetInt32());
+        Check(ports.SequenceEqual([1080,1080,9090,9090]),"no implicit direct connection on failure or restart");
+    }
+}
+#endif

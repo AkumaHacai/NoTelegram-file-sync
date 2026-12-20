@@ -36,12 +36,12 @@ internal sealed record BackupRule(Guid Id,Target Target,string Source,string Ide
         return CloudNative.RootIdentity(root);
     }
 
-    internal string NewKey()
+    internal string NewKey(Guid? resume=null)
     {
         if(!Target.Allowed || (Database?.Label??Identify(Source))!=Identity) throw new InvalidDataException();
         if(Mode!="local") return "";
         if(Identify(Keys)!=KeyIdentity || CloudNative.IsCloudPath(Keys)) throw new InvalidDataException();
-        return Path.Combine(Keys,$"Backup-{Guid.NewGuid():N}.tfskey");
+        return Path.Combine(Keys,$"Backup-{resume??Guid.NewGuid():N}.tfskey");
     }
 
     internal BackupRule? Retry(DateTimeOffset now,string[]? paths=null)

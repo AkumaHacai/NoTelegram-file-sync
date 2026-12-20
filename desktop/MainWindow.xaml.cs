@@ -273,6 +273,7 @@ public sealed partial class MainWindow : Window
                 try { await SettingsStore.SaveAsync(pair); }
                 catch { Notify("Вход выполнен, но Windows не сохранила параметры API.", InfoBarSeverity.Warning); }
             }
+            await LoadJobHistory();
             await LoadWaits();
             await LoadBackupRules();
             await ResumeTrees();

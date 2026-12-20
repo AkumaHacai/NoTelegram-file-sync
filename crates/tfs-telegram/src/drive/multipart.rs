@@ -151,7 +151,7 @@ impl Session {
             // Sync supplies its own immutable staging path after releasing
             // the editor's file. Cloud revisions are already staged as well.
             drop(source);
-            return self.send_at(self.drive_chat, path, caption, None, checkpoint);
+            return self.send_at(self.drive_chat, path, caption, None, &mut |_| checkpoint());
         }
         let full = hash_in_caption(caption)?;
         let name = path.file_name().and_then(|v| v.to_str()).context(INVALID)?;
@@ -224,7 +224,7 @@ impl Session {
         ensure!(data.len() as u64 <= MAX_MANIFEST, INVALID);
         let path = temp.path().join(format!("{}.tfsjoin", blake3::hash(&data)));
         fs::write(&path, &data)?;
-        let raw = self.send_at(self.drive_chat, &path, &header, None, checkpoint)?;
+        let raw = self.send_at(self.drive_chat, &path, &header, None, &mut |_| checkpoint())?;
         let logical = project(raw.clone()).context(INVALID)?;
         validate_catalog(&data, &raw, &logical)?;
         Ok(logical)

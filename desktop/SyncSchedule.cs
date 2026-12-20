@@ -7,6 +7,7 @@ public sealed partial class MainWindow
     private const string SyncRuleError="Не удалось прочитать или сохранить расписание синхронизации.";
     private const string ReviewSchedule="Проверьте папку и чат в настройках расписания.";
     private readonly Dictionary<long,SyncRule> _syncRules=[];
+    private readonly Dictionary<long,JobReason> _pausedSyncReasons=[];
     private WorkJournal<SyncRule>? _syncStore;
 
     private async Task LoadSyncRules()
@@ -28,7 +29,11 @@ public sealed partial class MainWindow
         foreach(var rule in _syncRules.Values)
         {
             try { await RestoreScheduledFolder(rule); }
-            catch { paused=true; } // Keep the rule visible so the user can retry or remove it.
+            catch(Exception ex)
+            {
+                _pausedSyncReasons[rule.Target.Id]=JobFailure(ex);
+                paused=true;
+            }
         }
         UpdateAccount();
         UpdateScheduleClock();
@@ -55,6 +60,7 @@ public sealed partial class MainWindow
         });
         _connections[id]=(rule.Identity,rule.Rules);
         _folders.Add(id,path);
+        _pausedSyncReasons.Remove(id);
         if(_destination.Id==id) _comparisonFolder=path;
         // Do not resume a busy-file retry or run a scan before the chosen time.
     }
@@ -63,11 +69,16 @@ public sealed partial class MainWindow
     {
         if(_syncStore==null || replacement!=null && (!replacement.Valid || replacement.Target.Id!=chat))
             throw new InvalidOperationException(SyncRuleError);
+        // A newly approved time supersedes any older retry, even when the
+        // user picked the same folder and chat again after disconnecting.
+        var old=_syncRules.GetValueOrDefault(chat);
+        if(old?.Calendar!=replacement?.Calendar && (old??replacement) is {} rule)
+            await RetireRetry(JobBinding.Sync(rule.Target,rule.Source,rule.Identity,rule.Rules));
         var updated=_syncRules.Values.Where(r=>r.Target.Id!=chat).ToList();
         if(replacement!=null) updated.Add(replacement);
         try { await _syncStore.Save(updated.ToArray()); }
         catch { throw new InvalidOperationException(SyncRuleError); }
-        if(replacement==null) _syncRules.Remove(chat);
+        if(replacement==null) { _syncRules.Remove(chat); _pausedSyncReasons.Remove(chat); }
         else _syncRules[chat]=replacement;
         UpdateScheduleClock();
     }

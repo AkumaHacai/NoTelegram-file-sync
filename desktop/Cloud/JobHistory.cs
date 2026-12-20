@@ -1,0 +1,244 @@
+#if WINDOWS
+using System.Security.Cryptography;
+using System.Text.Json;
+
+namespace TfsDesktop;
+
+internal enum JobKind { Sync, Backup, Export }
+internal enum JobStart { Calendar, Interval, Manual, BusyFiles }
+internal enum JobStatus { Running, Completed, Warning, Cancelled, Failed, Interrupted }
+internal enum JobReason
+{
+    None, Offline, Unconfirmed, Changed, Storage, Busy, Skipped, Conflict, Verification,
+    Access, Missing, Other, Stopped, Connection, Replaced, Export, Throttled, Space
+}
+
+// A history entry cannot supply a path or a destination for an upload. Always
+// resolve its binding against the active account's approved folders and rules.
+internal sealed record JobBinding(string Key,JobKind Kind,string Folder,string Destination,bool Saved)
+{
+    internal static JobBinding Sync(Target target,string path,string identity,FileRules rules)=>
+        Create(JobKind.Sync,target,path,identity,rules,null);
+
+    internal static JobBinding Backup(Target target,string source,BackupRule? rule,DatabaseSource? database=null)
+    {
+        database??=rule?.Database;
+        return Create(database==null?JobKind.Backup:JobKind.Export,target,database?.Name??source,
+            rule?.Identity??"",rule?.Rules,rule?.Id);
+    }
+
+    private static JobBinding Create(JobKind kind,Target target,string source,string identity,FileRules? rules,Guid? id)
+    {
+        var key=Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(
+            new {kind,target.Id,target.Kind,source,identity,rules,rule=id})));
+        var leaf=Path.GetFileName(Path.TrimEndingDirectorySeparator(source));
+        return new(key,kind,DriveClient.Display(leaf,128),DriveClient.Display(target.Title,128),target.Id==0);
+    }
+}
+
+internal sealed record JobTotals(long Sent=0,long Downloaded=0,long Skipped=0,long Conflicts=0,long Parts=0,bool? Verified=null);
+
+internal sealed record JobRun(Guid Id,JobBinding Binding,JobStart Start,DateTimeOffset? Due,DateTimeOffset Started,
+    bool Resumable,JobStatus Status=JobStatus.Running,JobReason Reason=JobReason.None)
+{
+    public DateTimeOffset? Finished {get;init;}
+    public DateTimeOffset? RetryAt {get;init;}
+    public int Retries {get;init;}
+    public JobReason Previous {get;init;}
+    public JobTotals Totals {get;init;}=new();
+    public BackupExclusion[] Examples {get;init;}=[];
+    public string? Receipt {get;init;}
+
+    internal const int SampleLimit=8;
+    internal bool Retryable=>Resumable && Status is JobStatus.Interrupted or JobStatus.Failed or JobStatus.Cancelled &&
+        Reason is not (JobReason.Changed or JobReason.Replaced or JobReason.Access or JobReason.Throttled or JobReason.Busy);
+    internal bool Valid=>Id!=Guid.Empty && Binding is {Key.Length:64,Folder.Length:>0 and <=129,Destination.Length:>0 and <=129} &&
+        Binding.Key.All(char.IsAsciiHexDigit) && Enum.IsDefined(Binding.Kind) && Enum.IsDefined(Start) &&
+        Enum.IsDefined(Status) && Enum.IsDefined(Reason) && Enum.IsDefined(Previous) && Started!=default &&
+        (Status==JobStatus.Running)==(Finished==null) && Retries>=0 &&
+        Totals is {Sent:>=0,Downloaded:>=0,Skipped:>=0,Conflicts:>=0,Parts:>=0} &&
+        Examples is {Length:<=SampleLimit} && Examples.All(e=>e is {Path.Length:>0 and <=201,Reason.Length:>0 and <32}) &&
+        (Receipt==null || Binding.Kind==JobKind.Backup && Resumable && Receipt.Length is >0 and <=BackupCheckpoint.MaxBytes) &&
+        (RetryAt==null || Retryable && Retries<3 && Reason is JobReason.Offline or JobReason.Unconfirmed);
+
+    internal JobRun End(JobStatus status,JobReason reason,DateTimeOffset now)
+    {
+        var result=this with {Finished=now,Status=status,Reason=reason,RetryAt=null};
+        if(!result.Retryable) return result with {Receipt=null};
+        if(status!=JobStatus.Failed || reason is not (JobReason.Offline or JobReason.Unconfirmed) || Retries>=3)
+            return result;
+        return result with {RetryAt=now.AddMinutes(Retries switch {0=>1,1=>5,_=>15})};
+    }
+
+    public override string ToString()=>$"{Binding.Kind} {Status} {Reason}";
+}
+
+internal sealed class JobHistoryException():InvalidOperationException(JobHistory.Unavailable);
+
+internal sealed class JobHistory(string directory,string profile)
+{
+    internal const string Unavailable="История недоступна. Задания приостановлены. Проверьте доступ к профилю Windows и свободное место.";
+    internal const int Limit=150;
+    private readonly WorkJournal<JobRun> store=new(directory,profile,"job-history");
+    private readonly SemaphoreSlim writer=new(1,1);
+    private volatile JobRun[] items=[];
+    internal IReadOnlyList<JobRun> Items=>items;
+    internal bool Ready {get;private set;}
+    internal JobRun? Last(string key)=>Array.Find(items,r=>r.Binding.Key==key);
+
+    internal async Task Load()
+    {
+        try
+        {
+            var saved=await store.Read();
+            if(saved.Length>Limit || saved.Any(r=>r is not {Valid:true}) ||
+                saved.DistinctBy(r=>r.Id).Count()!=saved.Length) throw new InvalidDataException();
+            var active=new HashSet<string>();
+            for(int i=0;i<saved.Length;i++)
+            {
+                var job=saved[i];
+                if(job.Receipt!=null) BackupCheckpoint.KeyId(job.Receipt);
+                if(!active.Add(job.Binding.Key) && (job.Status==JobStatus.Running || job.Retryable))
+                    throw new InvalidDataException();
+                // Closing Windows can leave a provisional entry. It isn't proof
+                // of a failed delivery. Only an explicit retry can resume it.
+                if(job.Status==JobStatus.Running)
+                    saved[i]=job.End(JobStatus.Interrupted,JobReason.Stopped,DateTimeOffset.UtcNow);
+            }
+            items=saved;
+            Ready=true;
+        }
+        catch { Ready=false; throw new JobHistoryException(); }
+    }
+
+    internal async Task Reset()
+    {
+        if(Ready) throw new InvalidOperationException();
+        await store.Save([]);
+        await Load();
+    }
+
+    private async Task Commit(Func<JobRun[],JobRun[]> update)
+    {
+        await writer.WaitAsync();
+        try
+        {
+            if(!Ready) throw new JobHistoryException();
+            var next=update(items);
+            if(next.Any(r=>!r.Valid)) throw new InvalidDataException();
+            try { await store.Save(next); }
+            catch { Ready=false; throw new JobHistoryException(); }
+            items=next;
+        }
+        finally { writer.Release(); }
+    }
+
+    // Clearing completed history never drops an in-flight checkpoint or a
+    // pending retry. The user can explicitly stop retries before clearing.
+    internal Task Clear()=>Commit(list=>list.Where(r=>r.Status==JobStatus.Running || r.Retryable).ToArray());
+
+    internal Task Retire(string key)=>Commit(list=>list.Select(r=>r.Binding.Key==key && r.Retryable ?
+        r with {Resumable=false,Receipt=null,RetryAt=null}:r).ToArray());
+
+    internal async Task<JobAttempt> Begin(JobBinding binding,JobStart start,DateTimeOffset? due,bool resumable,
+        JobRun? retry=null)
+    {
+        JobRun run=new(Guid.NewGuid(),binding,start,due,DateTimeOffset.UtcNow,resumable);
+        await Commit(list=>
+        {
+            var previous=Array.Find(list,r=>r.Binding.Key==binding.Key);
+            if(previous?.Status==JobStatus.Running) throw new InvalidOperationException("Дождитесь окончания операции.");
+            if(retry!=null)
+            {
+                if(previous!=retry || !retry.Retryable || !resumable) throw new InvalidOperationException("Задание уже изменилось.");
+                run=run with {Id=retry.Id,Start=retry.Start,Due=retry.Due,Retries=checked(retry.Retries+1),
+                    Previous=retry.Reason,Receipt=retry.Receipt,
+                    Totals=new(retry.Totals.Sent,retry.Totals.Downloaded)};
+            }
+            var next=new List<JobRun>(list.Length+1){run};
+            foreach(var old in list)
+            {
+                if(old.Id==run.Id) continue;
+                next.Add(old.Binding.Key==binding.Key && old.Retryable?
+                    old with {Resumable=false,Receipt=null,RetryAt=null}:old);
+            }
+            if(next.Count>Limit)
+            {
+                int remove=next.FindLastIndex(r=>r.Status!=JobStatus.Running && !r.Retryable);
+                if(remove<0) throw new InvalidOperationException("Сначала завершите задания, ожидающие повтора.");
+                next.RemoveAt(remove);
+            }
+            return next.ToArray();
+        });
+        return new(this,run);
+    }
+
+    internal Task Save(JobRun run)=>Commit(list=>
+    {
+        int i=Array.FindIndex(list,r=>r.Id==run.Id && r.Retries==run.Retries && r.Status==JobStatus.Running);
+        if(i<0) throw new InvalidDataException();
+        JobRun[] next=[..list];
+        next[i]=run;
+        return next;
+    });
+}
+
+internal sealed class JobAttempt(JobHistory history,JobRun run)
+{
+    private readonly JobTotals prior=run.Totals;
+    internal bool CompletedWork {get;private set;}
+    internal JobRun Run {get;private set;}=run;
+    internal BackupCheckpoint? Checkpoint=>Run is {Resumable:true,Binding.Kind:JobKind.Backup} ?
+        new(Run.Receipt,async state=>
+        {
+            var next=Run with {Receipt=state};
+            await history.Save(next);
+            Run=next;
+        }):null;
+
+    internal void Summary(JobTotals totals,IEnumerable<BackupExclusion> examples,JobReason reason)
+    {
+        var sample=examples.Where(e=>!string.IsNullOrEmpty(e.Path) && !Path.IsPathRooted(e.Path))
+            .DistinctBy(e=>e.Path,StringComparer.OrdinalIgnoreCase).Take(JobRun.SampleLimit)
+            .Select(e=>new BackupExclusion(DriveClient.Display(e.Path,200),e.Directory,
+                e.Reason is {Length:>0 and <32}?e.Reason:"other")).ToArray();
+        Run=Run with {Totals=totals,Examples=sample,Reason=reason};
+    }
+
+    // A retry only reports newly transferred files. Keep confirmed counts from
+    // prior attempts, but recompute conflicts and skipped files on every scan.
+    internal void InterruptedSync(int sent,JobReason reason)
+    {
+        if(!CompletedWork) Summary(new(prior.Sent+sent,prior.Downloaded),[],reason);
+    }
+
+    internal void Sync(SyncResult result)
+    {
+        CompletedWork=true;
+        var skipped=(result.Issues??[]).Select(i=>new BackupExclusion(i.Relative,false,i.Reason))
+            .Concat((result.Busy??[]).Select(name=>new BackupExclusion(name,false,"busy")))
+            .Concat((result.Restricted??[]).Select(name=>new BackupExclusion(name,false,"restricted")))
+            .Concat(result.Exclusions??[]);
+        var reason=result.Issues?.Any(i=>i.Reason=="pending")==true?JobReason.Unconfirmed:result.RetryConnection?JobReason.Offline:
+            result.Conflicts>0?JobReason.Conflict:result.Busy?.Length>0?JobReason.Busy:
+            result.Skipped>0?JobReason.Skipped:JobReason.None;
+        Summary(new(prior.Sent+result.Uploaded,prior.Downloaded+result.Downloaded,
+            result.Skipped,result.Conflicts),skipped,reason);
+    }
+
+    internal void Backup(BackupResult result,BackupPlan plan,bool verify)
+    {
+        CompletedWork=true;
+        var skipped=(result.Busy??[]).Select(name=>new BackupExclusion(name,false,"busy")).Concat(plan.Exclusions??[]);
+        Summary(new(result.Files,Skipped:result.Skipped,Parts:result.Parts,Verified:verify?result.Verified==true:null),skipped,
+            verify && result.Verified!=true?JobReason.Verification:result.Busy?.Length>0?JobReason.Busy:
+            result.Skipped>0?JobReason.Skipped:JobReason.None);
+    }
+
+    internal async Task Finish(JobStatus status,JobReason? reason=null)
+    {
+        Run=Run.End(status,reason??Run.Reason,DateTimeOffset.UtcNow);
+        await history.Save(Run);
+    }
+}
+#endif

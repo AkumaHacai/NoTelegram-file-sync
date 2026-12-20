@@ -4,6 +4,21 @@
 
 [Getting started](../README.md) · [Руководство для Windows](desktop.md) · [Проверки на русском](#что-проверяли) · [Release checklist](release.md)
 
+## 0.7.4 development checks
+
+On 20 December 2026 the local Windows x64 build passed 221 standard Rust tests, formatting and Clippy. The Windows adapter tests used temporary profiles. The following results are separate from the live 0.7.3 upload and restore below.
+
+| Area | How it was checked |
+| --- | --- |
+| Interrupted sync | A simulated timeout after acceptance left one document in the test store. Two later scans reported zero new uploads. |
+| Recurring folder backups | Lost replies for parts, wrapped keys and catalogs were simulated for all three key locations. Recovery reused confirmed parts. A multipart restore matched the original bytes. A missing reply, changed file with the same size and timestamp, corrupted part or rejected journal write could not trigger a blind resend. |
+| Job history | Windows protected the journal separately per profile. Tests covered restart, cancellation, stale retries, three delays, the 150-record limit, clearing and recovery from an unreadable journal. |
+| Scheduler and UI | A WinUI test build used synthetic replies and a disposable profile. A tied backup ran first, retry kept the next time, changing the schedule stopped the old retry and double-clicking queued one run. The history dialog opened in all four languages. |
+| Connection recovery | Simulated TDLib clients switched between SOCKS5 and HTTP after a failed attempt. The selected route survived restart. An invalid or missing saved proxy did not silently enable direct traffic. |
+| Live connectivity only | Telegram answered no-login MTProto probes through TG WS Proxy and a temporary local relay to the same server. Stopping the relay caused the expected failure. The original route worked again. A separate local endpoint did not return a Telegram response over SOCKS5 or HTTP CONNECT. |
+
+No 0.7.4 test sent files to a Telegram account. A live upload and restore through two independent, working proxies remains unverified. For that check, use a dedicated test chat, a disposable source folder and a separate key folder. Interrupt one transfer, switch routes and restart during the retry delay. Verify one run in history, one copy of each confirmed document in the chat and matching file hashes after restore. Check that the selected route and next regular time remain unchanged.
+
 ## Live Telegram test
 
 On 20 December 2026 a Windows 11 x64 PC used an existing Telegram session and a local MTProto profile from [TG WS Proxy 1.12.0](https://github.com/Flowseal/tg-ws-proxy/releases/tag/v1.12.0). The no-login check received a Telegram response in 852 ms. The time covers one connectivity check.
@@ -94,6 +109,8 @@ dotnet run --project desktop/tests/AdapterSmoke.csproj -c Release -- --database-
 ```
 
 ## Что проверяли
+
+**Локальная 0.7.4.** В тестовом профиле Windows проверили журнал, отмену, смену расписания и прокси, пропажу подтверждения и повтор после перезапуска. В тестовом хранилище проверили три места хранения ключа и восстановили копию из нескольких частей. Для смены прокси использовали имитацию ответов TDLib. Реальный Telegram отвечал на проверку связи без входа через TG WS Proxy и локальный ретранслятор к тому же серверу. Загрузки в аккаунт и переключения между двумя независимыми рабочими прокси в этой версии пока не проверяли.
 
 В **0.7.3** проверили пять способов подключения и вставку ссылок Telegram. На Windows x64 TDLib установила соединение с локальным стендом по HTTP CONNECT, SOCKS5 и MTProto. Стенд не пересылал данные. Проверили отмену, очистку полей при смене адреса, хранение настроек и возврат к прежнему подключению при ошибке. Прошли 212 основных и пять дополнительных тестов Rust.
 

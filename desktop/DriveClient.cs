@@ -134,12 +134,48 @@ internal sealed record Comparison(List<LocalEntry> Entries,long Skipped)
 internal sealed record LocalEntry(string Relative,long Size,long Date,long Message,string State);
 internal sealed record SyncUpdate(string Relative,string Stage);
 internal sealed class TemporaryDriveException(string message):InvalidOperationException(message);
+internal sealed class RejectedDriveException(string message,bool throttled):InvalidOperationException(message)
+{
+    internal bool Throttled=>throttled;
+}
+internal sealed class BackupDeliveryException(string reason,string message):InvalidOperationException(message)
+{
+    internal string Reason=>reason;
+}
+
+internal sealed record BackupCheckpoint(string? State,Func<string,Task> Save)
+{
+    // Leave room for the rest of the 256 KiB command. Never resume from an
+    // empty or truncated receipt that was meant to describe an existing send.
+    internal const int MaxBytes=180*1024;
+    internal static string Read(JsonElement state)
+    {
+        if(state.ValueKind!=JsonValueKind.Object || !state.TryGetProperty("tag",out var tag) ||
+            !Guid.TryParseExact(tag.GetString(),"N",out _) ||
+            !state.TryGetProperty("sealed",out var payload) || string.IsNullOrEmpty(payload.GetString()) ||
+            !state.TryGetProperty("envelope",out var envelope) ||
+            envelope.ValueKind is not (JsonValueKind.String or JsonValueKind.Null) ||
+            state.EnumerateObject().Count()!=3) throw new InvalidDataException();
+        string raw=state.GetRawText();
+        if(Encoding.UTF8.GetByteCount(raw)>MaxBytes) throw new InvalidDataException();
+        return raw;
+    }
+
+    internal static Guid KeyId(string state)
+    {
+        using var doc=JsonDocument.Parse(state);
+        Read(doc.RootElement);
+        return Guid.ParseExact(doc.RootElement.GetProperty("tag").GetString()!,"N");
+    }
+
+    public override string ToString()=>"Backup checkpoint";
+}
 
 internal sealed record SyncIssue(string Relative,string Reason)
 {
     internal bool Valid=>Relative is {Length:>0 and <=32767} && Reason is "read" or "send" or "pending" or "verify" or "download" or "space" or "missing" or "rules" or "denied" or "databaseType" or "server";
 }
-internal sealed record SyncResult(int Uploaded, int Downloaded, int Conflicts, int Skipped,string[]? Restricted=null,string? Token=null,string[]? Busy=null,SyncIssue[]? Issues=null,string[]? Revisit=null,string[]? Deferred=null,BackupExclusion[]? Exclusions=null,int ExcludedCount=0);
+internal sealed record SyncResult(int Uploaded, int Downloaded, int Conflicts, int Skipped,string[]? Restricted=null,string? Token=null,string[]? Busy=null,SyncIssue[]? Issues=null,string[]? Revisit=null,string[]? Deferred=null,BackupExclusion[]? Exclusions=null,int ExcludedCount=0,bool RetryConnection=false);
 internal sealed record Listing(List<DriveFile> Files, long? Next);
 
 /// Each session has a single reader. Never echo requests, raw protocol lines,
@@ -245,6 +281,10 @@ internal sealed partial class DriveClient : IDisposable
         if (!response.GetProperty("ok").GetBoolean())
         {
             string message=response.TryGetProperty("error",out var error) ? Display(error.GetString()) : "NoTFS не смог выполнить операцию.";
+            if(response.TryGetProperty("stop",out var stop) && stop.GetString() is "access" or "throttled")
+                throw new RejectedDriveException(message,stop.GetString()=="throttled");
+            if(response.TryGetProperty("backupFailure",out var reason) && reason.GetString() is "changed" or "pending" or "storage")
+                throw new BackupDeliveryException(reason.GetString()!,message);
             if(response.TryGetProperty("transient",out var temporary) && temporary.ValueKind==JsonValueKind.True)
                 throw new TemporaryDriveException(message);
             throw new InvalidOperationException(message);
@@ -330,7 +370,8 @@ internal sealed partial class DriveClient : IDisposable
     }
 
     private async Task<JsonElement> RequestAsync(object request,CancellationToken cancel=default,
-        Action<SyncUpdate>? progress=null,Action<BackupProgress>? backup=null,bool cleanup=false)
+        Action<SyncUpdate>? progress=null,Action<BackupProgress>? backup=null,bool cleanup=false,
+        BackupCheckpoint? checkpoint=null)
     {
         var job=cleanup ? null : TransferJob.Current.Value;
         using var linked=job==null ? null : CancellationTokenSource.CreateLinkedTokenSource(cancel,job.Token);
@@ -357,6 +398,22 @@ internal sealed partial class DriveClient : IDisposable
                         break;
                     case "sync" when progress!=null:
                         progress(response.Deserialize<SyncUpdate>(Json) ?? throw new InvalidDataException());
+                        break;
+                    case "backupCheckpoint":
+                        // Always reply, including on disk failure. The child cannot
+                        // publish until the receipt is durable. Drain its terminal
+                        // response before releasing the pipe to another job.
+                        bool stored=false;
+                        if(checkpoint!=null)
+                        {
+                            try
+                            {
+                                await checkpoint.Save(BackupCheckpoint.Read(response.GetProperty("state"))).ConfigureAwait(false);
+                                stored=true;
+                            }
+                            catch { /* The negative reply aborts the backup. */ }
+                        }
+                        await WriteAsync(new {stored}).ConfigureAwait(false);
                         break;
                     case "backup" when backup!=null:
                         var update=response.Deserialize<BackupProgress>(Json);
@@ -503,7 +560,7 @@ internal sealed partial class DriveClient : IDisposable
     private static SyncResult ReadSync(JsonElement response)
     {
         var result=response.Deserialize<SyncResult>(Json) ?? throw new InvalidDataException();
-        if(result.ExcludedCount<0 || result.ExcludedCount>result.Skipped || result.Exclusions?.Length>200 ||
+        if(result is {Uploaded:<0} or {Downloaded:<0} or {Conflicts:<0} || result.ExcludedCount<0 || result.ExcludedCount>result.Skipped || result.Exclusions?.Length>200 ||
             result.Exclusions?.Any(e=>e is not {Path.Length:>0,Reason.Length:>0})==true) throw new InvalidDataException();
         if(result.Issues is {} issues && (issues.Length>64 || issues.Length>result.Skipped || issues.Any(i=>i is not {Valid:true})))
             throw new InvalidDataException();
@@ -530,8 +587,9 @@ internal sealed partial class DriveClient : IDisposable
     }
 
     internal Task<BackupResult> BackupAsync(string folder, string key, long chat, string token, Action<BackupProgress> progress,
-        string mode = "local", string password = "",bool liveSqlite=false,bool verify=false,int preSkipped=0,FileRules? selection=null) =>
-        BackupOperation(KeyRequest(new { op = "backup", folder, key, chat, token,verify,pre_skipped=preSkipped,live_sqlite=liveSqlite,rules=(selection??FileRules.Backup).Wire(true) },key,mode,password), chat, progress);
+        string mode = "local", string password = "",bool liveSqlite=false,bool verify=false,int preSkipped=0,FileRules? selection=null,
+        BackupCheckpoint? checkpoint=null) =>
+        BackupOperation(KeyRequest(new { op = "backup", folder, key, chat, token,verify,pre_skipped=preSkipped,live_sqlite=liveSqlite,rules=(selection??FileRules.Backup).Wire(true) },key,mode,password), chat, progress,checkpoint);
 
     internal async Task<BackupResult> RestoreBackupAsync(long id,string key,string dest,long chat,Action<BackupProgress> progress,
         string mode="local",string password="",Func<string[],Task<bool>>? confirm=null)
@@ -562,10 +620,18 @@ internal sealed partial class DriveClient : IDisposable
         return request;
     }
 
-    private async Task<BackupResult> BackupOperation(object request,long chat,Action<BackupProgress> progress)
+    private async Task<BackupResult> BackupOperation(object request,long chat,Action<BackupProgress> progress,BackupCheckpoint? checkpoint)
     {
         if(chat>0) throw new InvalidDataException();
-        return ReadBackupResult(await RequestAsync(request,backup:progress));
+        if(checkpoint!=null)
+        {
+            var command=JsonSerializer.SerializeToNode(request)!.AsObject();
+            if(checkpoint.State is {} state) BackupCheckpoint.KeyId(state);
+            command["resume"]=System.Text.Json.Nodes.JsonNode.Parse(checkpoint.State??"{}");
+            if(Encoding.UTF8.GetByteCount(command.ToJsonString())>=262140) throw new InvalidDataException();
+            request=command;
+        }
+        return ReadBackupResult(await RequestAsync(request,backup:progress,checkpoint:checkpoint));
     }
 
     private static BackupResult ReadBackupResult(JsonElement reply)

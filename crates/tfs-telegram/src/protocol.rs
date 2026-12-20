@@ -130,6 +130,7 @@ fn reason(message: &str) -> &'static str {
 pub struct SyncStop {
     message: String,
     pub transient: bool,
+    pub throttled: bool,
 }
 impl std::fmt::Display for SyncStop {
     fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -139,6 +140,14 @@ impl std::fmt::Display for SyncStop {
 impl std::error::Error for SyncStop {}
 
 impl SyncStop {
+    pub fn timeout() -> Self {
+        Self {
+            message: "истекло время ожидания TDLib".into(),
+            transient: true,
+            throttled: false,
+        }
+    }
+
     pub fn is_transient(error: &anyhow::Error) -> bool {
         error
             .downcast_ref::<Self>()
@@ -176,6 +185,7 @@ fn error(event: &Value, operation: &'static str) -> anyhow::Error {
         return err.context(SyncStop {
             message,
             transient: matches!(code, 500..=599),
+            throttled: matches!(code, 420 | 429),
         });
     }
     err
@@ -261,17 +271,12 @@ impl Client {
             !self.closed,
             SyncStop {
                 message: "сессия TDLib закрыта".into(),
-                transient: false
+                transient: false,
+                throttled: false,
             }
         );
         let left = end.saturating_duration_since(Instant::now());
-        ensure!(
-            !left.is_zero(),
-            SyncStop {
-                message: "истекло время ожидания TDLib".into(),
-                transient: true
-            }
-        );
+        ensure!(!left.is_zero(), SyncStop::timeout());
         let mut reply = self.wire.receive(left.min(interval))?;
         if let Some(event) = &mut reply
             && kind(event) == "updateAuthorizationState"
@@ -306,7 +311,8 @@ impl Client {
             !self.closed,
             SyncStop {
                 message: "сессия TDLib закрыта".into(),
-                transient: false
+                transient: false,
+                throttled: false,
             }
         );
         self.seq += 1;
@@ -397,7 +403,8 @@ impl Client {
                             "TDLib отклонила отправку. Повторите через {} с",
                             retry.ceil()
                         ),
-                        transient: false
+                        transient: false,
+                        throttled: true,
                     });
                 }
                 return Err(error(&event["error"], SEND));
@@ -446,11 +453,16 @@ mod sync_tests {
             (400, "FILE_PART_INVALID", false, false),
             (400, "CHAT_ADMIN_REQUIRED", true, false),
             (401, "SESSION_REVOKED", true, false),
+            (420, "FLOOD_WAIT_30", true, false),
             (429, "FLOOD_WAIT_60", true, false),
             (503, "unavailable", true, true),
         ] {
             let err = error(&json!({"code":code,"message":message}), "send");
             assert_eq!(stops_sync(&err), fatal);
+            assert_eq!(
+                err.downcast_ref::<SyncStop>().is_some_and(|s| s.throttled),
+                matches!(code, 420 | 429)
+            );
             assert_eq!(SyncStop::is_transient(&err.context("upload")), transient);
         }
     }
