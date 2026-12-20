@@ -106,6 +106,7 @@ public sealed partial class MainWindow : Window
 
     private static string ErrorMessage(Exception error) => error switch
     {
+        TemporaryDriveException {Message:"истекло время ожидания TDLib"} => T("Telegram не ответил. Проверьте сеть и прокси."),
         InvalidOperationException or InvalidDataException when Locale.Current==0 || Locale.Known(error.Message) => T(error.Message),
         InvalidOperationException when error.Message.StartsWith("ошибка TDLib ",StringComparison.Ordinal)
             => "TDLib " + error.Message.Split(' ')[^1],
@@ -213,6 +214,7 @@ public sealed partial class MainWindow : Window
         try
         {
             pair ??= saved ? await SettingsStore.ReadAsync() : new Credentials(AppId.Text.Trim(), AppHash.Password.Trim());
+            var route = (await new ConnectionStore(PreferencesDirectory,Test).Load()).Resolve();
             if (_cancelled) throw new OperationCanceledException();
             _client = DriveClient.Connect(pair, Test);
             var dispatcher=DispatcherQueue;
@@ -227,7 +229,8 @@ public sealed partial class MainWindow : Window
                 })) ready.SetCanceled();
                 return ready.Task;
             };
-            _session = await _client.LoginAsync(DisplayQr, PasswordPrompt);
+            _session = await _client.LoginAsync(DisplayQr, PasswordPrompt,route);
+            _connectedProxy = route;
             if (_cancelled) throw new OperationCanceledException();
         }
         catch (Exception ex)
@@ -235,8 +238,19 @@ public sealed partial class MainWindow : Window
             _client?.Dispose();
             _client = null;
             _session = null;
+            _connectedProxy = null;
             ShowPage(manual || saved ? Settings : Welcome);
-            if (!_cancelled) Notify(ErrorMessage(ex), InfoBarSeverity.Error);
+            if (!_cancelled)
+            {
+                Notify(ErrorMessage(ex), InfoBarSeverity.Error);
+                if (ex is TemporaryDriveException || ex.Message is ProxyProfile.SystemMissing or
+                    ProxyProfile.InvalidStore or ProxyProfile.Invalid or ProxyProfile.ApplyFailed)
+                {
+                    var edit=new Button { Content=T("Прокси") };
+                    edit.Click+=ProxyClick;
+                    Status.ActionButton=edit;
+                }
+            }
             return;
         }
         finally
@@ -726,6 +740,7 @@ public sealed partial class MainWindow : Window
         _client?.Dispose();
         _client = null;
         _session = null;
+        _connectedProxy = null;
         ClearListing();
         AccountLabel.Text=Avatar.DisplayName=Handle.Text="";
         Avatar.ProfilePicture=null;

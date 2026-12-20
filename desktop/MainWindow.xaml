@@ -127,7 +127,11 @@
                                 <CheckBox x:Name="Remember" Content="Запомнить API ID и API Hash для этого пользователя Windows"/>
                             </StackPanel>
                             <Button x:Name="Forget" Content="Забыть сохранённые параметры" Click="ForgetClick" Visibility="Collapsed"/>
-                            <CheckBox x:Name="TestNetwork" Content="Использовать тестовую сеть Telegram" Click="NetworkChanged"/>
+                            <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12">
+                                <CheckBox x:Name="TestNetwork" Content="Использовать тестовую сеть Telegram" Click="NetworkChanged"/>
+                                <Button Grid.Column="1" x:Name="ProxyButton" Content="Прокси" Click="ProxyClick"
+                                        Style="{StaticResource Secondary}" VerticalAlignment="Center"/>
+                            </Grid>
                         </StackPanel>
                     </Border>
                     <Grid ColumnDefinitions="*,Auto">

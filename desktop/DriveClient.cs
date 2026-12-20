@@ -175,6 +175,14 @@ internal sealed partial class DriveClient : IDisposable
     internal static ProcessStartInfo Options(Credentials pair, bool test)
     {
         pair.Validate();
+        var start=TransportOptions(test);
+        start.Environment["TFS_API_ID"] = pair.Id;
+        start.Environment["TFS_API_HASH"] = pair.Hash;
+        return start;
+    }
+
+    private static ProcessStartInfo TransportOptions(bool test)
+    {
         var start = new ProcessStartInfo(Path.Combine(AppContext.BaseDirectory, "tfs.exe"))
         {
             UseShellExecute = false,
@@ -189,14 +197,15 @@ internal sealed partial class DriveClient : IDisposable
         start.ArgumentList.Add("drive");
         if (test) start.ArgumentList.Add("--test");
         start.Environment["TFS_TDJSON"] = Path.Combine(AppContext.BaseDirectory, "tdlib", "tdjson.dll");
-        start.Environment["TFS_API_ID"] = pair.Id;
-        start.Environment["TFS_API_HASH"] = pair.Hash;
+        start.Environment.Remove("TFS_API_ID");
+        start.Environment.Remove("TFS_API_HASH");
         return start;
     }
 
-    internal static DriveClient Connect(Credentials pair, bool test)
+    internal static DriveClient Connect(Credentials pair, bool test)=>Start(Options(pair,test));
+
+    private static DriveClient Start(ProcessStartInfo options)
     {
-        var options = Options(pair, test);
         if (!File.Exists(options.FileName) || !File.Exists(options.Environment["TFS_TDJSON"]))
             throw new InvalidOperationException("Не найдены компоненты NoTFS. Повторите сборку приложения.");
         var name=@"Local\TfsCancel-"+Guid.NewGuid().ToString("N");
@@ -243,9 +252,31 @@ internal sealed partial class DriveClient : IDisposable
         return response;
     }
 
-    internal async Task<Session> LoginAsync(Func<byte[], Task> qr, Func<Task<string>> password)
+    // The test process has no API credentials or login. Closing the dialog
+    // cancels only this child, never the main desktop connection.
+    internal static async Task<long> CheckProxyAsync(ProxyProfile route,CancellationToken cancel)
     {
-        await WriteAsync(new { op = "login" });
+        var wire=route.Wire();
+        cancel.ThrowIfCancellationRequested();
+        using var probe=Start(TransportOptions(false));
+        using var deadline=CancellationTokenSource.CreateLinkedTokenSource(cancel);
+        deadline.CancelAfter(TimeSpan.FromSeconds(20));
+        using var registration=deadline.Token.Register(probe.StopProbe);
+        try
+        {
+            var reply=await probe.RequestAsync(new {op="checkproxy",proxy=wire},deadline.Token).ConfigureAwait(false);
+            return reply.GetProperty("milliseconds").GetInt64();
+        }
+        catch(Exception) when(cancel.IsCancellationRequested){throw new OperationCanceledException(cancel);}
+        catch {throw new InvalidOperationException(ProxyProfile.Unavailable);}
+    }
+
+    internal Task ChangeProxyAsync(ProxyProfile? route)=>
+        RequestAsync(new {op="setproxy",proxy=route?.Wire()});
+
+    internal async Task<Session> LoginAsync(Func<byte[], Task> qr, Func<Task<string>> password,ProxyProfile? route=null)
+    {
+        await WriteAsync(new { op = "login",proxy=route?.Wire() });
         while (true)
         {
             var response = await ReadAsync();
@@ -577,8 +608,16 @@ internal sealed partial class DriveClient : IDisposable
 
     internal void AbortLogin()
     {
+        // Let the signed-in process remove its own temporary TDLib entry on exit.
+        // Closing stdin also releases a pending password prompt.
+        _cancelEvent?.Set();
+        try { _writer.Dispose(); } catch(Exception ex) when(ex is IOException or InvalidOperationException) { }
+    }
+
+    private void StopProbe()
+    {
         try { if (_process is { HasExited: false }) _process.Kill(); }
-        catch (InvalidOperationException) { }
+        catch (Exception ex) when(ex is InvalidOperationException or System.ComponentModel.Win32Exception) { }
     }
 
     public void Dispose()

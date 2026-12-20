@@ -42,7 +42,12 @@ public sealed partial class MainWindow
     private Flyout SettingsFlyout()
     {
         var panel = new StackPanel { Spacing = 8,Width=368,FlowDirection=Manager.FlowDirection };
-        panel.Children.Add(new TextBlock{Text=T("Настройки"),FontSize=20,FontWeight=Microsoft.UI.Text.FontWeights.SemiBold});
+        var title=new Grid();
+        title.Children.Add(new TextBlock{Text=T("Настройки"),FontSize=20,FontWeight=Microsoft.UI.Text.FontWeights.SemiBold,
+            VerticalAlignment=VerticalAlignment.Center});
+        var proxy=new Button {Content=T("Прокси"),HorizontalAlignment=HorizontalAlignment.Right,IsEnabled=!_busy};
+        title.Children.Add(proxy);
+        panel.Children.Add(title);
         var language=new ComboBox { ItemsSource=LanguagePicker.ItemsSource,SelectedIndex=Locale.Current,
             HorizontalAlignment=HorizontalAlignment.Stretch,HorizontalContentAlignment=HorizontalAlignment.Stretch };
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(language,T("Язык"));
@@ -71,6 +76,7 @@ public sealed partial class MainWindow
         mode.SelectionChanged+=(_,_)=>ExplainKey();
         ExplainKey();
         var popup=new Flyout{Content=panel};
+        proxy.Click+=async (_,_)=>{ popup.Hide(); await ManageConnection(); };
         var schedules=new Button {Content=T(ScheduleTitle),HorizontalAlignment=HorizontalAlignment.Stretch,IsEnabled=!_busy};
         schedules.Click+=async (_,_)=>{ popup.Hide(); await ManageSchedules(); };
         panel.Children.Add(CommandPair(files,schedules));

@@ -194,6 +194,7 @@ public sealed partial class MainWindow
                 throw new InvalidDataException($"File rules layout {backup} {section.Panel.DesiredSize}");
         }
         CheckScheduleControls();
+        CheckProxyControls();
         var download=RestrictedFilesDialog(-5,8,["setup.exe"],true);
         if(download.DefaultButton!=ContentDialogButton.Close || download.PrimaryButtonText!=T("Скачать без запуска") ||
             download.CloseButtonText!=T("Отмена")) throw new InvalidDataException("Download warning");
@@ -313,6 +314,56 @@ public sealed partial class MainWindow
         Filter();
         Files.SelectedIndex = 0;
         PageRoot.UpdateLayout();
+    }
+
+    private void CheckProxyControls()
+    {
+        using var editor=new ProxyEditor(ProxyProfile.Direct);
+        editor.Panel.Width=360;
+        editor.Panel.VerticalAlignment=VerticalAlignment.Top;
+        editor.Panel.FlowDirection=Manager.FlowDirection;
+        Grid.SetRow(editor.Panel,1);
+        PageRoot.Children.Add(editor.Panel);
+        try
+        {
+            PageRoot.UpdateLayout();
+            if(!editor.Ready || editor.Choice()!=ProxyProfile.Direct || editor.Check.IsEnabled ||
+                editor.Server.Parent is not Grid {Visibility:Visibility.Collapsed} || ProxyButton.Content as string!=T("Прокси"))
+                throw new InvalidDataException($"Invalid direct form {editor.Ready} {editor.Check.IsEnabled} {editor.Server.Parent?.GetType().Name} {ProxyButton.Content}");
+            foreach(var value in new[]{ProxyProfile.SystemProxy,new ProxyProfile("socks5","proxy.example",1080,"demo","fixture"),
+                new ProxyProfile("http","127.0.0.1",8080),new ProxyProfile("mtproto","proxy.example",443,Secret:new string('A',32))})
+            {
+                editor.Fill(value);
+                PageRoot.UpdateLayout();
+                if(editor.Choice()!=value || !editor.Ready || !editor.Check.IsEnabled ||
+                    editor.Method.ActualWidth<150 || editor.Check.ActualWidth<44 || editor.Panel.ActualHeight>395 ||
+                    editor.Secret.PasswordRevealMode!=PasswordRevealMode.Hidden ||
+                    editor.Password.PasswordRevealMode!=PasswordRevealMode.Hidden ||
+                    (editor.Secret.Visibility==Visibility.Visible)!=(value.Mode=="mtproto"))
+                    throw new InvalidDataException($"Invalid proxy layout {value.Mode} {editor.Panel.ActualHeight}");
+                if(value.Mode=="socks5")
+                {
+                    var completed=editor.Probe((_,_)=>Task.FromResult(42L));
+                    if(!completed.IsCompletedSuccessfully || editor.StatusText.Text!=T("Telegram ответил за {0} мс",42))
+                        throw new InvalidDataException("Missing proxy result");
+                    var stale=new TaskCompletionSource<long>();
+                    CancellationToken pending=default;
+                    var testing=editor.Probe((_,cancel)=>{ pending=cancel; return stale.Task; });
+                    if(editor.CanApply || editor.Check.IsEnabled || testing.IsCompleted) throw new InvalidDataException("Duplicate proxy test");
+                    editor.Port.Text="0";
+                    stale.SetResult(500);
+                    if(!pending.IsCancellationRequested || editor.StatusText.Text!="" ||
+                        editor.Password.Password!="" || editor.User.Text!="" || editor.Ready || editor.Check.IsEnabled)
+                        throw new InvalidDataException("Credentials survived a port edit");
+                }
+            }
+            editor.Server.Text="second.example";
+            if(editor.Secret.Password!="" || editor.Ready) throw new InvalidDataException("Reused MTProto secret");
+            editor.Method.SelectedIndex=0;
+            if(editor.Choice()!=ProxyProfile.Direct || !editor.Ready) throw new InvalidDataException("Cannot disable proxy");
+        }
+        finally { PageRoot.Children.Remove(editor.Panel); }
+        App.Record($"Proxy controls ready {Locale.Codes[Locale.Current]}");
     }
 
     private void CheckScheduleControls()

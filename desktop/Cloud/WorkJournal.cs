@@ -14,10 +14,18 @@ internal sealed class WorkJournal<T>(string directory,string profile,string name
     private readonly SemaphoreSlim writer=new(1,1);
     private const int MaxSize=16*1024*1024;
 
+    // File.Exists also returns false for access errors. Only a missing journal
+    // means defaults are safe, especially for the Telegram connection.
+    private FileStream? Open()
+    {
+        try { return File.OpenRead(path); }
+        catch(Exception ex) when(ex is FileNotFoundException or DirectoryNotFoundException) { return null; }
+    }
+
     internal async Task<T[]> Read()
     {
-        if(!File.Exists(path)) return [];
-        using var stream=File.OpenRead(path);
+        using var stream=Open();
+        if(stream==null) return [];
         if(stream.Length is <=0 or >MaxSize) throw new InvalidDataException();
         var data=new byte[stream.Length];
         await stream.ReadExactlyAsync(data);
@@ -35,7 +43,12 @@ internal sealed class WorkJournal<T>(string directory,string profile,string name
         await writer.WaitAsync();
         try
         {
-            if(items.Length==0) { File.Delete(path); return; }
+            if(items.Length==0)
+            {
+                try { File.Delete(path); }
+                catch(DirectoryNotFoundException) {}
+                return;
+            }
             Directory.CreateDirectory(directory);
             var data=JsonSerializer.SerializeToUtf8Bytes(new Payload(profile,name,items));
             Windows.Storage.Streams.IBuffer encoded;

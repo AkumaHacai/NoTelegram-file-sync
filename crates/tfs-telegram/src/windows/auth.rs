@@ -254,14 +254,24 @@ pub fn authorize(client: &mut Client, params: Value, interactive: bool) -> Resul
     } else {
         Prompts::Silent
     };
-    authenticate(client, params, prompts)
+    authenticate(client, params, prompts, None)
 }
 
-pub(super) fn authorize_ui(client: &mut Client, params: Value, ui: &mut dyn LoginUi) -> Result<()> {
-    authenticate(client, params, Prompts::Window(ui))
+pub(super) fn authorize_ui(
+    client: &mut Client,
+    params: Value,
+    ui: &mut dyn LoginUi,
+    proxy: Option<&crate::Proxy>,
+) -> Result<()> {
+    authenticate(client, params, Prompts::Window(ui), proxy)
 }
 
-fn authenticate(client: &mut Client, params: Value, mut prompts: Prompts<'_>) -> Result<()> {
+fn authenticate(
+    client: &mut Client,
+    params: Value,
+    mut prompts: Prompts<'_>,
+    proxy: Option<&crate::Proxy>,
+) -> Result<()> {
     // Start the asynchronous update stream before consuming authorization states.
     client.call(json!({"@type":"getOption","name":"version"}), REQUEST)?;
     let mut params = Some(params);
@@ -271,7 +281,12 @@ fn authenticate(client: &mut Client, params: Value, mut prompts: Prompts<'_>) ->
         let mut state = client.authorization(end)?;
         let request = match kind(&state) {
             "authorizationStateWaitTdlibParameters" => {
-                params.take().context("повторная инициализация TDLib")?
+                let parameters = params.take().context("повторная инициализация TDLib")?;
+                if matches!(prompts, Prompts::Window(_)) {
+                    client.desktop_parameters(parameters, proxy)?;
+                    continue;
+                }
+                parameters
             }
             "authorizationStateReady" => return Ok(()),
             _ if matches!(prompts, Prompts::Silent) => bail!(LOGIN_REQUIRED),
@@ -397,10 +412,18 @@ mod tests {
             state("WaitTdlibParameters"),
             json!({"@type":"optionValueString","@extra":1,"value":"1.8.71"}),
             json!({"@type":"ok","@extra":2}),
+            json!({"@type":"ok","@extra":3}),
+            json!({"@type":"addedProxies","proxies":[],"@extra":4}),
+            json!({"@type":"ok","@extra":5}),
         ]);
-        script.extend(events);
+        script.extend(events.into_iter().map(|mut event| {
+            if let Some(seq) = event["@extra"].as_u64() {
+                event["@extra"] = json!(seq + 3);
+            }
+            event
+        }));
         let mut client = Client::new(Script(RefCell::new(script)));
-        authorize_ui(&mut client, json!({"@type":"setTdlibParameters"}), ui)
+        authorize_ui(&mut client, json!({"@type":"setTdlibParameters"}), ui, None)
     }
 
     #[test]

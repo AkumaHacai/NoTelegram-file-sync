@@ -1,0 +1,28 @@
+Прокси|Proxy|پروکسی|代理
+Прокси Telegram|Telegram proxy|پروکسی تلگرام|Telegram 代理
+Способ подключения|Connection method|روش اتصال|连接方式
+Без прокси|No proxy|بدون پروکسی|不使用代理
+Прокси Windows|Windows proxy|پروکسی ویندوز|Windows 代理
+Сервер|Server|سرور|服务器
+Порт|Port|درگاه|端口
+Имя пользователя|Username|نام کاربری|用户名
+Пароль|Password|رمز عبور|密码
+Секрет MTProto|MTProto secret|کلید محرمانهٔ MTProto|MTProto 密钥
+Проверить|Test|آزمایش|测试
+Вставить ссылку|Paste link|جای‌گذاری پیوند|粘贴链接
+Вставить ссылку Telegram из буфера обмена|Paste a Telegram link from the clipboard|پیوند تلگرام را از حافظهٔ موقت جای‌گذاری کنید|从剪贴板粘贴 Telegram 链接
+Скопируйте ссылку Telegram на SOCKS5 или MTProto и повторите попытку.|Copy a Telegram SOCKS5 or MTProto link and try again.|پیوند SOCKS5 یا MTProto تلگرام را کپی کرده و دوباره تلاش کنید.|复制 Telegram 的 SOCKS5 或 MTProto 链接后重试。
+NoTFS подключится к Telegram напрямую.|NoTFS will connect directly to Telegram.|NoTFS مستقیماً به تلگرام متصل می‌شود.|NoTFS 将直接连接到 Telegram。
+NoTFS читает ручные настройки Windows при каждом подключении.|NoTFS reads the manual Windows proxy settings each time it connects.|NoTFS هنگام هر اتصال، تنظیمات دستی پروکسی ویندوز را می‌خواند.|NoTFS 每次连接时都会读取 Windows 手动代理设置。
+Используйте секрет от владельца прокси. Windows защищает сохранённые данные.|Enter the secret from the proxy provider. Windows protects saved details.|کلید محرمانه را از ارائه‌دهندهٔ پروکسی بگیرید. ویندوز از اطلاعات ذخیره‌شده محافظت می‌کند.|请输入代理提供者给出的密钥。Windows 会保护保存的信息。
+Имя и пароль нужны только для прокси с авторизацией. Windows защищает сохранённые данные.|Only enter a username and password if the proxy requires them. Windows protects saved details.|تنها اگر پروکسی به احراز هویت نیاز دارد، نام کاربری و رمز عبور را وارد کنید. ویندوز از اطلاعات ذخیره‌شده محافظت می‌کند.|仅在代理需要身份验证时填写用户名和密码。Windows 会保护保存的信息。
+Проверьте тип прокси, адрес, порт и данные доступа.|Check the proxy type, address, port and credentials.|نوع پروکسی، نشانی، درگاه و اطلاعات ورود را بررسی کنید.|请检查代理类型、地址、端口和凭据。
+В Windows нет подходящего ручного прокси. Укажите адрес вручную или выберите прямое подключение.|No supported manual Windows proxy was found. Enter the address yourself or select No proxy.|هیچ پروکسی دستی سازگاری در ویندوز یافت نشد. نشانی را دستی وارد کنید یا «بدون پروکسی» را انتخاب کنید.|未找到支持的 Windows 手动代理。请手动输入地址或选择不使用代理。
+Не удалось прочитать подключение. Выберите способ подключения и сохраните его заново.|Could not read the connection settings. Select a method and save it again.|خواندن تنظیمات اتصال ممکن نشد. روش اتصال را انتخاب و دوباره ذخیره کنید.|无法读取连接设置。请选择连接方式并重新保存。
+Проверяем связь с Telegram…|Contacting Telegram…|در حال برقراری ارتباط با تلگرام…|正在连接 Telegram…
+Telegram ответил за {0} мс|Telegram responded in {0} ms|تلگرام در {0} میلی‌ثانیه پاسخ داد|Telegram 在 {0} 毫秒内响应
+Не удалось связаться с Telegram через прокси.|Could not reach Telegram through this proxy.|اتصال به تلگرام از طریق این پروکسی ممکن نشد.|无法通过此代理连接到 Telegram。
+Настройки подключения Telegram сохранены.|Telegram connection settings saved.|تنظیمات اتصال تلگرام ذخیره شد.|已保存 Telegram 连接设置。
+Не удалось применить настройки подключения Telegram.|Could not apply the Telegram connection settings.|اعمال تنظیمات اتصال تلگرام ممکن نشد.|无法应用 Telegram 连接设置。
+Не удалось восстановить подключение. Перезапустите NoTFS и проверьте настройки прокси.|Could not restore the connection. Restart NoTFS and check your proxy settings.|بازیابی اتصال ممکن نشد. NoTFS را دوباره راه‌اندازی و تنظیمات پروکسی را بررسی کنید.|无法恢复连接。请重启 NoTFS 并检查代理设置。
+Telegram не ответил. Проверьте сеть и прокси.|Telegram did not respond. Check your network and proxy.|تلگرام پاسخ نداد. شبکه و پروکسی را بررسی کنید.|Telegram 未响应。请检查网络和代理。

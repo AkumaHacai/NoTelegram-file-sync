@@ -233,8 +233,11 @@ pub struct Client {
     seq: u64,
     auth: Option<Value>,
     closed: bool,
+    managed_proxy: bool,
+    pub(crate) logging_in: bool,
 }
 
+pub(crate) mod connection;
 mod monitored;
 
 impl Client {
@@ -245,10 +248,15 @@ impl Client {
             seq: 0,
             auth: None,
             closed: false,
+            managed_proxy: false,
+            logging_in: false,
         }
     }
 
     fn poll(&mut self, end: Instant, interval: Duration) -> Result<Option<Value>> {
+        if self.logging_in {
+            crate::transfer::check()?;
+        }
         ensure!(
             !self.closed,
             SyncStop {
@@ -304,6 +312,7 @@ impl Client {
         self.seq += 1;
         request["@extra"] = json!(self.seq);
         let result = self.wire.send(&request);
+        connection::clear_proxy(&mut request);
         #[cfg(windows)]
         for field in ["password", "api_hash", "database_encryption_key"] {
             if let Some(Value::String(secret)) = request.get_mut(field) {
@@ -416,7 +425,12 @@ impl Client {
 
 impl Drop for Client {
     fn drop(&mut self) {
+        // A cancelled login still needs a live client to remove its temporary entry.
+        self.logging_in = false;
         if !self.closed {
+            if self.managed_proxy {
+                let _ = self.release_proxy();
+            }
             let _ = self.shutdown("close", Duration::from_secs(5));
         }
     }

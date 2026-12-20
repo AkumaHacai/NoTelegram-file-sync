@@ -2,6 +2,43 @@ use super::*;
 use std::fs;
 
 #[test]
+fn desktop_proxy_commands_are_strict_and_do_not_echo_credentials() -> Result<()> {
+    assert!(serde_json::from_value::<Request>(json!({"op":"setproxy"})).is_err());
+    assert!(matches!(
+        serde_json::from_value(json!({"op":"setproxy","proxy":null}))?,
+        Request::SetProxy { proxy: None }
+    ));
+    let login: Request = serde_json::from_value(json!({"op":"login"}))?;
+    assert!(matches!(login, Request::Login { proxy: None }));
+    for op in ["login", "checkproxy", "setproxy"] {
+        let valid = json!({"op":op,"proxy":{"kind":"http","server":"localhost","port":8080}});
+        let request: Request = serde_json::from_value(valid.clone())?;
+        assert!(request.worker_chat().is_none());
+        let mut malformed = valid;
+        malformed["proxy"]["secret"] = json!("fixture-password");
+        malformed["proxy"]["unexpected"] = json!(true);
+        let input = format!("{malformed}\n");
+        let mut pipe = Pipe {
+            input: input.as_bytes(),
+            output: Vec::new(),
+        };
+        let error = serve(false, &mut pipe).unwrap_err();
+        pipe.error(error)?;
+        let reply = String::from_utf8(pipe.output)?;
+        assert!(!reply.contains("fixture-password"));
+        assert!(reply.contains("Неверная команда NoTFS"));
+    }
+    let mut pipe = Pipe {
+        input: &br#"{"op":"checkproxy","proxy":{"kind":"http","server":"bad/host","port":1}}
+"#[..],
+        output: Vec::new(),
+    };
+    let error = serve(false, &mut pipe).unwrap_err();
+    assert!(error.to_string().contains("тип прокси"));
+    Ok(())
+}
+
+#[test]
 fn create_chat_requires_explicit_kind_and_no_recipient_or_files() -> Result<()> {
     let mut request = json!({"op":"createchat","title":"Photos"});
     assert!(serde_json::from_value::<Request>(request.clone()).is_err());

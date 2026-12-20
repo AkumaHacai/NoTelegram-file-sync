@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### 0.7.3 development build
+
+- Choose how NoTFS connects to Telegram from **Settings → Proxy** before sign-in or in an open session. Direct connections remain the default. The other options are the manual Windows proxy, SOCKS5, HTTP CONNECT and MTProto.
+- Paste a Telegram SOCKS5 or MTProto link to fill in the form. Test a proxy without opening a Telegram session. Changing the server or port clears the credentials and cancels any check in progress.
+- Windows protects saved connection settings separately for production and test networks. Selecting **No proxy → Apply** removes the saved choice for that network. Older versions ignore this setting and may connect directly.
+
 ### 0.7.2 development build
 
 - Choose a local time and weekdays for each connected folder or encrypted backup in **Settings → Schedule**. View the next run, change the time or remove a job. Existing hourly backup intervals and the shared sync timer remain available.

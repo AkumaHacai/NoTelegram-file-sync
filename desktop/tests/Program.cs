@@ -8,6 +8,7 @@ if(args is ["--read-fixture",var fixture])
 }
 
 #if WINDOWS
+if(args is ["--proxy-loopback"]) { await ProxyTest.Loopback(); return; }
 if(args is ["--hold-fixture",var lockPath])
 {
     using var handle=File.Open(lockPath,FileMode.Open,FileAccess.Read,FileShare.None);
@@ -78,6 +79,7 @@ if(args is ["--vss-test"] || args is ["--copy-tree"])
 if(args.Contains("--cloud-native")) { await NativeTest.Run(); await TreeTest.Run(); await ProviderTest.Run(); return; }
 await UpdateTest.Run();
 ScheduleTest.Calendar();
+await ProxyTest.Routes();
 
 void Check(bool expected)
 {
@@ -216,6 +218,7 @@ if(OperatingSystem.IsWindows())
         Console.WriteLine("Passed: durable file waits, directory identity, traversal and account separation.");
         var retryRule=BackupRule.Create(new(-5,"Group","group"),nested,"local","",Path.Combine(sibling,"key.tfskey"),true);
         await ScheduleTest.Journals(nested,sibling,Identity(nested),retryRule);
+        await ProxyTest.Store(sibling);
         var now=DateTimeOffset.UtcNow;
         var again=retryRule.Retry(now,["busy.db"])!;
         Check(again.Due==now.AddMinutes(1) && again.NewKey()!=again.NewKey() && !again.StillLocked());

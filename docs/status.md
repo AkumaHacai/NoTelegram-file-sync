@@ -1,8 +1,15 @@
 # NoTFS alpha test results
 
-**19 December 2026 UTC · 0.7.2 development build.** The latest published alpha is [v0.7.0](https://github.com/AkumaHacai/NoTelegram-file-sync/releases/tag/v0.7.0). Start with copies of test files. Keep an independent backup and recovery keys outside the source folder.
+**20 December 2026 UTC · 0.7.3 development build.** The latest published alpha is [v0.7.0](https://github.com/AkumaHacai/NoTelegram-file-sync/releases/tag/v0.7.0). Start with copies of test files. Keep an independent backup and recovery keys outside the source folder.
 
 [Getting started](../README.md) · [Руководство для Windows](desktop.md) · [Проверки на русском](#что-проверяли) · [Release checklist](release.md)
+
+## Telegram connections in 0.7.3
+
+- On Windows x64, the bundled TDLib reached a local listener for HTTP CONNECT, SOCKS5 and MTProto. The checks verified the HTTP and SOCKS5 greetings, cancelled each probe and confirmed that accepting a TCP connection alone did not pass the Telegram check. The listener forwarded no data.
+- The desktop checks covered Windows proxy parsing, Telegram links, credential clearing, cancellation after editing an address, separate protected settings for both Telegram networks, and rollback after a failed change or write. The form passed the WinUI checks in four languages and both themes.
+- Rust formatting and Clippy passed. The normal release suite passed 212 tests. All five additional tests passed separately, including a backup over 8 GiB, the pinned TDLib build and a temporary SQL Server LocalDB round trip.
+- The live session timed out before Telegram returned the profile. The original TDLib proxy list was verified after the attempt. No test files were sent. Successful sign-in and scheduled file transfers over a working proxy, ARM64 execution and MSI installation still need testing.
 
 ## Scheduling in 0.7.2
 
@@ -43,6 +50,16 @@ The following extended results are for **0.7.1**.
 
 ## Extended local checks
 
+After building the [Windows desktop app](../CONTRIBUTING.md#build-on-windows) on x64, test the proxy transports with a local listener and no account. Run from the repository root. The following commands copy the built client and its verified library into a separate test directory.
+
+```powershell
+$output = Join-Path $PWD ("target/proxy-test-" + [guid]::NewGuid())
+dotnet build desktop/tests/AdapterSmoke.csproj -c Release -o $output
+Copy-Item -LiteralPath desktop/out/tfs.exe -Destination $output
+Copy-Item -LiteralPath desktop/out/tdlib -Destination $output -Recurse
+& "$output/AdapterSmoke.exe" --proxy-loopback
+```
+
 Use a Windows 11 x64 test machine with NTFS and at least 21 GiB free on the temporary volume. Allow additional room for the toolchain and build output. Start from the [build instructions](../CONTRIBUTING.md#build-on-windows). The following tests need no Telegram account. The cloud test creates temporary Windows Cloud Files registrations.
 
 ```powershell
@@ -61,6 +78,10 @@ dotnet run --project desktop/tests/AdapterSmoke.csproj -c Release -- --database-
 ```
 
 ## Что проверяли
+
+В **0.7.3** проверили пять способов подключения и вставку ссылок Telegram. На Windows x64 TDLib установила соединение с локальным стендом по HTTP CONNECT, SOCKS5 и MTProto. Стенд не пересылал данные. Проверили отмену, очистку полей при смене адреса, хранение настроек и возврат к прежнему подключению при ошибке. Прошли 212 основных и пять дополнительных тестов Rust.
+
+При попытке войти в реальный аккаунт Telegram не успел вернуть профиль. Тестовые файлы не отправлялись. После проверки список прокси TDLib вернулся к исходному состоянию. Передача по расписанию через рабочий прокси, запуск на ARM64 и установка MSI остаются отдельными проверками.
 
 В **0.7.2** на Windows x64 проверили расписания на тестовых папках без входа в Telegram. После простоя каждое задание выполнилось один раз, ручной запуск не сдвинул расписание, а подменённую папку приложение отказалось подключать. Проверили редактирование времени, отмену и удаление задания. Приложение запустилось из ZIP на четырёх языках в обеих темах. Прошли 203 теста Rust, ещё пять требуют отдельных условий.
 

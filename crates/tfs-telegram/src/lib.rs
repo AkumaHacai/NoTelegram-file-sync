@@ -15,6 +15,7 @@ mod target;
 pub mod transfer;
 pub use drive::{DriveFile, DrivePage, FREE_LIMIT, PREMIUM_LIMIT, UsedChats};
 pub use probe::RangeSample;
+pub use protocol::connection::Proxy;
 pub use protocol::{SyncStop, stops_sync};
 pub use target::DriveTarget;
 #[cfg(test)]
@@ -114,17 +115,33 @@ impl Session {
 
     /// The caller holds the lock on a dedicated, private profile directory.
     pub fn connect(profile: &Path, test_dc: bool) -> Result<Self> {
-        Self::open(profile, test_dc, true, None)
+        Self::open(profile, test_dc, true, None, None)
     }
 
     /// Use a native login UI without opening a terminal. The caller locks the profile.
     pub fn connect_ui(profile: &Path, test_dc: bool, ui: &mut dyn LoginUi) -> Result<Self> {
-        Self::open(profile, test_dc, true, Some(ui))
+        Self::open(profile, test_dc, true, Some(ui), None)
+    }
+
+    /// Apply the desktop route before starting Telegram network requests.
+    pub fn connect_via(
+        profile: &Path,
+        test_dc: bool,
+        ui: &mut dyn LoginUi,
+        proxy: &Proxy,
+    ) -> Result<Self> {
+        proxy.validate()?;
+        Self::open(profile, test_dc, true, Some(ui), Some(proxy))
+    }
+
+    /// Change the current TDLib connection without terminating the Telegram session.
+    pub fn change_proxy(&mut self, proxy: Option<&Proxy>) -> Result<()> {
+        self.client.change_proxy(proxy)
     }
 
     /// Only continue an existing login. Never show a QR code or prompt for 2FA.
     pub fn resume(profile: &Path, test_dc: bool) -> Result<Self> {
-        Self::open(profile, test_dc, false, None)
+        Self::open(profile, test_dc, false, None, None)
     }
 
     fn open(
@@ -132,10 +149,11 @@ impl Session {
         test_dc: bool,
         interactive: bool,
         ui: Option<&mut dyn LoginUi>,
+        proxy: Option<&Proxy>,
     ) -> Result<Self> {
         #[cfg(windows)]
         {
-            let (mut client, cache) = windows::connect(profile, test_dc, interactive, ui)?;
+            let (mut client, cache) = windows::connect(profile, test_dc, interactive, ui, proxy)?;
             let user = client.call(json!({"@type":"getMe"}), REQUEST)?;
             ensure!(kind(&user) == "user", "ожидался аккаунт Telegram");
             let user = number(&user, "id")?;
@@ -145,6 +163,7 @@ impl Session {
                 REQUEST,
             )?;
             let saved = protocol::saved_id(&chat, user)?;
+            client.logging_in = false;
             Ok(Self {
                 client,
                 user,
@@ -156,7 +175,7 @@ impl Session {
         }
         #[cfg(not(windows))]
         {
-            let _ = (profile, test_dc, interactive, ui);
+            let _ = (profile, test_dc, interactive, ui, proxy);
             anyhow::bail!("адаптер TDLib поддерживает только Windows")
         }
     }

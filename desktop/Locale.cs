@@ -14,7 +14,7 @@ internal static class Locale
     private static Dictionary<string,string[]> Load()
     {
         var text = new Dictionary<string,string[]>();
-        foreach (var name in new[] {"Labels","Translations","ManagerLabels","StorageLabels","CloudLabels","UpdateLabels","ScheduleLabels"})
+        foreach (var name in new[] {"Labels","Translations","ManagerLabels","StorageLabels","CloudLabels","UpdateLabels","ScheduleLabels","ProxyLabels"})
         {
             using var input = new StreamReader(typeof(Locale).Assembly.GetManifestResourceStream($"TfsDesktop.{name}.txt")!);
             while (input.ReadLine() is { } line)

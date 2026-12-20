@@ -34,7 +34,17 @@ struct Decision {
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "lowercase", deny_unknown_fields)]
 enum Request {
-    Login,
+    Login {
+        proxy: Option<tfs_telegram::Proxy>,
+    },
+    CheckProxy {
+        proxy: tfs_telegram::Proxy,
+    },
+    SetProxy {
+        // Only an explicit null requests direct access on a live session.
+        #[serde(deserialize_with = "Deserialize::deserialize")]
+        proxy: Option<tfs_telegram::Proxy>,
+    },
     Targets,
     CreateChat {
         title: String,
@@ -704,7 +714,11 @@ impl Library {
                 session.logout()?;
                 Ok(json!({"ok":true}))
             }
-            Request::Login => bail!("Сеанс уже открыт"),
+            Request::SetProxy { proxy } => {
+                session.change_proxy(proxy.as_ref())?;
+                Ok(json!({"ok":true}))
+            }
+            Request::Login { .. } | Request::CheckProxy { .. } => bail!("Сеанс уже открыт"),
         }
     }
 }
@@ -713,14 +727,20 @@ fn serve(test: bool, pipe: &mut Pipe<impl BufRead, impl Write>) -> Result<()> {
     let Some(first) = pipe.read()? else {
         return Ok(());
     };
-    ensure!(
-        matches!(first, Request::Login),
-        "Сначала войдите в Telegram"
-    );
+    let proxy = match first {
+        Request::CheckProxy { proxy } => {
+            return pipe.send(json!({"ok":true,"milliseconds":proxy.check()?}));
+        }
+        Request::Login { proxy } => proxy,
+        _ => bail!("Сначала войдите в Telegram"),
+    };
     let path = paths::resolve(&telegram::profile_path(!test)?)?;
     let profile = SessionDir::open(&path)?;
     let cleanup_pending = sync::cleanup_staging(profile.path()).is_err();
-    let mut session = Session::connect_ui(profile.path(), test, pipe)?;
+    let mut session = match proxy {
+        Some(route) => Session::connect_via(profile.path(), test, pipe, &route)?,
+        None => Session::connect_ui(profile.path(), test, pipe)?,
+    };
     let (premium, limit) = session.drive_plan()?;
     let info = session.drive_profile().ok();
     pipe.send(json!({"ok":true,"account":session.user_id(),"limit":limit,"premium":premium,"profile":info,"cleanupPending":cleanup_pending}))?;

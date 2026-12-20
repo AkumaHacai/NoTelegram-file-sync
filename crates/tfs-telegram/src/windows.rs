@@ -277,27 +277,32 @@ pub fn connect(
     test_dc: bool,
     interactive: bool,
     ui: Option<&mut dyn crate::LoginUi>,
+    proxy: Option<&crate::Proxy>,
 ) -> Result<(Client, PathBuf)> {
     let root = profile.join(if test_dc { "tdlib-test" } else { "tdlib-prod" });
     if !interactive {
         auth::require_session(&root)?;
     }
-    let guard = SESSION.try_lock().ok().context("TDLib занята")?;
-    let api = Api::get()?;
-    api.check()?;
+    let mut client = new_client()?;
     let (params, cache) = auth::parameters(profile, test_dc, interactive)?;
-    // SAFETY: symbols checked above, DLL is retained process-wide.
-    let id = unsafe { (api.create)() };
-    ensure!(id > 0, "ошибка создания клиента TDLib");
-    let mut client = Client::new(Native {
-        _guard: guard,
-        api,
-        id,
-    });
     if let Some(ui) = ui {
-        auth::authorize_ui(&mut client, params, ui)?;
+        auth::authorize_ui(&mut client, params, ui, proxy)?;
     } else {
         auth::authorize(&mut client, params, interactive)?;
     }
     Ok((client, cache))
+}
+
+pub(super) fn new_client() -> Result<Client> {
+    let guard = SESSION.try_lock().ok().context("TDLib занята")?;
+    let api = Api::get()?;
+    api.check()?;
+    // SAFETY: symbols checked above, DLL is retained process-wide.
+    let id = unsafe { (api.create)() };
+    ensure!(id > 0, "ошибка создания клиента TDLib");
+    Ok(Client::new(Native {
+        _guard: guard,
+        api,
+        id,
+    }))
 }
