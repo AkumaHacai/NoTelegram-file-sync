@@ -32,11 +32,15 @@ In 0.7.3, **Settings → Schedule** lists scheduled sync and backup jobs. Each s
 
 ### Job history in 0.7.4
 
-The development build keeps up to 150 runs in `job-history-<profile>.dpapi` under `%LOCALAPPDATA%\TFS-Desktop`. The journal is protected for the current Windows user and scoped to the signed-in Telegram account and network. It records folder or database names, chat titles, a job identifier, timing, outcome, retry count, transfer counts and up to eight examples of skipped relative paths with reasons. The separate sync error log has its own retention.
+The 0.7.4 pre-release keeps up to 150 runs in `job-history-<profile>.dpapi` under `%LOCALAPPDATA%\TFS-Desktop`. The journal is protected for the current Windows user and scoped to the signed-in Telegram account and network. It records folder or database names, chat titles, a job identifier, timing, outcome, retry count, transfer counts and up to eight examples of skipped relative paths with reasons. The separate sync error log has its own retention.
 
 An unfinished recurring folder backup may also retain an encrypted receipt. It includes a fingerprint of the job and its file list, message identifiers and checksums. For a password-protected key, it includes a copy of the wrapped key. Job history stores no plaintext key, password, proxy credentials or file contents. A retry can read messages and download a part from the selected destination to verify it. If you chose Saved Messages for the key, NoTFS checks that location for the wrapped key.
 
-When another program locks an upload file, a marked `backup-stage-…` directory can remain under the local Telegram profile. NoTFS tries to clean it up at the next backup or sign-in. If the final restore rename fails, the private `.tfs-restore-…` folder next to the destination may contain unencrypted files. On Windows, NoTFS retries cleanup for up to one minute while running. Closing the app or keeping files locked longer can leave those files on disk.
+When another program locks an upload file, a marked `backup-stage-…` directory can remain under the local Telegram profile. NoTFS tries to clean it up at the next backup or sign-in.
+
+On Windows, a restore uses a private `.tfs-restore-…` folder next to the destination. It may contain unencrypted files. Before writing file contents, NoTFS records the stage in the local profile. The `.tfs-restore-…dpapi` file contains a Windows user-protected header with the stage path and verification data, followed by fixed-size fingerprints of the entries. It contains no file contents or backup keys.
+
+If the final rename fails, NoTFS retries cleanup for up to one minute while running. After a crash it checks registered stages when the same profile next opens. It checks paths and Windows file identities, skips links and refuses to delete unrecognized entries. Locked or changed files, a disconnected drive or a damaged record can leave data on disk. Existing folders from older builds without a record are never adopted for cleanup.
 
 **Job history → Clear** removes finished records across all filters. A pending retry keeps its record. Use **Stop retries** before clearing to discard that run’s recovery data. Neither action removes Telegram messages, local keys or schedules. If the journal cannot be opened, scheduled jobs pause. **Reset history** discards all history and unfinished retries for that profile.
 

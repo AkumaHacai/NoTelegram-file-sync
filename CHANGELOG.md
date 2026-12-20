@@ -1,6 +1,8 @@
 # NoTFS changes
 
-## 0.7.4 · Job history and retries (unreleased)
+## 0.7.4 · Job history and retries (pre-release)
+
+[Download the pre-release](https://github.com/AkumaHacai/NoTelegram-file-sync/releases/tag/v0.7.4). Install it manually on Windows 11. The regular update channel stays on 0.7.3. Test with disposable files and keep a separate copy of your recovery key.
 
 - Open **Settings → Schedule → Job history** or use the history button in the transfer queue. Select a job to see its last result, next run, counts, up to eight skipped items and the reason it stopped.
 - A temporary connection failure or an uncertain delivery can trigger up to three retries. NoTFS waits 1, 5 and 15 minutes after successive failures. **Retry** starts a check sooner. **Stop retries** leaves the next scheduled run in place. Changing the schedule cancels old retries.
@@ -8,10 +10,10 @@
 - Sync checks the file journal. Recurring backups reuse the key and check each part in Telegram. If the connection drops before the first send, the retry can include edits to the same folder. After a possible send, NoTFS checks the existing document before continuing. It never blindly resends a part.
 - Compact receipts keep large backups within the existing journal limit. NoTFS can read older receipts. A failed schedule edit or deletion preserves the previous rule and its recovery data.
 - Retries use the connection selected in Settings. Applying the same proxy again reconnects it. A Telegram rate limit stops automatic retries. If a backup has a receipt, you can retry it manually when the limit expires.
-- NoTFS retries brief Windows file locks. A persistent lock stops the operation. When a reader blocks the final restore rename, NoTFS retries cleanup for up to a minute while the app stays open. It leaves existing destinations untouched.
+- NoTFS retries brief Windows file locks and leaves existing restore destinations intact. On the next sign-in, it checks for temporary files left by an interrupted restore. If a file is still open or its identity changed, cleanup leaves it in place.
 - Keep NoTFS open and signed in. A run interrupted by closing the app requires an explicit retry. A later regular run takes precedence over an old retry for the same job. One-off backups, database exports and temporary snapshots need a new manual operation or their next scheduled run.
 
-### Что нового в разработке 0.7.4
+### Что нового в предварительной версии 0.7.4
 
 Откройте **Настройки → Расписание → История заданий** или нажмите значок истории в очереди. Если передача оборвалась, проверьте причину и время повтора. При временной потере связи NoTFS делает до трёх попыток с паузами в 1, 5 и 15 минут. Можно нажать **Повторить** сразу или **Завершить повторы**, сохранив расписание.
 
@@ -19,7 +21,7 @@
 
 Регулярный бэкап использует прежний ключ. При обрыве до первой отправки в копию попадут свежие правки. Если документ мог попасть в Telegram, NoTFS сначала сверит его. Подтверждённые части теперь занимают меньше места в журнале. Старые квитанции читаются, а неудачное изменение или удаление расписания сохраняет прежнюю квитанцию.
 
-При краткой блокировке журнала или папки восстановления NoTFS повторит локальную операцию. Существующая папка назначения останется нетронутой. [Инструкция для Windows](docs/desktop.md#история-заданий-и-повторы) · [Хранение данных](PRIVACY.md#job-history-in-074)
+При краткой блокировке журнала или папки восстановления NoTFS повторит локальную операцию. Если приложение закрылось во время восстановления, при следующем входе оно проверит, какие временные файлы создало само, и повторит очистку. Существующая папка назначения останется нетронутой. [Инструкция для Windows](docs/desktop.md#история-заданий-и-повторы) · [Хранение данных](PRIVACY.md#job-history-in-074)
 
 ## 0.7.3 · Folder schedules and Telegram proxies
 

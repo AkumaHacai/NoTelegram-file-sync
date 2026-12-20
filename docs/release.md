@@ -28,6 +28,8 @@ Set the same `X.Y.Z` in [Cargo.toml](../Cargo.toml), [TfsDesktop.csproj](../desk
 
 Run **Check Windows installers** manually on the selected commit's branch or an existing matching tag. Leave the **Published tag** field empty. This builds from the selected ref, compares each installer with the staged files, checks the portable app and tests MSI install, startup, upgrade from the previous release when available, and removal. The two jobs run on separate [GitHub Windows runners](https://docs.github.com/en/actions/reference/runners/github-hosted-runners). No Telegram credentials are used.
 
+For upgrades from 0.7.3 or later, the candidate check uses the installed desktop libraries to write synthetic settings, proxy preferences and schedules before the upgrade and read them back afterwards. It uses no Telegram login.
+
 Packages stay on the disposable runners unless the optional one-day retention setting is selected. If retained, each architecture has a separate artifact and checksum list. Verify the commit of both runs, preserve each list and compare the extracted packages before assembling a single distribution directory. Use a matching reviewed tag for final builds.
 
 Entering an existing `vX.Y.Z` in **Published tag** instead downloads and tests that release's MSI. The same check runs after a release is published. The [workflow](../.github/workflows/installer.yml) has read-only repository access. It cannot publish a release.

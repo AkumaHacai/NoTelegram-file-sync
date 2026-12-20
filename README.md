@@ -10,11 +10,11 @@ NoTFS connects a folder on your PC to **Saved Messages**, a group you administer
 
 [Download MSI or ZIP](https://github.com/AkumaHacai/NoTelegram-file-sync/releases/latest) · [Get started](#get-started) · [Schedule](#schedule-sync-and-backups) · [Proxy](#connect-through-a-proxy) · [Restore a backup](#restore-a-backup) · [Test results](docs/status.md) · [Roadmap](ROADMAP.md)
 
-**[New in 0.7.3](CHANGELOG.md)** · Set a time for each folder and test your Telegram proxy before signing in. The walkthroughs use sample data.
+**[Try the 0.7.4 pre-release](https://github.com/AkumaHacai/NoTelegram-file-sync/releases/tag/v0.7.4)** · See why a job stopped, check the retry time and resume a folder backup. Install this build manually. The walkthrough uses sample files.
 
 > Start with copies of a few files. Keep an independent backup. NoTFS is an unofficial client that uses the Telegram API. Signing in grants it access to your account. **Only the Backups feature encrypts files before upload.** Chat members can read ordinary uploads, synced files and their relative paths.
 
-![Set Documents to sync Monday through Friday at 09:30 and keep its encrypted daily backup at 21:00.](brand/folder-schedule.gif)
+![After a network failure, open Job history, check the retry time and retry the backup. NoTFS verifies the completed archive.](brand/job-history.gif)
 
 ## Get started
 
@@ -40,7 +40,9 @@ Choose the folder and destination, check the next run in Windows local time and 
 
 Keep NoTFS open and signed in. After sleep or a restart, each overdue job runs once when you return to the same account. Jobs run one at a time. If both are due together, the backup goes first. Removing a sync job disconnects its folder and leaves the files in place.
 
-**In development for 0.7.4.** Open **Settings → Schedule → Job history** to see why a run stopped, which files were skipped and when the next attempt is due. Select **Retry** to check an interrupted sync or recurring folder backup. [How retries work](CHANGELOG.md#074--job-history-and-retries-unreleased)
+![Set Documents to sync Monday through Friday at 09:30 and keep its encrypted daily backup at 21:00.](brand/folder-schedule.gif)
+
+**In the 0.7.4 pre-release** · Open **Settings → Schedule → Job history** to see why a run stopped, which files were skipped and when the next attempt is due. Select **Retry** to check an interrupted sync or recurring folder backup. [How retries work](CHANGELOG.md#074--job-history-and-retries-pre-release)
 
 ## Connect through a proxy
 
