@@ -4,16 +4,22 @@
 
 - Open **Settings → Schedule → Job history** or use the history button in the transfer queue. Select a job to see its last result, next run, counts, up to eight skipped items and the reason it stopped.
 - A temporary connection failure or an uncertain delivery can trigger up to three retries. NoTFS waits 1, 5 and 15 minutes after successive failures. **Retry** starts a check sooner. **Stop retries** leaves the next scheduled run in place. Changing the schedule cancels old retries.
-- Sync checks the existing file journal. A recurring folder backup reuses its key and checks previously sent parts before continuing. If Telegram lost the reply, NoTFS checks the original encrypted bytes. If delivery remains uncertain, that attempt stops without sending the same item again.
-- Retries use the connection selected in Settings. NoTFS keeps the proxy selection during an outage. A refused request or rate limit stops automatic retries for that run.
-- A brief Windows file lock can clear before NoTFS saves the job journal or renames a completed restore. A persistent lock still stops the operation. An existing restore destination is never replaced.
+- Monitored transfers stop after a minute without byte progress. When you resume a folder after signing in, its pending retries start again. Even a long list of skipped files can no longer hide a missing delivery confirmation.
+- Sync checks the file journal. Recurring backups reuse the key and check each part in Telegram. If the connection drops before the first send, the retry can include edits to the same folder. After a possible send, NoTFS checks the existing document before continuing. It never blindly resends a part.
+- Compact receipts keep large backups within the existing journal limit. NoTFS can read older receipts. A failed schedule edit or deletion preserves the previous rule and its recovery data.
+- Retries use the connection selected in Settings. Applying the same proxy again reconnects it. A Telegram rate limit stops automatic retries. If a backup has a receipt, you can retry it manually when the limit expires.
+- NoTFS retries brief Windows file locks. A persistent lock stops the operation. When a reader blocks the final restore rename, NoTFS retries cleanup for up to a minute while the app stays open. It leaves existing destinations untouched.
 - Keep NoTFS open and signed in. A run interrupted by closing the app requires an explicit retry. A later regular run takes precedence over an old retry for the same job. One-off backups, database exports and temporary snapshots need a new manual operation or their next scheduled run.
 
 ### Что нового в разработке 0.7.4
 
 Откройте **Настройки → Расписание → История заданий** или нажмите значок истории в очереди. Если передача оборвалась, проверьте причину и время повтора. При временной потере связи NoTFS делает до трёх попыток с паузами в 1, 5 и 15 минут. Можно нажать **Повторить** сразу или **Завершить повторы**, сохранив расписание.
 
-При повторе синхронизации NoTFS сверяет журнал файлов. Для регулярной копии папки использует прежний ключ и проверяет части в Telegram. Если отправку не удалось подтвердить, повтор останавливается. Если Windows ненадолго заблокировала журнал или папку восстановления, NoTFS повторяет только локальную операцию. Существующая папка назначения остаётся нетронутой. [Инструкция для Windows](docs/desktop.md#история-заданий-и-повторы) · [Local storage](PRIVACY.md#job-history-in-074)
+Если за минуту передача не продвинулась, NoTFS останавливает попытку. После входа и возобновления синхронизации снова работает таймер повторов. Чтобы восстановить соединение через тот же прокси, нажмите **Применить** в его настройках.
+
+Регулярный бэкап использует прежний ключ. При обрыве до первой отправки в копию попадут свежие правки. Если документ мог попасть в Telegram, NoTFS сначала сверит его. Подтверждённые части теперь занимают меньше места в журнале. Старые квитанции читаются, а неудачное изменение или удаление расписания сохраняет прежнюю квитанцию.
+
+При краткой блокировке журнала или папки восстановления NoTFS повторит локальную операцию. Существующая папка назначения останется нетронутой. [Инструкция для Windows](docs/desktop.md#история-заданий-и-повторы) · [Хранение данных](PRIVACY.md#job-history-in-074)
 
 ## 0.7.3 · Folder schedules and Telegram proxies
 

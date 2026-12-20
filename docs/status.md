@@ -6,7 +6,7 @@
 
 ## 0.7.4 development checks
 
-On 20 December 2026 the local Windows x64 build passed 222 standard Rust tests, formatting and Clippy. The Windows adapter tests used temporary profiles. The following results are separate from the live 0.7.3 upload and restore below.
+On 20 December 2026 the local Windows x64 build from `9eca618` passed 235 standard Rust tests, formatting, Clippy, WinUI startup and the Windows adapter suite. Separate tests exercised the pinned TDLib, a local snapshot, an 8 GiB sync stream and large backups. The x64 and ARM64 packages each contained 471 matching files in the MSI and ZIP. ARM64 was cross-built. Runtime checks ran on x64.
 
 | Area | How it was checked |
 | --- | --- |
@@ -17,9 +17,22 @@ On 20 December 2026 the local Windows x64 build passed 222 standard Rust tests, 
 | Desktop to Rust | A local test harness used the real JSON pipe with an in-memory Telegram store. All 110 runs passed, including 11 with a forced 100 ms journal lock. Each run lost a reply for one of two parts, the wrapped key or the catalog, reopened the journal and restored the original SHA-256. Each local-key backup had three distinct documents and each wrapped-key backup had four. |
 | Scheduler and UI | A WinUI test build used synthetic replies and a disposable profile. A tied backup ran first, retry kept the next time, changing the schedule stopped the old retry and double-clicking queued one run. The history dialog opened in all four languages. |
 | Connection recovery | Simulated TDLib clients switched between SOCKS5 and HTTP after a failed attempt. The selected route survived restart. An invalid or missing saved proxy did not silently enable direct traffic. |
-| Live connectivity only | Telegram answered no-login MTProto probes through TG WS Proxy and a temporary local relay to the same server. Stopping the relay caused the expected failure. The original route worked again. A separate local endpoint did not return a Telegram response over SOCKS5 or HTTP CONNECT. |
+| Large receipts | A local Rust and Windows test used a 4 MiB payload limit per part and real DPAPI writes. Snapshots of 448, 449 and 450 parts all restored with matching SHA-256. A lost final acknowledgement at 450 parts recovered the catalog without a duplicate. The 449-part receipt used 34,915 of 184,320 bytes. |
+| Large files | A synthetic 8,594,128,935-byte backup crossed the standard and Premium part limits. Each test dropped confirmation of the second part and resumed. The standard plan produced five parts and the Premium plan three. Both restored with matching BLAKE3 after removing the synthetic originals. |
+| Schedule and receipt recovery | Failed schedule edits and deletions preserved the rule, retry time and receipt. When Windows allowed the new rule but blocked the history update, the new schedule could not run the old job. Applying an unchanged schedule resumed the original job. |
+| Sync timer | Restoring an ordinary sync folder after sign-in reactivated its retry timer. Four ordinary ticks created no jobs. The retry timer then completed the original run once. |
 
-No 0.7.4 test sent files to a Telegram account. A live upload and restore through two independent, working proxies remains unverified. For that check, use a dedicated test chat, a disposable source folder and a separate key folder. Interrupt one transfer, switch routes and restart during the retry delay. Verify one run in history, one copy of each confirmed document in the chat and matching file hashes after restore. Check that the selected route and next regular time remain unchanged.
+### Live Telegram recovery on 0.7.4
+
+The x64 test clients used the packaged `tfs.exe` and TDLib with an existing Telegram session. Three groups received disposable test files. The schedules and connection preferences were isolated. A local relay interrupted only the test process on its way to TG WS Proxy. Both backups used local keys.
+
+| Test | Result |
+| --- | --- |
+| Long outage before the first send | The upload stopped after 60.02 seconds without progress. The test edited the source and restarted into an instrumented WinUI build. The normal timer resumed the same job after 65.4 seconds. The edited file restored correctly. The following tick added no job and the next regular time stayed unchanged. |
+| Lost receipts | The test failed the local write after Telegram accepted the part and again after the catalog. NoTFS rejected a locked upload source as proof of delivery. After release it cleaned the old temporary directory, checked the part and recovered the catalog in a new process. |
+| Short outage during sync | A 12-second interruption produced one document. Another process found zero uploads, downloads, skips or conflicts on the next sync. |
+
+A new process restored both backups and downloaded the synced document. All three SHA-256 digests matched. The listings showed two parts, two catalogs and one synced document across the three test groups, with no duplicate test documents. The temporary rules and connection preferences were removed. Switching between two independent live proxies, sudden power loss and a multi-gigabyte Telegram upload remain untested.
 
 ## Live Telegram test
 
@@ -112,7 +125,7 @@ dotnet run --project desktop/tests/AdapterSmoke.csproj -c Release -- --database-
 
 ## Что проверяли
 
-**Локальная 0.7.4.** В тестовом профиле Windows проверили журнал, отмену, смену расписания и прокси, пропажу подтверждения и повтор после перезапуска. В тестовом хранилище проверили три места хранения ключа и восстановили копию из нескольких частей. Для смены прокси использовали имитацию ответов TDLib. Реальный Telegram отвечал на проверку связи без входа через TG WS Proxy и локальный ретранслятор к тому же серверу. Загрузки в аккаунт и переключения между двумя независимыми рабочими прокси в этой версии пока не проверяли.
+**Локальная 0.7.4.** В трёх группах Telegram проверили обрывы связи, потерю квитанций и повтор после перезапуска. Таймер WinUI продолжил прерванную копию через 65,4 секунды. В новом процессе восстановили две копии и скачали файл синхронизации. Все три SHA‑256 совпали. В группах осталось пять тестовых документов без дублей. Локально проверили три места хранения ключа, копии из 448–450 частей и восстановление архива больше 8 ГиБ с обоими лимитами Telegram. Тесты в сети использовали один TG WS Proxy. [Подробности проверки](#live-telegram-recovery-on-074)
 
 В **0.7.3** проверили пять способов подключения и вставку ссылок Telegram. На Windows x64 TDLib установила соединение с локальным стендом по HTTP CONNECT, SOCKS5 и MTProto. Стенд не пересылал данные. Проверили отмену, очистку полей при смене адреса, хранение настроек и возврат к прежнему подключению при ошибке. Прошли 212 основных и пять дополнительных тестов Rust.
 
