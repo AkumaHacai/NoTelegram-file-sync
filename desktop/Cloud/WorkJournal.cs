@@ -55,9 +55,28 @@ internal sealed class WorkJournal<T>(string directory,string profile,string name
             try { encoded=await new DataProtectionProvider("LOCAL=user").ProtectAsync(data.AsBuffer()); }
             finally { CryptographicOperations.ZeroMemory(data); }
             if(encoded.Length>MaxSize) throw new InvalidDataException();
-            await Task.Run(()=>CloudFolder.ReplaceFile(path,encoded.ToArray()));
+            await WriteProtected(encoded.ToArray());
         }
         finally { writer.Release(); }
+    }
+
+    // A short-lived reader can prevent atomic replacement on Windows. The
+    // writer remains serialized and callers still wait for durable success.
+    private async Task WriteProtected(byte[] bytes)
+    {
+        for(int delay=20;;delay*=2)
+        {
+            try
+            {
+                await Task.Run(()=>CloudFolder.ReplaceFile(path,bytes)).ConfigureAwait(false);
+                return;
+            }
+            catch(Exception ex) when(delay<=320 &&
+                (ex is UnauthorizedAccessException || ex is IOException io && CloudNative.Busy(io)))
+            {
+                await Task.Delay(delay).ConfigureAwait(false);
+            }
+        }
     }
 }
 

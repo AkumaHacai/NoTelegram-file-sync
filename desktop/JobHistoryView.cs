@@ -141,6 +141,13 @@ public sealed partial class MainWindow
     {
         var history=_history;
         if(history==null) return;
+        if(!history.Ready && !_transfers.Active)
+        {
+            // A lock or a full disk may have cleared since the write failed.
+            // Try to retain the last durable receipt before offering reset.
+            try { await history.Load(); UpdateScheduleClock(); }
+            catch(JobHistoryException) { }
+        }
         if(!history.Ready)
         {
             var warning=new StackPanel{Spacing=10};

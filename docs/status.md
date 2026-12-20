@@ -6,13 +6,15 @@
 
 ## 0.7.4 development checks
 
-On 20 December 2026 the local Windows x64 build passed 221 standard Rust tests, formatting and Clippy. The Windows adapter tests used temporary profiles. The following results are separate from the live 0.7.3 upload and restore below.
+On 20 December 2026 the local Windows x64 build passed 222 standard Rust tests, formatting and Clippy. The Windows adapter tests used temporary profiles. The following results are separate from the live 0.7.3 upload and restore below.
 
 | Area | How it was checked |
 | --- | --- |
 | Interrupted sync | A simulated timeout after acceptance left one document in the test store. Two later scans reported zero new uploads. |
 | Recurring folder backups | Lost replies for parts, wrapped keys and catalogs were simulated for all three key locations. Recovery reused confirmed parts. A multipart restore matched the original bytes. A missing reply, changed file with the same size and timestamp, corrupted part or rejected journal write could not trigger a blind resend. |
 | Job history | Windows protected the journal separately per profile. Tests covered restart, cancellation, stale retries, three delays, the 150-record limit, clearing and recovery from an unreadable journal. |
+| Windows file locks | A reader held a restored file open for 70 ms. The final rename succeeded after release. A competing destination stayed intact. A brief journal lock delayed the acknowledgement. A longer lock stopped the write and preserved the last confirmed state. |
+| Desktop to Rust | A local test harness used the real JSON pipe with an in-memory Telegram store. All 110 runs passed, including 11 with a forced 100 ms journal lock. Each run lost a reply for one of two parts, the wrapped key or the catalog, reopened the journal and restored the original SHA-256. Each local-key backup had three distinct documents and each wrapped-key backup had four. |
 | Scheduler and UI | A WinUI test build used synthetic replies and a disposable profile. A tied backup ran first, retry kept the next time, changing the schedule stopped the old retry and double-clicking queued one run. The history dialog opened in all four languages. |
 | Connection recovery | Simulated TDLib clients switched between SOCKS5 and HTTP after a failed attempt. The selected route survived restart. An invalid or missing saved proxy did not silently enable direct traffic. |
 | Live connectivity only | Telegram answered no-login MTProto probes through TG WS Proxy and a temporary local relay to the same server. Stopping the relay caused the expected failure. The original route worked again. A separate local endpoint did not return a Telegram response over SOCKS5 or HTTP CONNECT. |

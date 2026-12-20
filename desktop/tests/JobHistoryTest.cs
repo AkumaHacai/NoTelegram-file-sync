@@ -115,9 +115,40 @@ internal static class JobHistoryTest
             Check(stopped.Run is {RetryAt:null,Retryable:false,Receipt:null},"permanent refusal stops the job");
         }
         await Limit(storage,backup,now);
+        await LockedJournal(storage,backup,now);
         await Protocol();
         await Routes(storage);
         Console.WriteLine("Passed: job history, encrypted checkpoints, interrupted runs, bounded retries and proxy recovery.");
+    }
+
+    private static async Task LockedJournal(string storage,JobBinding binding,DateTimeOffset now)
+    {
+        var history=new JobHistory(storage,"locked");
+        await history.Load();
+        var attempt=await history.Begin(binding,JobStart.Calendar,now,true);
+        string file=Path.Combine(storage,"job-history-locked.dpapi");
+        Task write;
+        using(File.Open(file,FileMode.Open,FileAccess.Read,FileShare.Read))
+        {
+            write=attempt.Checkpoint!.Save(State);
+            await Task.Delay(75);
+            Check(attempt.Run.Receipt==null,"no acknowledgement while the journal is locked");
+        }
+        await write;
+        Check(history.Ready && attempt.Run.Receipt==State,"brief reader released before committing receipt");
+        using(File.Open(file,FileMode.Open,FileAccess.Read,FileShare.Read))
+        {
+            try
+            {
+                await attempt.Checkpoint!.Save(State.Replace("protected-test-receipt","uncommitted"));
+                throw new Exception("long-held lock incorrectly acknowledged");
+            }
+            catch(JobHistoryException) {}
+        }
+        Check(!history.Ready,"stop after bounded local retries");
+        await history.Load();
+        Check(history.Items.Single() is {Status:JobStatus.Interrupted,RetryAt:null} &&
+            history.Items.Single().Receipt==State,"last durable state survives a sustained lock");
     }
 
     private static async Task Limit(string storage,JobBinding binding,DateTimeOffset now)

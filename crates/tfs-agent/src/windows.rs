@@ -11,7 +11,7 @@ use std::os::windows::{
 use std::path::{Component, Path, PathBuf, Prefix};
 use std::ptr::{copy_nonoverlapping, null_mut};
 use windows_sys::Win32::{
-    Foundation::LocalFree,
+    Foundation::{ERROR_ACCESS_DENIED, ERROR_LOCK_VIOLATION, ERROR_SHARING_VIOLATION, LocalFree},
     Globalization::{CSTR_EQUAL, CompareStringOrdinal},
     Security::{Authorization::*, *},
     Storage::FileSystem::*,
@@ -302,16 +302,38 @@ impl Dir {
                     .cast::<u16>(),
                 name.len(),
             );
-            if SetFileInformationByHandle(
-                self.guards[0].as_raw_handle(),
-                FileRenameInfo,
-                info.cast(),
-                size as u32,
-            ) == 0
-            {
-                return Err(io::Error::last_os_error().into());
-            }
         }
-        Ok(())
+        // A brief reader of a newly restored child can block the directory
+        // rename with ACCESS_DENIED. Keep the same pinned handles and the
+        // no-replace operation. Never retry by copying into the destination.
+        let mut delays = [20, 40, 80, 160, 320].into_iter();
+        loop {
+            // SAFETY: storage and both directory handles live across every call.
+            let renamed = unsafe {
+                SetFileInformationByHandle(
+                    self.guards[0].as_raw_handle(),
+                    FileRenameInfo,
+                    info.cast(),
+                    size as u32,
+                )
+            };
+            if renamed != 0 {
+                return Ok(());
+            }
+            let error = io::Error::last_os_error();
+            let locked = matches!(
+                error.raw_os_error().map(|code| code as u32),
+                Some(ERROR_ACCESS_DENIED | ERROR_SHARING_VIOLATION | ERROR_LOCK_VIOLATION)
+            );
+            let Some(ms) = delays.next() else {
+                return Err(error.into());
+            };
+            if !locked
+                || !matches!(std::fs::symlink_metadata(dest), Err(e) if e.kind()==io::ErrorKind::NotFound)
+            {
+                return Err(error.into());
+            }
+            std::thread::sleep(std::time::Duration::from_millis(ms));
+        }
     }
 }

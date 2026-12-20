@@ -138,6 +138,44 @@ fn cancellation_and_destination_race() -> Result<()> {
 }
 
 #[test]
+#[cfg(windows)]
+fn restore_waits_for_a_brief_reader_without_replacing_a_new_destination() -> Result<()> {
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows_sys::Win32::Storage::FileSystem::FILE_SHARE_READ;
+
+    for race in [false, true] {
+        let temp = tempdir()?;
+        let dest = temp.path().join("restore");
+        let staged = Restore::new(&dest)?;
+        staged.create("document.bin")?.write_all(b"sample")?;
+        let reader = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(FILE_SHARE_READ)
+            .open(staged.staging_path().join("document.bin"))?;
+        let competing = dest.clone();
+        let release = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(70));
+            if race {
+                fs::create_dir(&competing).unwrap();
+                fs::write(competing.join("keep.txt"), b"original").unwrap();
+            }
+            drop(reader);
+        });
+        let outcome = staged.commit();
+        release.join().unwrap();
+        if race {
+            assert!(outcome.is_err());
+            assert_eq!(fs::read(dest.join("keep.txt"))?, b"original");
+            assert!(!dest.join("document.bin").exists());
+        } else {
+            outcome?;
+            assert_eq!(fs::read(dest.join("document.bin"))?, b"sample");
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn reports_nested_changes() -> Result<()> {
     let dir = tempdir()?;
     fs::create_dir(dir.path().join("inner"))?;
