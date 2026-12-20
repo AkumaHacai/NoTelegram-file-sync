@@ -241,7 +241,8 @@ impl Ticket {
         let mut log = &self.log;
         log.seek(io::SeekFrom::Start(self.start))?;
         log.read_exact(&mut data)?;
-        let known: HashSet<&[u8]> = data.chunks_exact(32).collect();
+        let (records, _) = data.as_chunks::<32>();
+        let known = records.iter().collect();
         clear_children(root, &self.key, &known)
     }
 
@@ -266,7 +267,7 @@ impl Ticket {
 
 // Hold all parent handles until the child is gone. An unrecorded directory
 // must not even be traversed. A locked child must not strand its siblings.
-fn clear_children(root: &Path, key: &Proof, known: &HashSet<&[u8]>) -> Result<()> {
+fn clear_children(root: &Path, key: &Proof, known: &HashSet<&Proof>) -> Result<()> {
     let mut stack = vec![(fs::read_dir(root)?, None)];
     let mut pending = false;
     let mut budget = LIMIT;
@@ -291,10 +292,7 @@ fn clear_children(root: &Path, key: &Proof, known: &HashSet<&[u8]>) -> Result<()
                 .share_mode(FILE_SHARE_READ)
                 .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS)
                 .open(&path)?;
-            ensure!(
-                known.contains(proof(key, &relative, &child)?.as_slice()),
-                "{INVALID}"
-            );
+            ensure!(known.contains(&proof(key, &relative, &child)?), "{INVALID}");
             if child.metadata()?.is_dir() {
                 return Ok(Some((fs::read_dir(path)?, Some(child))));
             }
