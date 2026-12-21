@@ -1,6 +1,15 @@
 Прокси|Proxy|پروکسی|代理
 Прокси Telegram|Telegram proxy|پروکسی تلگرام|Telegram 代理
 Способ подключения|Connection method|روش اتصال|连接方式
+Автоматически|Automatic|خودکار|自动
+Сначала NoTFS проверит telegram.org напрямую. Если сайт недоступен, попробует прокси Windows и TG WS Proxy.|NoTFS checks telegram.org directly first. If the site is unreachable, it tries the Windows proxy and TG WS Proxy.|ابتدا NoTFS دسترسی مستقیم به telegram.org را بررسی می‌کند. اگر سایت در دسترس نباشد، پروکسی ویندوز و TG WS Proxy را آزمایش می‌کند.|NoTFS 会先尝试直连 telegram.org。如果网站不可用，则尝试 Windows 代理和 TG WS Proxy。
+NoTFS читает локальный профиль TG WS Proxy от Flowseal при подключении. Оставьте прокси запущенным.|NoTFS reads the local settings of Flowseal’s TG WS Proxy when connecting. Keep the proxy running.|هنگام اتصال، NoTFS تنظیمات محلی TG WS Proxy ساختهٔ Flowseal را می‌خواند. پروکسی را باز نگه دارید.|连接时，NoTFS 会读取 Flowseal 的 TG WS Proxy 本地配置。请保持代理运行。
+Запустите TG WS Proxy и проверьте его локальные настройки.|Start TG WS Proxy and check its local settings.|TG WS Proxy را اجرا و تنظیمات محلی آن را بررسی کنید.|请启动 TG WS Proxy 并检查其本地配置。
+Не удалось подобрать подключение. Проверьте сеть или выберите прокси вручную.|No connection worked. Check your network or select a proxy manually.|اتصال برقرار نشد. شبکه را بررسی کنید یا پروکسی را دستی انتخاب کنید.|没有可用的连接。请检查网络或手动选择代理。
+Подбираем подключение к Telegram…|Finding a connection to Telegram…|در حال یافتن راه اتصال به تلگرام…|正在查找可用的 Telegram 连接…
+Текущее подключение — {0}|Current connection — {0}|اتصال فعلی — {0}|当前连接方式为 {0}
+Напрямую до telegram.org за {0} мс|Direct to telegram.org in {0} ms|اتصال مستقیم به telegram.org در {0} میلی‌ثانیه|直连 telegram.org 用时 {0} 毫秒
+Telegram через {0} за {1} мс|Telegram via {0} in {1} ms|تلگرام از طریق {0} در {1} میلی‌ثانیه|通过 {0} 连接 Telegram 用时 {1} 毫秒
 Без прокси|No proxy|بدون پروکسی|不使用代理
 Прокси Windows|Windows proxy|پروکسی ویندوز|Windows 代理
 Сервер|Server|سرور|服务器

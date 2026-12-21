@@ -6,17 +6,17 @@
 
 NoTFS 可以将电脑上的文件夹连接到 Telegram 的**收藏夹**、你管理的群组或有发帖权限的私密频道。你可以在工作日同步文档，每晚创建加密备份，也可以在文件资源管理器中打开文件时按需下载。
 
-**Windows 11 x64 和 ARM64 · NoTFS 0.7.4 · Apache-2.0**
+**Windows 11 x64 和 ARM64 · NoTFS 0.7.5 · Apache-2.0**
 
 [下载 MSI 或 ZIP](https://github.com/AkumaHacai/NoTelegram-file-sync/releases/latest) · [快速上手](#快速上手) · [定时任务](#定时同步和备份) · [代理](#通过代理连接) · [恢复备份](#恢复加密备份) · [测试记录](docs/status.md) · [开发计划](ROADMAP.md)
 
-**[0.7.4 更新内容](https://github.com/AkumaHacai/NoTelegram-file-sync/releases/tag/v0.7.4)** · **连接文件夹** 默认仅将电脑上的更改上传到 Telegram。你可以单独开启从收藏夹中同名文件夹下载文件的选项。任务历史会显示中断原因和下次重试时间。
+**[0.7.5 更新内容](https://github.com/AkumaHacai/NoTelegram-file-sync/releases/tag/v0.7.5)** · 恢复时可以选择文件夹和目标磁盘。临时文件也保存在所选位置。NoTFS 还能自动选择可用的 Telegram 连接方式。
 
-[MSI x64](https://github.com/AkumaHacai/NoTelegram-file-sync/releases/download/v0.7.4/NoTFS-0.7.4-win-x64.msi) · [MSI ARM64](https://github.com/AkumaHacai/NoTelegram-file-sync/releases/download/v0.7.4/NoTFS-0.7.4-win-arm64.msi) · [ZIP x64](https://github.com/AkumaHacai/NoTelegram-file-sync/releases/download/v0.7.4/NoTFS-0.7.4-win-x64.zip) · [ZIP ARM64](https://github.com/AkumaHacai/NoTelegram-file-sync/releases/download/v0.7.4/NoTFS-0.7.4-win-arm64.zip) · [SHA-256](https://github.com/AkumaHacai/NoTelegram-file-sync/releases/download/v0.7.4/SHA256SUMS.txt)
+[MSI x64](https://github.com/AkumaHacai/NoTelegram-file-sync/releases/download/v0.7.5/NoTFS-0.7.5-win-x64.msi) · [MSI ARM64](https://github.com/AkumaHacai/NoTelegram-file-sync/releases/download/v0.7.5/NoTFS-0.7.5-win-arm64.msi) · [ZIP x64](https://github.com/AkumaHacai/NoTelegram-file-sync/releases/download/v0.7.5/NoTFS-0.7.5-win-x64.zip) · [ZIP ARM64](https://github.com/AkumaHacai/NoTelegram-file-sync/releases/download/v0.7.5/NoTFS-0.7.5-win-arm64.zip) · [SHA-256](https://github.com/AkumaHacai/NoTelegram-file-sync/releases/download/v0.7.5/SHA256SUMS.txt)
 
 > 请先用几个文件的副本试用，并单独保留重要数据。NoTFS 是使用 Telegram API 的非官方客户端，登录后可访问你的账号。**只有备份模式会在上传前加密数据。** 普通上传、同步和按需下载模式下，聊天成员能看到文件内容和相对路径。
 
-![网络中断后，打开任务历史查看重试时间，手动重试并确认备份已通过验证。](brand/job-history.zh-CN.gif)
+![将照片文件夹恢复到选定磁盘，所需空间包含临时文件。](brand/restore-folders.zh-CN.png)
 
 ## 快速上手
 
@@ -48,17 +48,26 @@ NoTFS 可以将电脑上的文件夹连接到 Telegram 的**收藏夹**、你管
 
 传输连续一分钟没有进展时，NoTFS 会停止本次尝试。暂时断网时最多重试三次，间隔依次为 1、5 和 15 分钟。请保持应用运行。如果在传输过程中退出，请重新登录并选择 **重试**。
 
+![网络中断后，打开任务历史查看重试时间，手动重试并确认备份已通过验证。](brand/job-history.zh-CN.gif)
+
 ## 通过代理连接
 
-NoTFS 默认直连。登录前或登录后均可打开 **设置 → 代理**，选择 Windows 手动代理、SOCKS5、HTTP CONNECT 或 MTProto。
+登录前或登录后均可打开 **设置 → 代理 → 自动**，点击 **测试** 查看建议的连接方式，然后点击 **应用**。新用户配置默认使用自动模式，升级时保留原来的选择。
+
+NoTFS 会先尝试直连 `telegram.org`。必要时会同时测试 Windows 中已启用的手动代理和正在运行的 [Flowseal TG WS Proxy](https://github.com/Flowseal/tg-ws-proxy)。登录时必须收到 Telegram 服务器的响应。计划任务重试前，应用会重新检测连接。
+
+![自动连接测试示例，通过 TG WS Proxy 收到 Telegram 响应。](brand/auto-proxy.zh-CN.png)
+
+**需要固定代理时**，选择 **TG WS Proxy** 即可读取本地配置，无需复制密钥。还可选择 **不使用代理**、**Windows 代理**、SOCKS5、HTTP CONNECT 或 MTProto。指定代理后，NoTFS 不会自动切换为直连。请保持本地代理运行。
+
+**手动设置**
 
 1. 输入服务器和端口。如果有 Telegram 的 SOCKS5 或 MTProto 链接，请点击 **粘贴链接**。链接可能包含密码或密钥，请勿分享。
 2. 点击 **测试**，无需登录即可检查 Telegram 是否响应。等当前传输完成后，点击 **应用**。
-3. 使用本地代理时，请保持代理程序运行。代理失效后，NoTFS 不会自动切换为直连。选择 **不使用代理 → 应用** 即可清除代理设置。
 
 ![登录前打开代理设置，粘贴示例 MTProto 链接，测试连接并应用。](brand/telegram-proxy.zh-CN.gif)
 
-Windows 为当前用户保护已保存的设置。NoTFS 不会修改 Windows 或 Telegram Desktop 的网络设置。[代理数据的存储方式](PRIVACY.md#telegram-proxy-settings-in-073)
+Windows 为当前用户保护已保存的设置。NoTFS 不会修改 Windows 或 Telegram Desktop 的网络设置。[代理数据的存储方式](PRIVACY.md#telegram-connection-settings)
 
 ## 选择文件夹模式
 
@@ -91,9 +100,9 @@ Windows 为当前用户保护已保存的设置。NoTFS 不会修改 Windows 或
 
 登录同一账号，选择 **恢复文件夹**，指定聊天和作者。恢复需要含有路径的原始消息。空文件夹会被跳过。对恢复副本的修改仅保存在本机。
 
-**在 0.7.5 开发版中**，勾选需要的文件夹，点击 **选择文件夹…**。例如，将“照片”恢复到 `D:\Transfer` 时，文件保存在 `D:\Transfer\照片`。默认的 **下载到此电脑** 会保存普通文件。临时文件和 Telegram 下载缓存也保存在所选文件夹中。中断后可再次选择相同位置，已验证的文件会跳过，本地修改会保留。若希望在打开文件时下载，请在 NTFS 磁盘上选择 **按需打开**。
+勾选需要的文件夹，点击 **选择文件夹…**。例如，将“照片”恢复到 `D:\Transfer` 时，文件保存在 `D:\Transfer\照片`。默认的 **下载到此电脑** 会保存普通文件。临时文件和 Telegram 下载缓存也保存在所选文件夹中。中断后可再次选择相同位置，已验证的文件会跳过，本地修改会保留。若希望在打开文件时下载，请在 NTFS 磁盘上选择 **按需打开**。
 
-已发布的 **0.7.4** 使用固定的恢复位置。需要离线访问时请勾选 **全部下载到此电脑**。
+在 0.7.4 中已连接的文件夹将保留在原位置。
 
 通过 **设置 → 添加到文件资源管理器** 启用侧栏入口和右键菜单。从侧栏浏览文档时，修改仅保存在本地。若要上传改动，请在已连接的云文件夹中编辑。
 
@@ -117,7 +126,7 @@ Windows 为当前用户保护已保存的设置。NoTFS 不会修改 Windows 或
 
 ## 更新与开发
 
-**升级到 0.7.4。** 0.7.3 用户可在应用内检查更新。如果你安装了 0.7.4 预发布版，请关闭 NoTFS，手动运行新版 MSI 或将 ZIP 解压到新文件夹。版本号相同，应用不会提示更新。已有计划默认仅上传。如需从收藏夹下载文件，请单独启用该选项。
+**升级到 0.7.5。** 在 0.7.4（包括预发布版）中打开 **设置 → 检查更新**。GitHub 更新检查和安装包下载使用单独的 HTTP 客户端，遵循系统默认设置。选择 TG WS Proxy 只影响 Telegram 连接。
 
 **从 0.7.0 升级。** NotTelegram File Sync 现已更名为 NoTFS。已有用户配置、备份和按小时间隔运行的任务会保留。回退到 0.7.0 或 0.7.1 前，请先在 0.7.3 中将指定时间的备份改为按小时间隔运行，或移除这些任务。旧版无法读取含指定时间的备份计划，也可能直接连接 Telegram。
 

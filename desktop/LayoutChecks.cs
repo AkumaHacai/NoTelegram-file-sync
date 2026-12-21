@@ -363,7 +363,7 @@ public sealed partial class MainWindow
             if(!editor.Ready || editor.Choice()!=ProxyProfile.Direct || editor.Check.IsEnabled ||
                 editor.Server.Parent is not Grid {Visibility:Visibility.Collapsed} || ProxyButton.Content as string!=T("Прокси"))
                 throw new InvalidDataException($"Invalid direct form {editor.Ready} {editor.Check.IsEnabled} {editor.Server.Parent?.GetType().Name} {ProxyButton.Content}");
-            foreach(var value in new[]{ProxyProfile.SystemProxy,new ProxyProfile("socks5","proxy.example",1080,"demo","fixture"),
+            foreach(var value in new[]{ProxyProfile.Auto,ProxyProfile.TgWs,ProxyProfile.SystemProxy,new ProxyProfile("socks5","proxy.example",1080,"demo","fixture"),
                 new ProxyProfile("http","127.0.0.1",8080),new ProxyProfile("mtproto","proxy.example",443,Secret:new string('A',32))})
             {
                 editor.Fill(value);
@@ -374,6 +374,22 @@ public sealed partial class MainWindow
                     editor.Password.PasswordRevealMode!=PasswordRevealMode.Hidden ||
                     (editor.Secret.Visibility==Visibility.Visible)!=(value.Mode=="mtproto"))
                     throw new InvalidDataException($"Invalid proxy layout {value.Mode} {editor.Panel.ActualHeight}");
+                if(value==ProxyProfile.Auto)
+                {
+                    var finder=new ConnectionFinder(_=>Task.FromResult(13L),_=>throw new Exception(),(_,_)=>throw new Exception());
+                    var direct=editor.Probe((_,_)=>throw new Exception(),finder);
+                    if(!direct.IsCompletedSuccessfully || editor.StatusText.Text!=T("Напрямую до telegram.org за {0} мс",13))
+                        throw new InvalidDataException("Missing direct website result");
+                    var waiting=new TaskCompletionSource<long>();
+                    CancellationToken token=default;
+                    var pending=editor.Probe((_,_)=>throw new Exception(),new ConnectionFinder(
+                        stop=>{token=stop;return waiting.Task;},_=>throw new Exception(),(_,_)=>throw new Exception()));
+                    if(pending.IsCompleted || editor.CanApply) throw new InvalidDataException("Auto check did not lock Apply");
+                    editor.Fill(ProxyProfile.TgWs);
+                    waiting.SetResult(500);
+                    if(!token.IsCancellationRequested || !editor.CanApply || editor.StatusText.Text!="")
+                        throw new InvalidDataException("Stale automatic selection");
+                }
                 if(value.Mode=="socks5")
                 {
                     var completed=editor.Probe((_,_)=>Task.FromResult(42L));
@@ -392,7 +408,7 @@ public sealed partial class MainWindow
             }
             editor.Server.Text="second.example";
             if(editor.Secret.Password!="" || editor.Ready) throw new InvalidDataException("Reused MTProto secret");
-            editor.Method.SelectedIndex=0;
+            editor.Method.SelectedIndex=Array.IndexOf(ProxyProfile.Modes,"direct");
             if(editor.Choice()!=ProxyProfile.Direct || !editor.Ready) throw new InvalidDataException("Cannot disable proxy");
         }
         finally { PageRoot.Children.Remove(editor.Panel); }

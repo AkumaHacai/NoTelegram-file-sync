@@ -37,6 +37,8 @@ struct Decision {
 enum Request {
     Login {
         proxy: Option<tfs_telegram::Proxy>,
+        #[serde(default)]
+        verify: bool,
     },
     CheckProxy {
         proxy: tfs_telegram::Proxy,
@@ -45,6 +47,8 @@ enum Request {
         // Only an explicit null requests direct access on a live session.
         #[serde(deserialize_with = "Deserialize::deserialize")]
         proxy: Option<tfs_telegram::Proxy>,
+        #[serde(default)]
+        verify: bool,
     },
     Targets,
     CreateChat {
@@ -296,9 +300,19 @@ impl<R: BufRead, W: Write> Pipe<R, W> {
     }
 }
 
-impl<R: BufRead, W: Write> LoginUi for Pipe<R, W> {
+struct LoginChannel<'a, R, W> {
+    pipe: &'a mut Pipe<R, W>,
+    verify: bool,
+}
+
+impl<R: BufRead, W: Write> LoginUi for LoginChannel<'_, R, W> {
+    fn verify_route(&self) -> bool {
+        self.verify
+    }
+
     fn show_qr(&mut self, png: &[u8]) -> Result<()> {
-        self.send(json!({"event":"qr","png":STANDARD.encode(png)}))
+        self.pipe
+            .send(json!({"event":"qr","png":STANDARD.encode(png)}))
     }
     fn password(&mut self) -> Result<String> {
         #[derive(Deserialize)]
@@ -306,8 +320,8 @@ impl<R: BufRead, W: Write> LoginUi for Pipe<R, W> {
         enum Reply {
             Password { value: String },
         }
-        self.send(json!({"event":"password"}))?;
-        let Some(Reply::Password { value }) = self.read()? else {
+        self.pipe.send(json!({"event":"password"}))?;
+        let Some(Reply::Password { value }) = self.pipe.read()? else {
             bail!("Вход отменён")
         };
         ensure!(!value.is_empty(), "Введите облачный пароль");
@@ -759,11 +773,11 @@ fn serve(test: bool, pipe: &mut Pipe<impl BufRead, impl Write>) -> Result<()> {
     let Some(first) = pipe.read()? else {
         return Ok(());
     };
-    let proxy = match first {
+    let (proxy, verify) = match first {
         Request::CheckProxy { proxy } => {
             return pipe.send(json!({"ok":true,"milliseconds":proxy.check()?}));
         }
-        Request::Login { proxy } => proxy,
+        Request::Login { proxy, verify } => (proxy, verify),
         _ => bail!("Сначала войдите в Telegram"),
     };
     let path = paths::resolve(&telegram::profile_path(!test)?)?;
@@ -771,9 +785,10 @@ fn serve(test: bool, pipe: &mut Pipe<impl BufRead, impl Write>) -> Result<()> {
     let staging_pending = sync::cleanup_staging(profile.path()).is_err();
     let cleanup_pending =
         tfs_agent::Restore::recover_pending(profile.path()).is_err() || staging_pending;
+    let mut login = LoginChannel { pipe, verify };
     let mut session = match &proxy {
-        Some(route) => Session::connect_via(profile.path(), test, pipe, route)?,
-        None => Session::connect_ui(profile.path(), test, pipe)?,
+        Some(route) => Session::connect_via(profile.path(), test, &mut login, route)?,
+        None => Session::connect_ui(profile.path(), test, &mut login)?,
     };
     let (premium, limit) = session.drive_plan()?;
     let info = session.drive_profile().ok();
@@ -805,7 +820,12 @@ fn serve(test: bool, pipe: &mut Pipe<impl BufRead, impl Write>) -> Result<()> {
                 )
             }),
             Request::TreeCopy(job) => job.run(&mut desktop, pipe),
-            Request::SetProxy { proxy } => desktop.change_proxy(proxy).map(|()| json!({"ok":true})),
+            Request::SetProxy { proxy, verify } => desktop.change_proxy(proxy).and_then(|()| {
+                if verify {
+                    desktop.verify_route()?;
+                }
+                Ok(json!({"ok":true}))
+            }),
             Request::ShadowRelease { chat, token } => workers.get_mut(&chat).map_or_else(
                 || Ok(json!({"ok":true})),
                 |worker| worker.release_shadow(&token),

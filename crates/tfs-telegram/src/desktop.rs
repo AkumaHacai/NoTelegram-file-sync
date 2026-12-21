@@ -47,6 +47,11 @@ impl Desktop {
         Ok(())
     }
 
+    /// Confirm the actual TDLib connection before committing an automatic choice.
+    pub fn verify_route(&mut self) -> Result<()> {
+        self.session.client.verify_route()
+    }
+
     fn finish_recovery(&mut self) -> Result<()> {
         if self.session.recovery_cache.is_some() {
             self.session.client.park()?;

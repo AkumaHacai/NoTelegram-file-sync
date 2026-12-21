@@ -180,7 +180,7 @@ impl Wire for Script {
                     assert!(req.get("api_hash").is_none());
                     json!({"@type":"ok"})
                 }
-                "setTdlibParameters" | "setNetworkType" => json!({"@type":"ok"}),
+                "setTdlibParameters" | "setNetworkType" | "testNetwork" => json!({"@type":"ok"}),
                 _ => anyhow::bail!("unexpected request"),
             }
         };
@@ -201,6 +201,18 @@ impl Wire for Script {
             .map(Some)
             .context("missing scripted reply")
     }
+}
+
+#[test]
+fn selected_route_needs_a_telegram_response() -> Result<()> {
+    let sim = Script::default();
+    let mut client = sim.client();
+    client.verify_route()?;
+    sim.0.borrow_mut().fail = "testNetwork";
+    let error = client.verify_route().unwrap_err();
+    assert!(!error.to_string().contains("fixture-password"));
+    assert_eq!(sim.history(), ["testNetwork", "testNetwork"]);
+    Ok(())
 }
 
 #[test]

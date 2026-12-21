@@ -51,6 +51,11 @@ pub struct Session {
 /// Local, synchronous login prompts on the thread that calls `Session::connect_ui`.
 /// Treat the QR image and password as secrets. Return an error to cancel.
 pub trait LoginUi {
+    /// Validate an automatically selected route before starting interactive login.
+    fn verify_route(&self) -> bool {
+        false
+    }
+
     /// Replace the previous image whenever TDLib refreshes the login token.
     fn show_qr(&mut self, png: &[u8]) -> Result<()>;
     /// Called again after a rejected password, at most three attempts in total.

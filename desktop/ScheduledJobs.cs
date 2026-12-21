@@ -63,7 +63,7 @@ public sealed partial class MainWindow
         {Message:AllBusy}=>JobReason.Busy,
         {Message:AccessChanged}=>JobReason.Access,
         {Message:ReviewSchedule or "Папка была заменена. Подключите её заново."}=>JobReason.Replaced,
-        {Message:ProxyProfile.InvalidStore or ProxyProfile.SystemMissing or ProxyProfile.RestoreFailed}=>JobReason.Connection,
+        {Message:ProxyProfile.InvalidStore or ProxyProfile.SystemMissing or ProxyProfile.TgWsMissing or ProxyProfile.RestoreFailed}=>JobReason.Connection,
         {Message:DatabaseSource.Invalid or DatabaseSource.Failed}=>JobReason.Export,
         {Message:RuleError or SyncRuleError}=>JobReason.Storage,
         _ when ex.Message.Contains("Недостаточно места",StringComparison.OrdinalIgnoreCase)=>JobReason.Space,
@@ -82,7 +82,7 @@ public sealed partial class MainWindow
             if(retry!=null)
             {
                 job.Report(T("Восстанавливаем соединение с Telegram…"));
-                _connectedProxy=await new ConnectionStore(PreferencesDirectory,Test).Reconnect(Client,_connectedProxy);
+                _connectedProxy=await new ConnectionStore(PreferencesDirectory,Test).Reconnect(Client,_connectedProxy,_automatic,job.Token);
                 job.Token.ThrowIfCancellationRequested();
             }
             await work(trace);

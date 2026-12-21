@@ -1,11 +1,19 @@
 # NoTFS changes
 
-## 0.7.5 · Folder recovery (unreleased)
+## 0.7.5 · Folder recovery and automatic connections
+
+[Download 0.7.5 for Windows 11](https://github.com/AkumaHacai/NoTelegram-file-sync/releases/tag/v0.7.5) · [Test results](docs/status.md#075-release-checks)
+
+- **Settings → Proxy → Automatic** checks direct access to `telegram.org`, then tries the configured Windows proxy and [TG WS Proxy by Flowseal](https://github.com/Flowseal/tg-ws-proxy) when needed. TDLib confirms the actual connection. New production profiles default to Automatic. Upgrades keep the previous choice.
+- **TG WS Proxy** also works as a fixed local connection without pasting the secret. NoTFS reads the current port and secret when connecting. Fixed proxy choices do not switch to a direct connection. [Connection privacy](PRIVACY.md#telegram-connection-settings)
+- The GitHub updater continues to use its own HTTP client. A Telegram connectivity check or cancellation does not change Windows settings or cancel the update.
 
 - **Restore folders** lets you choose an author, individual folders and a local destination. The dialog shows the selected size, estimated space for a new copy and free space. It remembers the last successful destination per account and checks its identity before reuse.
 - **Download to this PC** saves regular files on NTFS or ReFS. A repeat run skips matching files and reports conflicts without overwriting local edits. The interrupted file starts over.
 - **Open on demand** uses a separate NTFS folder inside the selected destination. Snapshots connected by 0.7.4 keep their original locations.
 - Both modes stage the Telegram download cache and file assembly in the selected folder. Login data, settings and indexes stay in the Windows profile. [Recovery guide in Russian](docs/desktop.md#папки-из-telegram)
+
+Install over 0.7.4 using **Settings → Check for updates** or the matching MSI. For portable use, extract to a fresh folder. The packages are unsigned. Compare the SHA-256 values with `SHA256SUMS.txt`. Before returning to 0.7.4, disconnect new on-demand folders and select a connection method that 0.7.4 understands. Keep the original messages and an independent copy.
 
 ## 0.7.4 · Job history and retries
 
@@ -57,7 +65,7 @@ This Windows 11 alpha includes the work from the 0.7.1 and 0.7.2 development bui
 
 - Open **Settings → Proxy** before signing in or during a session. Direct connections are the default. Choose a manually configured Windows proxy, SOCKS5, HTTP CONNECT or MTProto. You can paste Telegram SOCKS5 and MTProto links and test a route without signing in.
 - Changing the server or port clears the form’s credentials and cancels any test in progress. **Apply** saves the setting when transfers are idle. An unavailable proxy does not trigger a switch to direct access.
-- Windows protects the saved choice separately for the production and test networks. **No proxy → Apply** clears it for the selected network. The [proxy setting](PRIVACY.md#telegram-proxy-settings-in-073) applies to the desktop app’s Telegram traffic. It leaves Telegram Desktop, Windows and GitHub update checks unchanged.
+- Windows protects the saved choice separately for the production and test networks. **No proxy → Apply** clears it for the selected network. The [proxy setting](PRIVACY.md#telegram-connection-settings) applies to the desktop app’s Telegram traffic. It leaves Telegram Desktop, Windows and GitHub update checks unchanged.
 
 ### Upgrading from 0.7.0
 

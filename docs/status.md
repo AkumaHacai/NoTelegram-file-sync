@@ -1,16 +1,28 @@
 # NoTFS alpha test results
 
-**20 December 2026 UTC · Windows 11** · [NoTFS 0.7.4](https://github.com/AkumaHacai/NoTelegram-file-sync/releases/tag/v0.7.4) · [Regular channel](https://github.com/AkumaHacai/NoTelegram-file-sync/releases/latest) · [Changes](../CHANGELOG.md). Use disposable files for a first test. Keep an independent backup and recovery keys outside the source folder.
+**21 December 2026 UTC · Windows 11** · [NoTFS 0.7.5](https://github.com/AkumaHacai/NoTelegram-file-sync/releases/tag/v0.7.5) · [Regular channel](https://github.com/AkumaHacai/NoTelegram-file-sync/releases/latest) · [Changes](../CHANGELOG.md). Use disposable files for a first test. Keep an independent backup and recovery keys outside the source folder.
 
 [Getting started](../README.md) · [Руководство для Windows](desktop.md) · [Проверки на русском](#что-проверяли) · [Release checklist](release.md)
 
-## 0.7.5 development checks
+## 0.7.5 release checks
 
-On 21 December 2026 we used a Windows 11 x64 development build to download one existing 524,337-byte test document over TG WS Proxy. Its SHA-256 matched the source. File system events showed the TDLib cache, partial download and assembly under the selected folder. The normal profile cache had no events. Repeating the operation skipped the verified document. The same chat was still available after reconnecting.
+The x64 candidate passed 264 Rust tests. Five opt-in tests were skipped. Formatting, Clippy, the desktop adapter, nested copies, sample recovery and WinUI layouts in four languages and two themes passed. [Windows installer checks](https://github.com/AkumaHacai/NoTelegram-file-sync/actions/workflows/installer.yml) report installation, profile upgrades and removal separately.
+
+### Automatic connection and update checks
+
+On Windows 11 x64, direct HTTPS to `telegram.org` timed out. The configured Windows proxy did not return a Telegram response. TDLib reached Telegram through Flowseal TG WS Proxy 1.12.0. Automatic selection chose that local profile. NoTFS signed in with the existing session and verified the connection again on retry. With a simulated successful website result and real blocked direct transport, TDLib rejected the direct route and the session switched back to TG WS Proxy. The test used separate preferences and did not send messages or run any sync jobs.
+
+The updater found the then-current 0.7.4 release while discovery was still running. A test client with an earlier version downloaded the 70,059,519-byte x64 MSI from GitHub, confirmed the SHA-256 and Windows source mark, and discarded the file without installation. A repeated manual check after selection and cancellation returned the same release. The installed 0.7.4 app also reported that it was current. The saved Telegram connection and process-wide HTTP proxy were unchanged.
+
+Offline tests cover missing and malformed settings, loopback restrictions, automatic selection, cancelling losing probes, a blocked website, protection of fixed routes, rollback and stopping before a second interactive sign-in. Switching between two independent working proxies and a new Telegram account remain untested.
+
+### Folder recovery on a second volume
+
+On 21 December 2026 a Windows 11 x64 build restored one 524,337-byte test document from Telegram via TG WS Proxy, both as an ordinary file and through Windows Cloud Files. The selected location was a separate NTFS volume D backed by a temporary VHDX file on C. Both SHA-256 values matched the reference. Each run recorded 14 TDLib cache events on D and zero in the normal profile cache on C. File assembly and the on-demand temporary file were on D. The second ordinary restore skipped the verified document. Temporary files, the test registration and the virtual disk were removed.
 
 The Windows Cloud Files test used local fixtures. It registered a temporary NTFS folder, opened one placeholder, checked that a sibling stayed offline, kept a local edit after reconnecting and rejected a different directory identity. It also checked the old recovery layout and removed the test registrations and folders. Run just this Windows test with `dotnet run --project desktop/tests/AdapterSmoke.csproj -c Release -- --recovery-native`.
 
-Offline tests cover interrupted downloads, partial file cleanup, insufficient space, destination replacement, simultaneous local edits, multipart integrity, cancellation and repeated selection. The live test used a different directory on the system volume. A second physical drive, ReFS and unplugging a disk during a download still need hardware checks.
+Offline tests cover interrupted downloads, partial file cleanup, insufficient space, destination replacement, simultaneous local edits, multipart integrity, cancellation and repeated selection. The VHDX verifies the selected volume and paths. A second physical drive, ReFS and unplugging a disk during a download still need hardware checks.
 
 ## 0.7.4 release checks
 
@@ -128,6 +140,8 @@ Copy-Item -LiteralPath desktop/out/tdlib -Destination $output -Recurse
 & "$output/AdapterSmoke.exe" --proxy-loopback
 ```
 
+With permission to contact Telegram and `telegram.org`, run `& "$output/AdapterSmoke.exe" --proxy-live` separately. It checks direct HTTPS, the configured Windows proxy and the local TG WS profile without signing in. The default tests never run these network probes.
+
 Use a Windows 11 x64 test machine with NTFS and at least 21 GiB free on the temporary volume. Allow additional room for the toolchain and build output. Start from the [build instructions](../CONTRIBUTING.md#build-on-windows). The following tests need no Telegram account. The cloud test creates temporary Windows Cloud Files registrations.
 
 ```powershell
@@ -147,7 +161,9 @@ dotnet run --project desktop/tests/AdapterSmoke.csproj -c Release -- --database-
 
 ## Что проверяли
 
-**Ветка 0.7.5, 21 декабря 2026 года.** Через TG WS Proxy скачали один ранее созданный тестовый файл. SHA-256 совпал с исходным. Наблюдение за файловой системой показало временный кэш TDLib и сборку файла в выбранной папке. В обычном каталоге кэша профиля событий не было. Повторный запуск пропустил готовый файл. Отдельно проверили Windows Cloud Files на временных папках NTFS, сохранность правок после повторного подключения и снятие регистрации. На этом ПК один физический том. Проверка на втором диске и ReFS остаётся открытой.
+**Версия 0.7.5.** На Windows 11 x64 провели [проверку автоподбора и обновлений](#automatic-connection-and-update-checks). Напрямую сайт не ответил, системный прокси не получил ответ Telegram. NoTFS выбрал TG WS Proxy, подключился к сохранённому аккаунту и повторно проверил связь. Во время поиска с GitHub загрузили и проверили установщик 0.7.4 без запуска.
+
+Восстановили тестовый файл на виртуальный диск D двумя способами. Обе копии совпали с исходником по SHA-256. Временные файлы и кэш загрузки находились на D. Ранее подключённые снимки 0.7.4 проверили на локальных данных. [Условия проверки и ограничения](#folder-recovery-on-a-second-volume).
 
 **Версия 0.7.4.** На локальном стенде проверили 42 аварийные остановки во время бэкапа. В 31 случае SHA-256 восстановленного файла совпал с исходным. В остальных 11 после записи намерения отправить документ процесс завершился до отправки. Приложение сохранило квитанцию и остановило повтор до подтверждения доставки. Проверили очистку после завершения процесса, три места хранения ключа, копии из 448–450 частей и архив больше 8 ГиБ с обоими лимитами Telegram.
 

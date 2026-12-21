@@ -309,6 +309,9 @@ fn authenticate(
                 let parameters = params.take().context("повторная инициализация TDLib")?;
                 if desktop {
                     client.desktop_parameters(parameters, proxy)?;
+                    if matches!(&prompts, Prompts::Window(ui) if ui.verify_route()) {
+                        client.verify_route()?;
+                    }
                     continue;
                 }
                 parameters

@@ -12,7 +12,8 @@ internal static class UpdateTest
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request,CancellationToken token)
         {
             token.ThrowIfCancellationRequested();
-            if (request.Method!=HttpMethod.Get || request.Headers.Authorization!=null) throw new Exception("Unexpected GitHub request");
+            if (request.Method!=HttpMethod.Get || request.Headers.Authorization!=null ||
+                request.Headers.ProxyAuthorization!=null || request.Headers.Contains("Cookie")) throw new Exception("Unexpected GitHub request");
             Requests.Add(request.RequestUri!);
             return Task.FromResult(replies[Requests.Count-1]);
         }
@@ -40,7 +41,20 @@ internal static class UpdateTest
         }
         var x64=Asset("x64");
         var arm=Asset("arm64");
+        // Background and manual checks must proceed independently of Telegram.
+        // Canceling the connection editor must not cancel an installer download.
+        var originalProxy=HttpClient.DefaultProxy;
+        using var edit=new CancellationTokenSource();
+        var finder=new ConnectionFinder(async token=>{await Task.Delay(Timeout.Infinite,token);return 1;},
+            _=>throw new Exception("Unexpected proxy lookup"),(_,_)=>throw new Exception());
+        var detecting=finder.Find(edit.Token);
         var release=await Read($"v{version}",Updates.Platform,[arm,x64]);
+        Check(!detecting.IsCompleted && release.ShouldOffer(current,null));
+        edit.Cancel();
+        try { await detecting; throw new Exception("Connection editor ignored cancellation"); }
+        catch(OperationCanceledException) {}
+        Check(ReferenceEquals(originalProxy,HttpClient.DefaultProxy));
+        Check(await Read($"v{version}",Updates.Platform,[arm,x64])==release);
         Check(release.Installer==(Updates.Platform==Architecture.Arm64?arm:x64));
         Check((await Read($"v{version}",Architecture.Arm64,[x64,arm])).Installer==arm);
         Check((await Read($"v{version}",Architecture.X64,[arm])).Installer==null);
@@ -101,6 +115,6 @@ internal static class UpdateTest
         cancelled.Cancel();
         try { using var file=await Updates.Download(http,release,progress,cancelled.Token); throw new Exception("Cancel ignored"); }
         catch(OperationCanceledException) {}
-        Console.WriteLine("Passed: stable updates, skip, platform, private repository, redirect, digest, cancellation and MSI command.");
+        Console.WriteLine("Passed: stable updates during proxy discovery, skip, platform, private repository, redirect, digest, independent cancellation and MSI command.");
     }
 }

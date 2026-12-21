@@ -143,6 +143,14 @@ pub(super) fn clear_proxy(message: &mut Value) {
 }
 
 impl Client {
+    pub(crate) fn verify_route(&mut self) -> Result<()> {
+        // A successful HTTPS request to telegram.org does not prove that the
+        // selected route can carry Telegram traffic. Keep this check bounded.
+        let reply = self.call(json!({"@type":"testNetwork"}), Duration::from_secs(8))?;
+        ensure!(kind(&reply) == "ok", APPLY);
+        Ok(())
+    }
+
     #[cfg(any(windows, test))]
     fn check_proxy(&mut self, proxy: &Proxy) -> Result<u64> {
         let request = proxy.request(json!({"@type":"testProxy","dc_id":2,"timeout":9.0}))?;

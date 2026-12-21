@@ -7,7 +7,8 @@ NoTFS is an unofficial desktop client. It uses TDLib to connect to Telegram as t
 | Action | Destination and data |
 | --- | --- |
 | Sign in | TDLib uses the supplied application credentials and the Telegram sign-in flow. The session appears under **Devices** in Telegram. |
-| Test or use a Telegram proxy (0.7.3) | A [proxy operator](https://core.telegram.org/proxy) can observe your network address, connection times and traffic volume. SOCKS5 and HTTP proxies may receive credentials you entered for them. **Test** uses a separate TDLib client to contact a Telegram data center without opening your account. |
+| Test or use a Telegram proxy | A [proxy operator](https://core.telegram.org/proxy) can observe your network address, connection times and traffic volume. SOCKS5 and HTTP proxies may receive credentials you entered for them. **Test** uses a separate TDLib client to contact a Telegram data center without opening your account. |
+| Automatic connection selection | A direct HTTPS HEAD request goes to `telegram.org` without cookies, redirects or a proxy. The website can see your network address. If needed, NoTFS tests the configured Windows proxy and the local TG WS Proxy in parallel. Each route tested may observe the connection, even if another route wins. |
 | Upload, sync or use files on demand | Telegram receives documents in the selected chat. Recipients with message access can read their contents and names. Sync includes relative paths and version or part information. Earlier versions can remain in the chat. |
 | Create a backup | NoTFS encrypts the archive and catalog locally. The chat still shows message times, sizes and the number of parts. Storing a password-protected key in Telegram adds a separate `.tfswrapped` document at the selected destination. |
 | Check for updates | NoTFS queries the public GitHub Releases API at startup and on manual checks. GitHub receives the network request, including the IP address and a user agent with the app version. The updater does not send Telegram credentials, folder paths or files. Installing downloads an MSI from GitHub after approval. |
@@ -28,7 +29,7 @@ NoTFS retains existing directory names to keep earlier installations working. A 
 | `%USERPROFILE%\Telegram File Sync` | The Explorer browser and recovery folders from 0.7.4 and earlier. Connected folders can also be elsewhere on NTFS. |
 | Separate paths you choose | Local backup keys, restored data and exported documents. The CLI has its own local journal in `%LOCALAPPDATA%\TFS-agent` by default. |
 
-**Folder recovery in the 0.7.5 development build.** The selected destination holds the restored files, the temporary TDLib download cache and the working copies used for assembly. Anyone who can read that folder may be able to read those bytes. Choose a private folder. NoTFS removes temporary copies on normal completion, cancellation or transfer failure. An abrupt shutdown or disconnected disk can leave temporary files there. The Telegram session database stays in its original profile. Windows user protection covers the last successful destination and on-demand folder bindings per account. On-demand indexes in the desktop profile contain names and relative paths in plain JSON.
+**Folder recovery in 0.7.5.** The selected destination holds the restored files, the temporary TDLib download cache and the working copies used for assembly. Anyone who can read that folder may be able to read those bytes. Choose a private folder. NoTFS removes temporary copies on normal completion, cancellation or transfer failure. An abrupt shutdown or disconnected disk can leave temporary files there. The Telegram session database stays in its original profile. Windows user protection covers the last successful destination and on-demand folder bindings per account. On-demand indexes in the desktop profile contain names and relative paths in plain JSON.
 
 Windows user protection is available to other programs running as that user. It protects saved API parameters and job journals, including any backup password you agreed to save for scheduled runs or retries. It does not encrypt your entire profile. Temporary files, cached downloads, database exports and files opened for preview can contain unencrypted data. An interruption may leave local copies behind.
 
@@ -50,13 +51,17 @@ If the final rename fails, NoTFS retries cleanup for up to one minute while runn
 
 **Job history → Clear** removes finished records across all filters. A pending retry keeps its record. Use **Stop retries** before clearing to discard that run’s recovery data. Neither action removes Telegram messages, local keys or schedules. If the journal cannot be opened, scheduled jobs pause. **Reset history** discards all history and unfinished retries for that profile.
 
-### Telegram proxy settings in 0.7.3
+### Telegram connection settings
 
-The desktop app starts in direct mode. **Paste link** reads clipboard text only when pressed and fills the form locally. It never follows the link. Treat proxy links as passwords. They can contain credentials and may remain in clipboard history.
+**Automatic** is the default for a new production profile. Existing profiles keep their previous setting. In Automatic mode, a direct request is possible at sign-in, during a test or a live change, and on a scheduled retry. Choose a specific proxy before signing in if direct access is inappropriate. Fixed proxy choices never fall back to direct access.
+
+**Paste link** reads clipboard text only when pressed and fills the form locally. It never follows the link. Treat proxy links as passwords. They can contain credentials and may remain in clipboard history.
 
 **Apply** saves one connection choice per Windows user and Telegram network in `connection-production.dpapi` or `connection-test.dpapi` under `%LOCALAPPDATA%\TFS-Desktop`. The choice applies to any Telegram account signed in on that network under this Windows user. Manual settings include the endpoint and any proxy credentials. Windows mode stores the choice and reads the enabled manual proxy again at sign-in. NoTFS leaves Windows and Telegram Desktop settings alone. The GitHub updater and command-line client have separate connection behavior.
 
-TDLib also manages an entry in its local profile while the proxy is active. NoTFS removes its own entry on normal close and checks for entries left by an interrupted session at the next desktop sign-in. Logging out or forgetting API credentials keeps the proxy preference. To clear it, open **Settings → Proxy**, select **No proxy** and press **Apply** for each network you used. This switches an active session to direct access.
+**TG WS Proxy** and **Automatic** store the mode alone. When needed, NoTFS reads [Flowseal’s local settings](https://github.com/Flowseal/tg-ws-proxy/blob/v1.12.0/utils/tray_common.py) from `%APPDATA%\TgWsProxy\config.json` or `TgWsProxy_data\config.json` beside a running portable copy. The detected MTProto connection is restricted to loopback. NoTFS never starts the proxy or reads Telegram Desktop’s configuration. Its update check and MSI download use the default HTTP settings separately. A Windows proxy can independently affect GitHub access.
+
+TDLib also manages an entry in its local profile while the proxy is active. NoTFS removes its own entry on normal close and checks for entries left by an interrupted session at the next desktop sign-in. Logging out or forgetting API credentials keeps the proxy preference. To remove saved proxy credentials, open **Settings → Proxy**, select **No proxy** and press **Apply** for each network you used. This switches an active session to direct access.
 
 ## Stop using NoTFS
 

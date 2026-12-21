@@ -7,20 +7,24 @@ using Microsoft.Win32;
 
 namespace TfsDesktop;
 
-// Persist a choice, not a resolved Windows endpoint. Re-read the user's manual
-// proxy at each connection. A missing proxy must never silently select direct.
+// Only Auto permits changing methods. Windows and TG WS are references to
+// local configuration, never copies of the discovered endpoint or secret.
 internal sealed record ProxyProfile(string Mode,string Server="",int Port=0,string Username="",string Password="",string Secret="")
 {
     internal const string Invalid="Проверьте тип прокси, адрес, порт и данные доступа.";
     internal const string SystemMissing="В Windows нет подходящего ручного прокси. Укажите адрес вручную или выберите прямое подключение.";
+    internal const string TgWsMissing="Запустите TG WS Proxy и проверьте его локальные настройки.";
+    internal const string NoRoute="Не удалось подобрать подключение. Проверьте сеть или выберите прокси вручную.";
     internal const string InvalidStore="Не удалось прочитать подключение. Выберите способ подключения и сохраните его заново.";
     internal const string Unavailable="Не удалось связаться с Telegram через прокси.";
     internal const string BadLink="Скопируйте ссылку Telegram на SOCKS5 или MTProto и повторите попытку.";
     internal const string ApplyFailed="Не удалось применить настройки подключения Telegram.";
     internal const string RestoreFailed="Не удалось восстановить подключение. Перезапустите NoTFS и проверьте настройки прокси.";
     internal static readonly ProxyProfile Direct=new("direct");
+    internal static readonly ProxyProfile Auto=new("auto");
     internal static readonly ProxyProfile SystemProxy=new("system");
-    internal static readonly string[] Modes=["direct","system","socks5","http","mtproto"];
+    internal static readonly ProxyProfile TgWs=new("tgws");
+    internal static readonly string[] Modes=["auto","direct","system","tgws","socks5","http","mtproto"];
 
     public override string ToString()=>Mode;
 
@@ -70,7 +74,7 @@ internal sealed record ProxyProfile(string Mode,string Server="",int Port=0,stri
 
     internal ProxyProfile Validate()
     {
-        if(this==Direct || this==SystemProxy) return this;
+        if(this==Direct || this==SystemProxy || this==Auto || this==TgWs) return this;
         if(Mode is not ("socks5" or "http" or "mtproto") || Port is <1 or >65535 ||
             Username==null || Password==null || Secret==null) throw new InvalidDataException(Invalid);
         var host=Host(Server);
@@ -146,7 +150,9 @@ internal sealed record ProxyProfile(string Mode,string Server="",int Port=0,stri
     internal ProxyProfile? Resolve()
     {
         var p=Validate();
+        if(p==Auto) throw new InvalidDataException(Invalid);
         if(p==Direct) return null;
+        if(p==TgWs) return TgWsProfile.Read();
         if(p!=SystemProxy) return p;
 #if WINDOWS
         try
@@ -162,7 +168,7 @@ internal sealed record ProxyProfile(string Mode,string Server="",int Port=0,stri
     internal object Wire()
     {
         var route=Validate();
-        if(route.Mode is "direct" or "system") throw new InvalidDataException(Invalid);
+        if(route.Mode is not ("socks5" or "http" or "mtproto")) throw new InvalidDataException(Invalid);
         return new {kind=route.Mode,server=route.Server,port=route.Port,
             username=route.Username,password=route.Password,secret=route.Secret};
     }
@@ -172,29 +178,84 @@ internal sealed record ProxyProfile(string Mode,string Server="",int Port=0,stri
 internal sealed class ConnectionStore(string directory,bool test)
 {
     private readonly WorkJournal<ProxyProfile> journal=new(directory,test?"test":"production","connection");
+    internal ConnectionFinder Finder {get;init;}=ConnectionFinder.Local;
+    internal bool Fresh {get;init;}
+    // In 0.7.4 an absent journal also meant an explicit "No proxy". Preserve
+    // that behaviour on upgrades. Only a new production profile defaults to Auto.
+    internal static ConnectionStore ForDesktop(string directory,bool test)
+    {
+        static bool Missing(string path)
+        {
+            try { File.GetAttributes(path); return false; }
+            catch(Exception ex) when(ex is FileNotFoundException or DirectoryNotFoundException) { return true; }
+            catch(Exception ex) when(ex is IOException or UnauthorizedAccessException or System.Security.SecurityException) { return false; }
+        }
+        var local=Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        return new(directory,test) {Fresh=!test && Missing(Path.Combine(local,"TFS-Telegram")) &&
+            Missing(Path.Combine(directory,"api.dpapi"))};
+    }
+
     internal async Task<ProxyProfile> Load()
     {
         try
         {
             var records=await journal.Read();
-            return records.Length==0?ProxyProfile.Direct:records.Single().Validate();
+            return records.Length==0?(Fresh?ProxyProfile.Auto:ProxyProfile.Direct):records.Single().Validate();
         }
         catch {throw new InvalidDataException(ProxyProfile.InvalidStore);}
     }
-    internal Task Save(ProxyProfile selected)=>journal.Save(selected==ProxyProfile.Direct?[]:[selected.Validate()]);
+    internal Task Save(ProxyProfile selected)=>journal.Save(selected==ProxyProfile.Direct && !Fresh?[]:[selected.Validate()]);
+
+    private async Task<(ProxyProfile? Route,bool ProxiesExhausted)> SelectRoute(ProxyProfile selected,
+        bool tryDirectLast,CancellationToken cancel)
+    {
+        cancel.ThrowIfCancellationRequested();
+        if(selected!=ProxyProfile.Auto) return (selected.Resolve(),false);
+        try { return ((await Finder.Find(cancel)).Route,false); }
+        catch(TemporaryDriveException ex) when(tryDirectLast && ex.Message==ProxyProfile.NoRoute)
+        {
+            // Some networks block only the website. Let TDLib verify direct
+            // access once on login or when retrying an existing direct route.
+            return (null,true);
+        }
+    }
+
+    internal async Task<(Session,ProxyProfile?)> SignIn(ProxyProfile selected,
+        Func<ProxyProfile?,Task<Session>> login,Func<bool> prompted,CancellationToken cancel)
+    {
+        bool automatic=selected==ProxyProfile.Auto;
+        var (route,triedProxies)=await SelectRoute(selected,true,cancel);
+        cancel.ThrowIfCancellationRequested();
+        // Opening TDLib creates the profile. Remember Auto before that happens.
+        if(Fresh && automatic) await Save(selected);
+        cancel.ThrowIfCancellationRequested();
+        try { return (await login(route),route); }
+        catch(TemporaryDriveException) when(automatic && !triedProxies && !cancel.IsCancellationRequested && !prompted())
+        {
+            // A working website doesn't guarantee a working Telegram session.
+            // Never repeat a QR code or a password prompt on another connection.
+            route=(await Finder.Find(cancel,skipDirect:true,exclude:route)).Route;
+            cancel.ThrowIfCancellationRequested();
+            return (await login(route),route);
+        }
+    }
 
     // Reconnect only the route approved in Settings. Losing the protected
     // preference during a session must never turn a retry into direct traffic.
-    internal async Task<ProxyProfile?> Reconnect(DriveClient session,ProxyProfile? active)
+    internal async Task<ProxyProfile?> Reconnect(DriveClient session,ProxyProfile? active,
+        bool automatic=false,CancellationToken cancel=default)
     {
         var selected=await Load();
+        cancel.ThrowIfCancellationRequested();
+        if(automatic!=(selected==ProxyProfile.Auto)) throw new InvalidDataException(ProxyProfile.InvalidStore);
+        if(automatic) return await Switch(selected,session,active,false,cancel);
         if(selected==ProxyProfile.Direct)
         {
             if(active!=null) throw new InvalidDataException(ProxyProfile.InvalidStore);
             return null;
         }
         var route=selected.Resolve()??throw new InvalidDataException(ProxyProfile.SystemMissing);
-        if(active==null || selected!=ProxyProfile.SystemProxy && route!=active)
+        if(active==null || selected!=ProxyProfile.SystemProxy && selected!=ProxyProfile.TgWs && route!=active)
             throw new InvalidDataException(ProxyProfile.InvalidStore);
         try { await session.ChangeProxyAsync(route); }
         catch(InvalidOperationException ex) when(ex is not (TemporaryDriveException or RejectedDriveException))
@@ -206,26 +267,50 @@ internal sealed class ConnectionStore(string directory,bool test)
 
     // Keep the current session and the next login in sync. A rejected route or a
     // failed local write restores the exact active endpoint, even in Windows mode.
-    internal async Task<ProxyProfile?> Apply(ProxyProfile choice,DriveClient? session,ProxyProfile? previous)
+    internal Task<ProxyProfile?> Apply(ProxyProfile choice,DriveClient? session,ProxyProfile? previous,
+        CancellationToken cancel=default)=>Switch(choice,session,previous,true,cancel);
+
+    private async Task<ProxyProfile?> Switch(ProxyProfile choice,DriveClient? session,ProxyProfile? previous,
+        bool persist,CancellationToken cancel)
     {
         var selected=choice.Validate();
-        var route=selected.Resolve();
+        // Before sign-in, save the choice even if the PC is currently offline.
+        // Live changes must find a working route before touching the session.
+        bool automatic=selected==ProxyProfile.Auto;
+        if(automatic && session==null)
+        {
+            cancel.ThrowIfCancellationRequested();
+            await Save(selected);
+            return null;
+        }
+        var (route,triedProxies)=await SelectRoute(selected,previous==null,cancel);
+        cancel.ThrowIfCancellationRequested();
         // A failed reconnect can leave TDLib offline while the last selected
         // profile still matches. Explicit Apply must restore that route too.
-        bool switchNow=session!=null;
         try
         {
-            if(switchNow) await session!.ChangeProxyAsync(route);
-            await Save(selected);
+            if(session!=null)
+            {
+                try { await session.ChangeProxyAsync(route,verify:automatic); }
+                catch(TemporaryDriveException) when(automatic && !triedProxies && !cancel.IsCancellationRequested)
+                {
+                    route=(await Finder.Find(cancel,skipDirect:true,exclude:route)).Route;
+                    cancel.ThrowIfCancellationRequested();
+                    await session.ChangeProxyAsync(route,verify:true);
+                }
+            }
+            cancel.ThrowIfCancellationRequested();
+            if(persist) await Save(selected);
             return route;
         }
-        catch
+        catch(Exception ex)
         {
-            if(switchNow)
+            if(session!=null)
             {
-                try { await session!.ChangeProxyAsync(previous); }
+                try { await session.ChangeProxyAsync(previous,rollback:true); }
                 catch { throw new InvalidOperationException(ProxyProfile.RestoreFailed); }
             }
+            if(ex is OperationCanceledException || (automatic && ex is TemporaryDriveException or RejectedDriveException)) throw;
             throw new InvalidOperationException(ProxyProfile.ApplyFailed);
         }
     }

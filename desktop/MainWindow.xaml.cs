@@ -28,6 +28,7 @@ public sealed partial class MainWindow : Window
     private string _query = "";
     private bool _busy;
     private bool _authenticating;
+    private CancellationTokenSource? _loginCheck;
     private bool _cancelled;
     private bool _enteredPassword;
     private TaskCompletionSource<string>? _password;
@@ -211,14 +212,33 @@ public sealed partial class MainWindow : Window
         LoginRing.IsActive = true;
         LoginRing.Visibility = Visibility.Visible;
         ShowPage(Authentication);
+        using var check=new CancellationTokenSource();
+        _loginCheck=check;
         try
         {
             pair ??= saved ? await SettingsStore.ReadAsync() : new Credentials(AppId.Text.Trim(), AppHash.Password.Trim());
-            var route = (await new ConnectionStore(PreferencesDirectory,Test).Load()).Resolve();
+            pair.Validate();
+            var store=ConnectionStore.ForDesktop(PreferencesDirectory,Test);
+            var choice=await store.Load();
+            _automatic=choice==ProxyProfile.Auto;
+            if(_automatic)
+            {
+                LoginNetwork.Text=(Test?Network+"\n":"")+T("Подбираем подключение к Telegram…");
+                LoginNetwork.Visibility=Visibility.Visible;
+            }
+            bool prompted=false;
+            Task<Session> Login(ProxyProfile? route)
+            {
+                _client?.Dispose();
+                _client=DriveClient.Connect(pair,Test);
+                if(_automatic) LoginNetwork.Text=(Test?Network+"\n":"")+ConnectionText(route);
+                return _client.LoginAsync(bytes=>{ prompted=true; return DisplayQr(bytes); },
+                    ()=>{ prompted=true; return PasswordPrompt(); },route,verify:_automatic);
+            }
+            (_session,_connectedProxy)=await store.SignIn(choice,Login,()=>prompted,check.Token);
             if (_cancelled) throw new OperationCanceledException();
-            _client = DriveClient.Connect(pair, Test);
             var dispatcher=DispatcherQueue;
-            _client.ObserveProvider=(chat,name,sending)=>
+            _client!.ObserveProvider=(chat,name,sending)=>
             {
                 var ready=new TaskCompletionSource<TransferJob>(TaskCreationOptions.RunContinuationsAsynchronously);
                 if(!dispatcher.TryEnqueue(()=>
@@ -229,9 +249,6 @@ public sealed partial class MainWindow : Window
                 })) ready.SetCanceled();
                 return ready.Task;
             };
-            _session = await _client.LoginAsync(DisplayQr, PasswordPrompt,route);
-            _connectedProxy = route;
-            if (_cancelled) throw new OperationCanceledException();
         }
         catch (Exception ex)
         {
@@ -239,11 +256,12 @@ public sealed partial class MainWindow : Window
             _client = null;
             _session = null;
             _connectedProxy = null;
+            _automatic = false;
             ShowPage(manual || saved ? Settings : Welcome);
             if (!_cancelled)
             {
                 Notify(ErrorMessage(ex), InfoBarSeverity.Error);
-                if (ex is TemporaryDriveException || ex.Message is ProxyProfile.SystemMissing or
+                if (ex is TemporaryDriveException || ex.Message is ProxyProfile.SystemMissing or ProxyProfile.TgWsMissing or
                     ProxyProfile.InvalidStore or ProxyProfile.Invalid or ProxyProfile.ApplyFailed)
                 {
                     var edit=new Button { Content=T("Прокси") };
@@ -255,6 +273,7 @@ public sealed partial class MainWindow : Window
         }
         finally
         {
+            _loginCheck=null;
             _busy = _authenticating = false;
             LanguagePicker.IsEnabled = true;
             ClearAuthentication();
@@ -367,6 +386,7 @@ public sealed partial class MainWindow : Window
     private void AbortAuthentication()
     {
         _cancelled = true;
+        _loginCheck?.Cancel();
         _password?.TrySetCanceled();
         _client?.AbortLogin();
     }
@@ -742,6 +762,7 @@ public sealed partial class MainWindow : Window
         _client = null;
         _session = null;
         _connectedProxy = null;
+        _automatic = false;
         ClearListing();
         AccountLabel.Text=Avatar.DisplayName=Handle.Text="";
         Avatar.ProfilePicture=null;

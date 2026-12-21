@@ -316,12 +316,12 @@ internal sealed partial class DriveClient : IDisposable
         catch {throw new InvalidOperationException(ProxyProfile.Unavailable);}
     }
 
-    internal Task ChangeProxyAsync(ProxyProfile? route)=>
-        RequestAsync(new {op="setproxy",proxy=route?.Wire()});
+    internal Task ChangeProxyAsync(ProxyProfile? route,bool verify=false,bool rollback=false)=>
+        RequestAsync(new {op="setproxy",proxy=route?.Wire(),verify},cleanup:rollback);
 
-    internal async Task<Session> LoginAsync(Func<byte[], Task> qr, Func<Task<string>> password,ProxyProfile? route=null)
+    internal async Task<Session> LoginAsync(Func<byte[], Task> qr, Func<Task<string>> password,ProxyProfile? route=null,bool verify=false)
     {
-        await WriteAsync(new { op = "login",proxy=route?.Wire() });
+        await WriteAsync(new { op = "login",proxy=route?.Wire(),verify });
         while (true)
         {
             var response = await ReadAsync();

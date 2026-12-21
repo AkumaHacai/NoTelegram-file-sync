@@ -10,6 +10,7 @@ if(args is ["--read-fixture",var fixture])
 #if WINDOWS
 if(args is ["--recovery-native"]) { await TreeTest.Run(); return; }
 if(args is ["--proxy-loopback"]) { await ProxyTest.Loopback(); return; }
+if(args is ["--proxy-live"]) { await AutoProxyTest.Live(); return; }
 if(args is ["--hold-fixture",var lockPath])
 {
     using var handle=File.Open(lockPath,FileMode.Open,FileAccess.Read,FileShare.None);
@@ -81,6 +82,7 @@ if(args.Contains("--cloud-native")) { await NativeTest.Run(); await TreeTest.Run
 await UpdateTest.Run();
 ScheduleTest.Calendar();
 await ProxyTest.Routes();
+await AutoProxyTest.Routes();
 
 void Check(bool expected)
 {
@@ -220,6 +222,7 @@ if(OperatingSystem.IsWindows())
         var retryRule=BackupRule.Create(new(-5,"Group","group"),nested,"local","",Path.Combine(sibling,"key.tfskey"),true);
         await ScheduleTest.Journals(nested,sibling,Identity(nested),retryRule);
         await ProxyTest.Store(sibling);
+        await AutoProxyTest.Store(Path.Combine(sibling,"auto-proxy"));
         await JobHistoryTest.Run(sibling,retryRule);
         var now=DateTimeOffset.UtcNow;
         var again=retryRule.Retry(now,["busy.db"])!;

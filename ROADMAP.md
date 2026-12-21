@@ -2,17 +2,13 @@
 
 [How to use NoTFS](README.md) · [Test results](docs/status.md) · [Release checklist](docs/release.md) · [План на русском](#план-на-русском)
 
-## Available in 0.7.4
+## Available in 0.7.5
 
-[Download NoTFS 0.7.4](https://github.com/AkumaHacai/NoTelegram-file-sync/releases/tag/v0.7.4) for Windows 11. [Job history](CHANGELOG.md#074--job-history-and-retries) shows when a failed transfer will retry. Recurring backups reuse confirmed parts. New connections and existing schedules upload changes by default. You can enable downloads for a matching folder in Saved Messages and separately choose whether its documents appear in File Explorer.
+[Download NoTFS 0.7.5](https://github.com/AkumaHacai/NoTelegram-file-sync/releases/tag/v0.7.5) for Windows 11. [Restore selected folders](README.md#restore-folders-on-a-new-pc) as regular files or open them on demand. Pick a destination for both the files and temporary downloads. [Automatic connections](README.md#connect-through-a-proxy) can use direct access, the Windows proxy or a local TG WS Proxy.
 
 Windows 11 users can [schedule sync and encrypted backups](README.md#schedule-sync-and-backups) separately and [test a Telegram proxy](README.md#connect-through-a-proxy) before sign-in. A [live x64 run](docs/status.md#live-telegram-test) verified that the two jobs share a queue, a missed sync runs once after restart and the restored bytes match. The maintainer also [checked recovery](docs/recovery-test.md#results) on a clean Windows profile with all three key locations.
 
 [Windows and Telegram tests](docs/status.md) cover interrupted transfers, large backups, recovery and folder download settings. Switching between two independent live proxies and abrupt power loss are still open checks.
-
-## In development for 0.7.5
-
-Pick folders and a destination on the receiving PC. Save regular files or open them on demand. Stage downloads in that destination, check free space and preserve local edits on retry. [Development checks](docs/status.md#075-development-checks) cover a live Telegram download and a separate Windows Cloud Files test. Before release, repeat the transfer on a second volume and check what happens if a removable drive disappears.
 
 ## Proposed priorities
 
@@ -34,9 +30,9 @@ A mobile app, a separate drive letter and a media player are outside these Windo
 
 ## План на русском
 
-**В разработке для 0.7.5.** Выбор папок и места восстановления на втором ПК, обычные файлы или открытие по запросу, временные файлы в выбранной папке и повтор без перезаписи местных изменений. Перед выпуском нужна проверка на другом диске, в том числе при отключении накопителя.
+**В 0.7.5** можно [выбрать папки и диск для восстановления](docs/desktop.md#папки-из-telegram), скачать обычные файлы или открывать их по запросу. Временные файлы загрузки сохраняются в выбранной папке. В [настройках подключения](docs/desktop.md#прокси-telegram) появился автоматический выбор между прямым доступом, прокси Windows и TG WS Proxy. Виртуальный том NTFS проверен. Отключение физического накопителя во время передачи и ReFS остаются в плане проверок.
 
-В [NoTFS 0.7.4](https://github.com/AkumaHacai/NoTelegram-file-sync/releases/tag/v0.7.4) можно настроить расписание и прокси, посмотреть [историю заданий](docs/desktop.md#история-заданий-и-повторы) и повторить прерванную передачу. Папки по умолчанию работают на отправку. Приём из «Избранного» и показ документов в Проводнике включаются отдельно. [Результаты испытаний](docs/status.md#что-проверяли).
+В [NoTFS 0.7.5](https://github.com/AkumaHacai/NoTelegram-file-sync/releases/tag/v0.7.5) можно настроить расписание и прокси, посмотреть [историю заданий](docs/desktop.md#история-заданий-и-повторы) и повторить прерванную передачу. Папки по умолчанию работают на отправку. Приём из «Избранного» и показ документов в Проводнике включаются отдельно. [Результаты испытаний](docs/status.md#что-проверяли).
 
 Сроки и состав следующих версий зависят от результатов испытаний и отзывов.
 

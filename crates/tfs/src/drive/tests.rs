@@ -29,10 +29,27 @@ fn desktop_proxy_commands_are_strict_and_do_not_echo_credentials() -> Result<()>
     assert!(serde_json::from_value::<Request>(json!({"op":"setproxy"})).is_err());
     assert!(matches!(
         serde_json::from_value(json!({"op":"setproxy","proxy":null}))?,
-        Request::SetProxy { proxy: None }
+        Request::SetProxy {
+            proxy: None,
+            verify: false
+        }
     ));
     let login: Request = serde_json::from_value(json!({"op":"login"}))?;
-    assert!(matches!(login, Request::Login { proxy: None }));
+    assert!(matches!(
+        login,
+        Request::Login {
+            proxy: None,
+            verify: false
+        }
+    ));
+    for op in ["login", "setproxy"] {
+        let value = json!({"op":op,"proxy":null,"verify":true});
+        assert!(matches!(
+            serde_json::from_value::<Request>(value)?,
+            Request::Login { verify: true, .. } | Request::SetProxy { verify: true, .. }
+        ));
+        assert!(serde_json::from_value::<Request>(json!({"op":op,"verify":"yes"})).is_err());
+    }
     for op in ["login", "checkproxy", "setproxy"] {
         let valid = json!({"op":op,"proxy":{"kind":"http","server":"localhost","port":8080}});
         let request: Request = serde_json::from_value(valid.clone())?;
@@ -183,8 +200,13 @@ fn login_channel_never_echoes_credentials_or_unsolicited_commands() -> Result<()
         input: &b"{\"op\":\"password\",\"value\":\"fake\"}\r\n"[..],
         output: Vec::new(),
     };
-    pipe.show_qr(&[1, 2, 3])?;
-    assert_eq!(pipe.password()?, "fake");
+    let mut channel = LoginChannel {
+        pipe: &mut pipe,
+        verify: true,
+    };
+    assert!(channel.verify_route());
+    channel.show_qr(&[1, 2, 3])?;
+    assert_eq!(channel.password()?, "fake");
     assert_eq!(
         String::from_utf8(pipe.output)?,
         "{\"event\":\"qr\",\"png\":\"AQID\"}\n{\"event\":\"password\"}\n"

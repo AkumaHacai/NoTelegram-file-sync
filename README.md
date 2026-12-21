@@ -6,17 +6,17 @@
 
 NoTFS connects a folder on your PC to **Saved Messages**, a group you administer or a private channel you manage. Sync changes on weekdays, make an encrypted backup every evening or open files on demand in File Explorer.
 
-**Windows 11 x64 and ARM64 · NoTFS 0.7.4 · Apache-2.0**
+**Windows 11 x64 and ARM64 · NoTFS 0.7.5 · Apache-2.0**
 
 [Download MSI or ZIP](https://github.com/AkumaHacai/NoTelegram-file-sync/releases/latest) · [Get started](#get-started) · [Schedule](#schedule-sync-and-backups) · [Proxy](#connect-through-a-proxy) · [Restore a backup](#restore-a-backup) · [Test results](docs/status.md) · [Roadmap](ROADMAP.md)
 
-**[What’s new in 0.7.4](https://github.com/AkumaHacai/NoTelegram-file-sync/releases/tag/v0.7.4)** · **Connect folder** now uploads changes from your PC by default. You can turn on downloads for a matching folder in Saved Messages. Job history shows what stopped and when NoTFS will try again.
+**[What’s new in 0.7.5](https://github.com/AkumaHacai/NoTelegram-file-sync/releases/tag/v0.7.5)** · Restore selected folders to a drive you choose. Temporary downloads use the same location. NoTFS can also find a working Telegram connection automatically.
 
-[MSI x64](https://github.com/AkumaHacai/NoTelegram-file-sync/releases/download/v0.7.4/NoTFS-0.7.4-win-x64.msi) · [MSI ARM64](https://github.com/AkumaHacai/NoTelegram-file-sync/releases/download/v0.7.4/NoTFS-0.7.4-win-arm64.msi) · [ZIP x64](https://github.com/AkumaHacai/NoTelegram-file-sync/releases/download/v0.7.4/NoTFS-0.7.4-win-x64.zip) · [ZIP ARM64](https://github.com/AkumaHacai/NoTelegram-file-sync/releases/download/v0.7.4/NoTFS-0.7.4-win-arm64.zip) · [SHA-256](https://github.com/AkumaHacai/NoTelegram-file-sync/releases/download/v0.7.4/SHA256SUMS.txt)
+[MSI x64](https://github.com/AkumaHacai/NoTelegram-file-sync/releases/download/v0.7.5/NoTFS-0.7.5-win-x64.msi) · [MSI ARM64](https://github.com/AkumaHacai/NoTelegram-file-sync/releases/download/v0.7.5/NoTFS-0.7.5-win-arm64.msi) · [ZIP x64](https://github.com/AkumaHacai/NoTelegram-file-sync/releases/download/v0.7.5/NoTFS-0.7.5-win-x64.zip) · [ZIP ARM64](https://github.com/AkumaHacai/NoTelegram-file-sync/releases/download/v0.7.5/NoTFS-0.7.5-win-arm64.zip) · [SHA-256](https://github.com/AkumaHacai/NoTelegram-file-sync/releases/download/v0.7.5/SHA256SUMS.txt)
 
 > Start with copies of a few files. Keep an independent backup. NoTFS is an unofficial client that uses the Telegram API. Signing in grants it access to your account. **Only the Backups feature encrypts files before upload.** Chat members can read ordinary uploads, synced files and their relative paths.
 
-![After a network failure, open Job history, check the retry time and retry the backup. NoTFS verifies the completed archive.](brand/job-history.gif)
+![Restore Photos to a selected folder. The space estimate includes temporary data.](brand/restore-folders.png)
 
 ## Get started
 
@@ -48,17 +48,26 @@ Open **Settings → Schedule → Job history** to see why a run stopped, which f
 
 After a minute without progress, NoTFS stops the transfer attempt. Temporary connection failures can trigger three retries with delays of 1, 5 and 15 minutes. Keep NoTFS open. If you quit during a transfer, sign in again and select **Retry**.
 
+![After a network failure, open Job history, check the retry time and retry the backup. NoTFS verifies the completed archive.](brand/job-history.gif)
+
 ## Connect through a proxy
 
-NoTFS connects directly by default. Before sign-in or during a session, open **Settings → Proxy**. Choose the manual Windows proxy, SOCKS5, HTTP CONNECT or MTProto.
+Open **Settings → Proxy → Automatic** before signing in or during a session. Choose **Test** to see a suggested connection, then **Apply**. New profiles use Automatic. Upgrading keeps your previous choice.
+
+NoTFS checks `telegram.org` directly. If needed, it tries the enabled manual Windows proxy and a running [TG WS Proxy by Flowseal](https://github.com/Flowseal/tg-ws-proxy) in parallel. Telegram must respond through the selected connection at sign-in. NoTFS checks again on scheduled retries.
+
+![Automatic connection test with a sample TG WS Proxy response.](brand/auto-proxy.png)
+
+**Need a fixed route?** Select **TG WS Proxy** to use its local profile without copying a secret. You can also choose **No proxy**, **Windows proxy**, SOCKS5, HTTP CONNECT or MTProto. A fixed proxy will never fall back to direct access. Keep local proxies running.
+
+**Manual setup**
 
 1. Enter the server and port or use **Paste link** for a Telegram SOCKS5 or MTProto link. Treat the link as a secret.
 2. Select **Test** to check for a response from Telegram without signing in. Once active transfers finish, choose **Apply**.
-3. Keep a local proxy running while you use it. If it stops, NoTFS won’t switch to a direct connection automatically. Choose **No proxy → Apply** to remove the saved choice.
 
 ![Open Proxy before sign-in, paste an example MTProto link, test the connection and apply it.](brand/telegram-proxy.gif)
 
-Windows protects the saved settings for your user account. NoTFS leaves Telegram Desktop and Windows network settings unchanged. [How connection data is stored](PRIVACY.md#telegram-proxy-settings-in-073)
+Windows protects the saved settings for your user account. NoTFS leaves Telegram Desktop and Windows network settings unchanged. [How connection data is stored](PRIVACY.md#telegram-connection-settings)
 
 ## Choose how to use a folder
 
@@ -91,9 +100,9 @@ Right-click a versioned file in NoTFS and choose **Version history**. In the exa
 
 Sign in, choose **Restore folders** and select the chat and author. Recovery needs the original messages with their recorded paths. Empty directories are omitted. Edits to the restored copy stay local.
 
-**In the 0.7.5 development build**, select the folders you want and click **Choose folder…**. For example, restoring Photos to `D:\Transfer` creates `D:\Transfer\Photos`. **Download to this PC** saves regular files. Temporary files and the Telegram download cache use the selected folder too. If interrupted, repeat the selection to skip verified copies and keep local edits. For on-demand downloads, choose **Open on demand** on NTFS.
+Select the folders you want and click **Choose folder…**. For example, restoring Photos to `D:\Transfer` creates `D:\Transfer\Photos`. **Download to this PC** saves regular files. Temporary files and the Telegram download cache use the selected folder too. If interrupted, repeat the selection to skip verified copies and keep local edits. For on-demand downloads, choose **Open on demand** on NTFS.
 
-The published **0.7.4** build uses a fixed recovery folder. Enable **Download everything to this PC** for offline access.
+Folders already connected in 0.7.4 stay in their original locations.
 
 Optional **Settings → Add to File Explorer** adds a sidebar entry and a **Sync with NoTFS** context menu command. Edits made in the sidebar’s document browser stay on your PC. Use the connected folder to send changes.
 
@@ -117,7 +126,7 @@ Recurring backups save a checkpoint before writing a local key. A retry reuses t
 
 ## Updates and development
 
-**Updating to 0.7.4.** Use the built-in update check from 0.7.3. If you installed the 0.7.4 preview, close NoTFS and run the new MSI manually or extract the new ZIP to a fresh folder. The updater only offers higher version numbers. Existing schedules start in upload-only mode. Review the download option for your Saved Messages folder.
+**Updating to 0.7.5.** Choose **Settings → Check for updates** in 0.7.4, including the preview. GitHub checks and installer downloads use their own HTTP client with the system defaults. Selecting TG WS Proxy changes Telegram traffic only.
 
 **Upgrading from 0.7.0?** Look for NoTFS in the Start menu. This is the new name for NotTelegram File Sync. Your existing profile, earlier backups and interval-based jobs carry over. Before going back to 0.7.0 or 0.7.1, switch calendar backups to hourly intervals or remove those jobs in 0.7.3. Those older versions cannot read a backup schedule containing fixed times and may connect directly.
 
