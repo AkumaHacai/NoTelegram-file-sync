@@ -41,6 +41,7 @@ fn session(replies: Vec<Value>) -> (Session, Sent) {
             saved: ME,
             drive_chat: ME,
             cache: PathBuf::new(),
+            recovery_cache: None,
             sent_files: Default::default(),
         },
         sent,
@@ -49,6 +50,60 @@ fn session(replies: Vec<Value>) -> (Session, Sent) {
 
 fn chat() -> Value {
     json!({"@type":"chat","@extra":1,"id":ME,"type":{"@type":"chatTypePrivate","user_id":ME},"message_auto_delete_time":0})
+}
+
+#[test]
+fn desktop_cache_switch_closes_without_logout_and_rechecks_the_owner() -> Result<()> {
+    let (mut original, old) = session(vec![]);
+    original.drive_chat = -42;
+    original.cache = PathBuf::from("profile-cache");
+    original.client.park()?;
+    original.client.park()?;
+    assert!(original.client.parked());
+    assert_eq!(old.borrow().len(), 1);
+    assert_eq!(kind(&old.borrow()[0]), "close");
+    let mut desktop = Desktop::new(original, Path::new("profile"), false, None);
+    for different_user in [true, false] {
+        let mut saved = chat();
+        saved["@extra"] = json!(2);
+        saved["id"] = json!(ME + 1);
+        let (wrong, requests) = session(vec![
+            json!({"@type":"user","id":if different_user {ME+1} else {ME},"@extra":1}),
+            saved,
+        ]);
+        assert!(
+            desktop
+                .attach(wrong.client, Some("selected".into()))
+                .is_err()
+        );
+        assert!(
+            requests
+                .borrow()
+                .iter()
+                .all(|q| matches!(kind(q), "getMe" | "createPrivateChat" | "close"))
+        );
+    }
+
+    let mut saved = chat();
+    saved["@extra"] = json!(2);
+    let (connected, requests) = session(vec![
+        json!({"@type":"user","id":ME,"@extra":1}),
+        saved,
+        json!({"@type":"chats","total_count":600,"@extra":3}),
+        json!({"@type":"chats","total_count":601,"@extra":4}),
+        json!({"@type":"chats","total_count":1,"@extra":5}),
+    ]);
+    desktop.attach(connected.client, None)?;
+    let current = desktop.session()?;
+    assert_eq!(current.drive_target_id(), -42);
+    assert_eq!(current.cache, Path::new("profile-cache"));
+    current.client.park()?;
+    let calls = requests.borrow();
+    assert_eq!(calls[2]["chat_list"]["@type"], "chatListMain");
+    assert_eq!(calls[3]["limit"], 600);
+    assert_eq!(calls[4]["chat_list"]["@type"], "chatListArchive");
+    assert_eq!(kind(&calls[5]), "close");
+    Ok(())
 }
 
 fn message(id: i64) -> Value {

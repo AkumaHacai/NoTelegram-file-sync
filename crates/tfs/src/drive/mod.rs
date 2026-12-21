@@ -2,6 +2,7 @@
 mod backup;
 mod cloud;
 mod files;
+mod recovery;
 mod sync;
 #[cfg(test)]
 mod tests;
@@ -62,6 +63,7 @@ enum Request {
         include_restricted: bool,
     },
     TreeGet {
+        folder: PathBuf,
         chat: i64,
         author: i64,
         id: i64,
@@ -72,6 +74,7 @@ enum Request {
     TreeRelease {
         path: PathBuf,
     },
+    TreeCopy(recovery::CopyRequest),
     CloudImport {
         chat: i64,
         folder: PathBuf,
@@ -498,21 +501,10 @@ impl Library {
                     .collect();
                 Ok(json!({"ok":true,"files":files,"next":next}))
             }
-            Request::TreeGet {
-                chat,
-                author,
-                id,
-                token,
-                allow_restricted,
-            } => self.recovery.recover(
-                session,
-                profile.path(),
-                (chat, author),
-                id,
-                &token,
-                allow_restricted,
-            ),
-            Request::TreeRelease { path } => self.recovery.release(&path),
+            Request::TreeGet { .. }
+            | Request::TreeCopy(_)
+            | Request::TreeRelease { .. }
+            | Request::SetProxy { .. } => bail!("Недопустимая команда"),
             Request::Targets | Request::RestoreGroups => {
                 let recovery = matches!(request, Request::RestoreGroups);
                 let mut targets = Vec::new();
@@ -758,10 +750,6 @@ impl Library {
                 session.logout()?;
                 Ok(json!({"ok":true}))
             }
-            Request::SetProxy { proxy } => {
-                session.change_proxy(proxy.as_ref())?;
-                Ok(json!({"ok":true}))
-            }
             Request::Login { .. } | Request::CheckProxy { .. } => bail!("Сеанс уже открыт"),
         }
     }
@@ -783,34 +771,60 @@ fn serve(test: bool, pipe: &mut Pipe<impl BufRead, impl Write>) -> Result<()> {
     let staging_pending = sync::cleanup_staging(profile.path()).is_err();
     let cleanup_pending =
         tfs_agent::Restore::recover_pending(profile.path()).is_err() || staging_pending;
-    let mut session = match proxy {
-        Some(route) => Session::connect_via(profile.path(), test, pipe, &route)?,
+    let mut session = match &proxy {
+        Some(route) => Session::connect_via(profile.path(), test, pipe, route)?,
         None => Session::connect_ui(profile.path(), test, pipe)?,
     };
     let (premium, limit) = session.drive_plan()?;
     let info = session.drive_profile().ok();
     pipe.send(json!({"ok":true,"account":session.user_id(),"limit":limit,"premium":premium,"profile":info,"cleanupPending":cleanup_pending}))?;
+    let mut desktop = tfs_telegram::Desktop::new(session, profile.path(), test, proxy);
     let mut workers = HashMap::<i64, Library>::new();
     let mut library = Library::default();
     while let Some(request) = pipe.read()? {
         let logout = matches!(request, Request::Logout);
         // Keep cloud leases per chat across changes of the foreground selection.
-        let mut report = |event| pipe.report(event);
         // Releasing local bytes never depends on network access or chat membership.
-        let result = if let Request::ShadowRelease { chat, token } = &request {
-            workers.get_mut(chat).map_or_else(
+        let result = match request {
+            Request::TreeRelease { path } => library.recovery.release(&path),
+            Request::TreeGet {
+                folder,
+                chat,
+                author,
+                id,
+                token,
+                allow_restricted,
+            } => recovery::Destination::open(&folder).and_then(|dest| {
+                library.recovery.recover(
+                    &mut desktop,
+                    &dest,
+                    (chat, author),
+                    id,
+                    &token,
+                    allow_restricted,
+                )
+            }),
+            Request::TreeCopy(job) => job.run(&mut desktop, pipe),
+            Request::SetProxy { proxy } => desktop.change_proxy(proxy).map(|()| json!({"ok":true})),
+            Request::ShadowRelease { chat, token } => workers.get_mut(&chat).map_or_else(
                 || Ok(json!({"ok":true})),
-                |worker| worker.release_shadow(token),
-            )
-        } else if let Some(chat) = request.worker_chat() {
-            session.with_drive_target(chat, |target| {
-                workers
-                    .entry(chat)
-                    .or_default()
-                    .command(target, &profile, request, &mut report)
-            })
-        } else {
-            library.command(&mut session, &profile, request, &mut report)
+                |worker| worker.release_shadow(&token),
+            ),
+            other => desktop.session().and_then(|session| {
+                let mut report = |event| pipe.report(event);
+                if let Some(chat) = other.worker_chat() {
+                    session.with_drive_target(chat, |target| {
+                        workers.entry(chat).or_default().command(
+                            target,
+                            &profile,
+                            other,
+                            &mut report,
+                        )
+                    })
+                } else {
+                    library.command(session, &profile, other, &mut report)
+                }
+            }),
         };
         match result {
             Ok(response) => {

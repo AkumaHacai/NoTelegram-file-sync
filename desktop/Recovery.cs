@@ -55,19 +55,42 @@ public sealed partial class MainWindow
         return warning;
     }
 
-    private async Task<RecoveryTree?> MountTree(TreePlan plan,bool resume,CancellationToken cancel=default)
+    private WorkJournal<RecoveryMount> RecoveryMounts => new(PreferencesDirectory,Profile,"recovery-mounts");
+    private WorkJournal<RecoveryDestination> LastRecovery => new(PreferencesDirectory,Profile,"recovery-last");
+
+    private async Task<bool> ApproveRestricted(TreePlan plan,CancellationToken cancel)
+    {
+        var restricted=plan.Files.Where(f=>f.Restricted).Select(f=>f.Tree!).ToArray();
+        if(restricted.Length==0) return false;
+        var warning=RestrictedFilesDialog(plan.Chat,plan.Author,restricted);
+        bool approved=await warning.ShowAsync()==ContentDialogResult.Primary;
+        cancel.ThrowIfCancellationRequested();
+        return approved;
+    }
+
+    private void CheckRecoveryPath(RecoveryDestination destination,TreePlan plan,bool online)
+    {
+        using var guard=destination.Lock();
+        var roots=CloudRoots().Concat(_folders.Values).Concat(_syncRules.Values.Select(r=>r.Source)).ToArray();
+        if(roots.Any(root=>Inside(root,destination.Folder)) || Inside(SpaceRoot,destination.Folder))
+            throw new InvalidOperationException("Выберите место вне синхронизируемой папки.");
+        string[] targets=online ? [destination.Root(plan,Profile)] :
+            RecoveryFolder.List(plan).Select(f=>Path.Combine(destination.Folder,f.Name)).ToArray();
+        var own=online ? _trees.GetValueOrDefault(destination.Scope(plan,Profile))?.Root : null;
+        if(targets.Any(path=>Overlap(SpaceRoot,path) ||
+            roots.Any(root=>!StringComparer.OrdinalIgnoreCase.Equals(root,own) && Overlap(root,path)) ||
+            !online && Directory.Exists(path) && CloudNative.IsCloudPath(path)))
+            throw new InvalidOperationException("Выберите место вне синхронизируемой папки.");
+    }
+
+    private async Task<RecoveryTree?> MountTree(TreePlan plan,bool resume,CancellationToken cancel=default,
+        RecoveryDestination? destination=null,string? existingIdentity=null)
     {
         var profile=Profile;
-        var scope=plan.Scope(profile);
-        var restricted=plan.Files.Where(f=>f.Restricted).Select(f=>f.Tree!).ToArray();
-        bool allowRestricted=false;
-        if(restricted.Length>0)
-        {
-            var warning=RestrictedFilesDialog(plan.Chat,plan.Author,restricted);
-            allowRestricted=await warning.ShowAsync()==ContentDialogResult.Primary;
-            cancel.ThrowIfCancellationRequested();
-        }
-        int selectedCount=allowRestricted ? plan.Files.Length : plan.Files.Length-restricted.Length;
+        var scope=destination?.Scope(plan,profile)??plan.Scope(profile);
+        bool allowRestricted=await ApproveRestricted(plan,cancel);
+        int selectedCount=plan.Files.Count(f=>allowRestricted || !f.Restricted);
+        if(destination!=null) CheckRecoveryPath(destination,plan,true);
         if(_trees.TryGetValue(scope,out var existing))
         {
             if(existing.Plan.Files.Length==selectedCount)
@@ -81,23 +104,41 @@ public sealed partial class MainWindow
         }
         if(selectedCount==0) return null;
         var client=Client;
-        bool test=Test;
         var queue=DispatcherQueue;
-        var tree=await Task.Run(()=>new RecoveryTree(ExplorerIntegration.Root,PreferencesDirectory,profile,plan,
-            (chat,file,consume,token)=>client.ReadTreeFile(chat,file,consume,token,test,allowRestricted),
+        var folder=destination?.Folder??Path.Combine(ExplorerIntegration.Root,"Recovery");
+        async Task Read(long chat,TreeItem file,Func<string,Task> consume,CancellationToken token)
+        {
+            using var guard=destination?.Lock();
+            await client.ReadTreeFile(chat,file,consume,token,folder,allowRestricted);
+        }
+        var tree=await Task.Run(()=>new RecoveryTree(ExplorerIntegration.Root,PreferencesDirectory,profile,plan,Read,
             _=>queue.TryEnqueue(()=>
             {
                 if(_trees.ContainsKey(scope)) Notify("Не удалось скачать файл. Проверьте сеть и доступ к исходному сообщению.",InfoBarSeverity.Warning);
-            }),resume,allowRestricted));
-        _trees.Add(scope,tree);
-        File.WriteAllText(TreeAutoStart,"1");
-        return tree;
+            }),resume,allowRestricted,destination,existingIdentity));
+        try
+        {
+            if(destination!=null && !resume)
+            {
+                using var guard=CloudNative.LockRoot(tree.Root);
+                var mounts=RecoveryMounts;
+                var others=await mounts.Read();
+                var current=new RecoveryMount(destination,scope,CloudNative.RootIdentity(guard));
+                await mounts.Save([current,..others.Where(m=>m.Scope!=scope)]);
+            }
+            File.WriteAllText(TreeAutoStart,"1");
+            _trees.Add(scope,tree);
+            return tree;
+        }
+        catch {await tree.StopAsync();throw;}
     }
 
     private async Task ResumeTrees()
     {
         if(App.Smoke || App.Preview || !Directory.Exists(PreferencesDirectory)) return;
         var profile=Profile;
+        const string failed="Не все папки подключены. Повторите восстановление из Telegram.";
+        // The original indices had no destination. Only these belong in Recovery.
         foreach(string index in Directory.EnumerateFiles(PreferencesDirectory,$"tree-{profile}-*.json"))
         {
             try
@@ -106,7 +147,20 @@ public sealed partial class MainWindow
                 if(!Directory.Exists(Path.Combine(ExplorerIntegration.Root,"Recovery",plan.FolderName(profile)))) continue;
                 await MountTree(plan,true);
             }
-            catch { Notify("Не все папки подключены. Повторите восстановление из Telegram.",InfoBarSeverity.Warning); }
+            catch { Notify(failed,InfoBarSeverity.Warning); }
+        }
+        RecoveryMount[] saved;
+        try { saved=await RecoveryMounts.Read(); }
+        catch {Notify(failed,InfoBarSeverity.Warning);return;}
+        foreach(var mount in saved)
+        {
+            try
+            {
+                string index=mount.Index(PreferencesDirectory,profile);
+                var plan=await Task.Run(()=>RecoveryTree.Load(index,profile,mount.Destination));
+                await MountTree(plan,true,destination:mount.Destination,existingIdentity:mount.RootIdentity);
+            }
+            catch {Notify(failed,InfoBarSeverity.Warning);}
         }
     }
 
@@ -187,44 +241,58 @@ public sealed partial class MainWindow
             Notify("В доступной истории нет папок NoTFS. Для архивов откройте «Резервные копии».",InfoBarSeverity.Informational);
             return;
         }
+        RecoveryDestination? last=null;
+        try
+        {
+            last=(await LastRecovery.Read()).SingleOrDefault();
+            using var pin=last?.Lock();
+        }
+        catch {last=null;}
         await WaitForDialog(job.Token);
-        var body=new StackPanel{Spacing=10};
-        body.Children.Add(Note(TargetLabel(target),true));
-        var author=new ComboBox{HorizontalAlignment=HorizontalAlignment.Stretch,
-            ItemsSource=plans.Select(p=>p.Author==_session!.Account?T("Мои папки"):T("Автор {0}",p.Author)).ToArray(),SelectedIndex=0};
-        body.Children.Add(author);
-        var summary=Note("",true);
-        var roots=Note("");
-        var destination=PathText("");
-        body.Children.Add(summary);
-        body.Children.Add(roots);
-        body.Children.Add(destination);
-        body.Children.Add(Note(T(TreeHint)));
-        var all=new CheckBox{Content=T("Скачать всё на этот ПК")};
-        body.Children.Add(all);
-        void Preview()
-        {
-            if(author.SelectedIndex<0) return;
-            var items=plans[author.SelectedIndex].Files;
-            destination.Text=Path.Combine(ExplorerIntegration.Root,"Recovery",plans[author.SelectedIndex].FolderName(Profile));
-            var dirs=items.Select(i=>i.Tree!.Split('/')[0]).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
-            summary.Text=T("Файлов {0} ({1})",items.Length,DriveFile.Bytes(items.Sum(i=>i.Size)));
-            roots.Text=string.Join("\n",dirs.Take(5).Select(dir=>"📁  "+DriveClient.Display(dir,48)))+(dirs.Length>5?"\n…":"");
-            all.IsChecked=false;
-        }
-        author.SelectionChanged+=(_,_)=>Preview();
-        Preview();
-        var dialog=FolderDialog(TreeTitle,body,"Восстановить");
-        if(await dialog.ShowAsync()!=ContentDialogResult.Primary) throw new OperationCanceledException();
+        var picker=new RecoveryPicker(this,TargetLabel(target),plans,_session!.Account,last);
+        if(await picker.Dialog.ShowAsync()!=ContentDialogResult.Primary) throw new OperationCanceledException();
         job.Token.ThrowIfCancellationRequested();
-        var tree=await MountTree(plans[author.SelectedIndex],false,job.Token);
-        if(tree==null) throw new OperationCanceledException();
-        if(all.IsChecked==true)
+        var (plan,destination,online)=picker.Choice();
+        string open;
+        string message;
+        if(online)
         {
-            var progress=new Progress<int>(n=>job.Report(T("Скачано {0} из {1}",n,tree.Plan.Files.Length),100d*n/tree.Plan.Files.Length));
-            await Task.Run(()=>tree.DownloadAll(progress));
+            var tree=await MountTree(plan,false,job.Token,destination);
+            if(tree==null) throw new OperationCanceledException();
+            open=tree.Root;
+            message=T("Доступно по запросу файлов {0}",tree.Plan.Files.Length);
         }
-        await BrowseTree(tree);
-        Notify(T("Восстановлено файлов {0}",tree.Plan.Files.Length));
+        else
+        {
+            bool allow=await ApproveRestricted(plan,job.Token);
+            if(!allow) plan=plan with {Files=plan.Files.Where(f=>!f.Restricted).ToArray()};
+            if(plan.Files.Length==0) throw new OperationCanceledException();
+            CheckRecoveryPath(destination,plan,false);
+            using var pin=destination.Lock();
+            job.Report(T("Проверяем файлы и свободное место…"));
+            var result=await Client.CopyTree(plan,destination.Folder,allow,
+                n=>job.Report(T("Обработано файлов {0} из {1}",n,plan.Files.Length),100d*n/plan.Files.Length),job.Token);
+            open=destination.Folder;
+            message=T("Скачано {0}, уже на диске {1}",result.Copied,result.Same);
+            if(result.Conflicts>0)
+            {
+                message+="\n"+T("Оставлены местные версии ({0}). Для другой копии выберите пустую папку.",result.Conflicts)
+                    +"\n"+string.Join("\n",result.Examples.Select(p=>DriveClient.Display(p)));
+                job.Warning=message;
+            }
+        }
+        try {await LastRecovery.Save([destination]);}
+        catch {job.Warning=message+"\n"+T("Не удалось запомнить папку.");}
+        if(!_stopping)
+        {
+            try
+            {
+                using var guard=destination.Lock();
+                if(!await Launcher.LaunchFolderAsync(await StorageFolder.GetFolderFromPathAsync(open)))
+                    throw new IOException();
+            }
+            catch {job.Warning=message+"\n"+T("Откройте папку в Проводнике.")+"\n"+open;}
+            Notify(job.Warning??message,job.Warning==null?InfoBarSeverity.Success:InfoBarSeverity.Warning);
+        }
     }
 }

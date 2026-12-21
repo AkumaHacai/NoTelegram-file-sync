@@ -89,7 +89,11 @@ Right-click a versioned file in NoTFS and choose **Version history**. In the exa
 
 ## Restore folders on a new PC
 
-Sign in, choose **Restore folders** and select the chat, author and folders. Enable **Download everything to this PC** for offline access. Otherwise NoTFS downloads files as you open them. The restored folder is a separate copy. Edits there stay local. Recovery needs the original messages with their recorded paths. Empty directories are omitted.
+Sign in, choose **Restore folders** and select the chat and author. Recovery needs the original messages with their recorded paths. Empty directories are omitted. Edits to the restored copy stay local.
+
+**In the 0.7.5 development build**, select the folders you want and click **Choose folder…**. For example, restoring Photos to `D:\Transfer` creates `D:\Transfer\Photos`. **Download to this PC** saves regular files. Temporary files and the Telegram download cache use the selected folder too. If interrupted, repeat the selection to skip verified copies and keep local edits. For on-demand downloads, choose **Open on demand** on NTFS.
+
+The published **0.7.4** build uses a fixed recovery folder. Enable **Download everything to this PC** for offline access.
 
 Optional **Settings → Add to File Explorer** adds a sidebar entry and a **Sync with NoTFS** context menu command. Edits made in the sidebar’s document browser stay on your PC. Use the connected folder to send changes.
 

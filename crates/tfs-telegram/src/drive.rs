@@ -887,7 +887,14 @@ impl Session {
             .get(&(file.chat_id, file.id))
             .filter(|r| r.unique_id == file.unique_id);
         let is_original = receipt.is_some_and(|r| r.path == path);
-        let in_cache = !self.cache.as_os_str().is_empty() && path.starts_with(&self.cache);
+        let cache = self.recovery_cache.as_ref().unwrap_or(&self.cache);
+        let in_cache = !cache.as_os_str().is_empty() && path.starts_with(cache);
+        if self.recovery_cache.is_some() {
+            ensure!(
+                matches!(mode, Download::Restore(_)) && in_cache && !is_original,
+                "{FRESH}"
+            );
+        }
         ensure!(!fresh || in_cache && !is_original, "{FRESH}");
         ensure!(
             in_cache || is_original,
@@ -993,6 +1000,7 @@ mod tests {
                 saved: ME,
                 drive_chat: ME,
                 cache: PathBuf::new(),
+                recovery_cache: None,
                 sent_files: Default::default(),
             },
             requests,

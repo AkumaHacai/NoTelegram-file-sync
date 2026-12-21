@@ -8,6 +8,7 @@ if(args is ["--read-fixture",var fixture])
 }
 
 #if WINDOWS
+if(args is ["--recovery-native"]) { await TreeTest.Run(); return; }
 if(args is ["--proxy-loopback"]) { await ProxyTest.Loopback(); return; }
 if(args is ["--hold-fixture",var lockPath])
 {
@@ -744,13 +745,16 @@ Check(pageRequests.Count==2 && pageRequests[1].GetProperty("before").GetInt64()=
 var risk=treePage.Single().Files.Single() with {Tree="Test/setup.AppX",Name="setup.AppX"};
 using var readLog=new StringWriter();
 using var readClient=new DriveClient(new StringReader("""{"ok":false,"error":"expected"}"""),readLog);
-try { await readClient.ReadTreeFile(-4,risk,_=>Task.CompletedTask,default,false,false); throw new Exception("unapproved download"); }
+string treeDestination=Path.GetFullPath("tree-destination");
+try { await readClient.ReadTreeFile(-4,risk,_=>Task.CompletedTask,default,treeDestination,false); throw new Exception("unapproved download"); }
 catch(InvalidDataException) {}
 Check(readLog.ToString().Length==0);
-try { await readClient.ReadTreeFile(-4,risk,_=>Task.CompletedTask,default,false,true); throw new Exception(); }
+try { await readClient.ReadTreeFile(-4,risk,_=>Task.CompletedTask,default,treeDestination,true); throw new Exception(); }
 catch(InvalidOperationException ex) when(ex.Message=="expected") {}
 Check(JsonSerializer.Deserialize<JsonElement>(readLog.ToString()).GetProperty("allow_restricted").GetBoolean());
+Check(JsonSerializer.Deserialize<JsonElement>(readLog.ToString()).GetProperty("folder").GetString()==treeDestination);
 Console.WriteLine("Passed: recover across empty history pages with an independent destination.");
+await RecoveryTest.Run();
 
 
 await QueueTests.Run();

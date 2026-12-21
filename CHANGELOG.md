@@ -1,5 +1,12 @@
 # NoTFS changes
 
+## 0.7.5 · Folder recovery (unreleased)
+
+- **Restore folders** lets you choose an author, individual folders and a local destination. The dialog shows the selected size, estimated space for a new copy and free space. It remembers the last successful destination per account and checks its identity before reuse.
+- **Download to this PC** saves regular files on NTFS or ReFS. A repeat run skips matching files and reports conflicts without overwriting local edits. The interrupted file starts over.
+- **Open on demand** uses a separate NTFS folder inside the selected destination. Snapshots connected by 0.7.4 keep their original locations.
+- Both modes stage the Telegram download cache and file assembly in the selected folder. Login data, settings and indexes stay in the Windows profile. [Recovery guide in Russian](docs/desktop.md#папки-из-telegram)
+
 ## 0.7.4 · Job history and retries
 
 [Download 0.7.4 for Windows 11](https://github.com/AkumaHacai/NoTelegram-file-sync/releases/tag/v0.7.4) · [Test results](docs/status.md) · [Changes since 0.7.3](https://github.com/AkumaHacai/NoTelegram-file-sync/compare/v0.7.3...v0.7.4)

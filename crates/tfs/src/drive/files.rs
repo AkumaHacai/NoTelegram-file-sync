@@ -55,7 +55,7 @@ pub(super) fn validate_selection(path: PathBuf) -> Result<PathBuf> {
     Ok(path)
 }
 
-fn guard(path: &Path) -> Result<File> {
+pub(super) fn guard(path: &Path) -> Result<File> {
     let mut options = OpenOptions::new();
     options.read(true);
     #[cfg(windows)]

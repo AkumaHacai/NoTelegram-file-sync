@@ -310,11 +310,43 @@ public sealed partial class MainWindow
         versions.SelectedIndex=1;
         if(!history.IsPrimaryButtonEnabled || history.DefaultButton!=ContentDialogButton.None)
             throw new InvalidDataException("Version selection");
+        CheckRecoveryPicker();
         CheckFolderCommands();
         _backupsOnly=false;
         Filter();
         Files.SelectedIndex = 0;
         PageRoot.UpdateLayout();
+    }
+
+    private void CheckRecoveryPicker()
+    {
+        var files=Enumerable.Range(1,7).Select(i=>new TreeItem(8,i,"b.txt",i,1000,
+            $"Folder {i}/a/b.txt",i,0,new string('a',64),i.ToString("x64"))).ToArray();
+        var plan=TreePlan.Build(0,files).Single();
+        var chooser=new RecoveryPicker(this,T("Избранное"),[plan],8,null);
+        if(chooser.Folders.Items.Count!=7 || chooser.Folders.SelectedItems.Count!=0 ||
+            chooser.Dialog.IsPrimaryButtonEnabled || chooser.Dialog.PrimaryButtonText!=T("Скачать"))
+            throw new InvalidDataException("A restore requires a selection and a destination");
+        chooser.Folders.SelectedIndex=6;
+        if(chooser.Dialog.IsPrimaryButtonEnabled) throw new InvalidDataException("Unexpected default destination");
+        var known=new RecoveryDestination(Path.Combine(Path.GetTempPath(),"NoTFS-recovery-preview"),"test");
+        var other=new RecoveryPicker(this,T("Избранное"),[plan],8,known);
+        other.Folders.SelectedIndex=6;
+        var picked=other.Choice();
+        if(!other.Dialog.IsPrimaryButtonEnabled || picked.Online || picked.Destination!=known ||
+            picked.Plan.Files.Single()!=files[6] || !other.Space.Text.Contains(DriveFile.Bytes(14),StringComparison.Ordinal))
+            throw new InvalidDataException("Wrong restore selection");
+        other.Folders.SelectAll();
+        if(!other.Space.Text.Contains(DriveFile.Bytes(35),StringComparison.Ordinal))
+            throw new InvalidDataException("Temporary space estimate");
+        other.Mode.SelectedIndex=1;
+        if(other.Choice().Plan.Files.Length!=7 || !other.Choice().Online || other.Dialog.PrimaryButtonText!=T("Подключить"))
+            throw new InvalidDataException("All folders on demand");
+        other.Folders.SelectedItems.Clear();
+        if(other.Dialog.IsPrimaryButtonEnabled) throw new InvalidDataException("Empty restore");
+        var single=new RecoveryPicker(this,T("Избранное"),[plan with {Files=[files[0]]}],8,known);
+        if(single.Choice().Plan.Files.Single()!=files[0]) throw new InvalidDataException("Single folder");
+        App.Record($"Folder recovery controls ready {Locale.Codes[Locale.Current]}");
     }
 
     private void CheckProxyControls()

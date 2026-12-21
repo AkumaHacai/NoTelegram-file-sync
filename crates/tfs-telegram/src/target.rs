@@ -4,7 +4,21 @@ use std::collections::HashSet;
 use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
 
-use super::{REQUEST, Session, kind, number, protocol};
+use super::{Client, REQUEST, Session, kind, number, protocol};
+
+impl Client {
+    // getChats always starts at the beginning. Expand once for a large
+    // list, including when warming an empty TDLib chat cache after a restore.
+    pub(super) fn chat_page(&mut self, list: &str, limit: i64) -> Result<(Value, Option<i64>)> {
+        let page = self.call(
+            json!({"@type":"getChats","chat_list":{"@type":list},"limit":limit}),
+            REQUEST,
+        )?;
+        ensure!(kind(&page) == "chats", "Неверный список диалогов");
+        let count = number(&page, "total_count")?;
+        Ok((page, (limit == 256 && count > limit).then_some(count)))
+    }
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DriveTarget {
@@ -282,13 +296,7 @@ impl Session {
         for list in ["chatListMain", "chatListArchive"] {
             let mut limit = 256;
             loop {
-                let page = self.client.call(
-                    json!({
-                        "@type":"getChats","chat_list":{"@type":list},"limit":limit
-                    }),
-                    REQUEST,
-                )?;
-                ensure!(kind(&page) == "chats", "Неверный список диалогов");
+                let (page, next) = self.client.chat_page(list, limit)?;
                 let ids = page["chat_ids"].as_array().context("Нет списка диалогов")?;
                 for id in ids {
                     let id = id.as_i64().context("Нет номера диалога")?;
@@ -301,13 +309,10 @@ impl Session {
                         }
                     }
                 }
-                // getChats always starts at the beginning. Expand once for a
-                // large list and ignore duplicates or reorderings while loading.
-                let count = number(&page, "total_count")?;
-                if limit != 256 || count <= limit {
+                let Some(next) = next else {
                     break;
-                }
-                limit = count;
+                };
+                limit = next;
             }
         }
         Ok(result)

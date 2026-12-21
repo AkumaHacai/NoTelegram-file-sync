@@ -268,7 +268,7 @@ internal sealed partial class DriveClient : IDisposable
         return cleaned.Length <= limit ? cleaned : cleaned[..limit] + "…";
     }
 
-    private async Task WriteAsync(object request)
+    private async Task WriteAsync(object? request)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         await _writer.WriteLineAsync(JsonSerializer.Serialize(request)).ConfigureAwait(false);
@@ -376,7 +376,7 @@ internal sealed partial class DriveClient : IDisposable
 
     private async Task<JsonElement> RequestAsync(object request,CancellationToken cancel=default,
         Action<SyncUpdate>? progress=null,Action<BackupProgress>? backup=null,bool cleanup=false,
-        BackupCheckpoint? checkpoint=null)
+        BackupCheckpoint? checkpoint=null,TreeItem[]? tree=null,Action<int>? treeProgress=null)
     {
         var job=cleanup ? null : TransferJob.Current.Value;
         using var linked=job==null ? null : CancellationTokenSource.CreateLinkedTokenSource(cancel,job.Token);
@@ -390,10 +390,15 @@ internal sealed partial class DriveClient : IDisposable
                 ? token.Register(()=>_cancelEvent.Set()) : default;
             token.ThrowIfCancellationRequested();
             await WriteAsync(request).ConfigureAwait(false);
+            int sent=0;
             while(true)
             {
                 var response=await ReadAsync().ConfigureAwait(false);
-                if(!response.TryGetProperty("event",out var ev)) return response;
+                if(!response.TryGetProperty("event",out var ev))
+                {
+                    if(tree!=null && sent!=tree.Length) throw new InvalidDataException();
+                    return response;
+                }
                 switch(ev.GetString())
                 {
                     case "transfer":
@@ -403,6 +408,22 @@ internal sealed partial class DriveClient : IDisposable
                         break;
                     case "sync" when progress!=null:
                         progress(response.Deserialize<SyncUpdate>(Json) ?? throw new InvalidDataException());
+                        break;
+                    case "treeEntry":
+                        // A negative reply also drains the child after Cancel, instead
+                        // of leaving a line from this job for the next command.
+                        if(token.IsCancellationRequested || tree==null || sent>=tree.Length ||
+                            !response.TryGetProperty("index",out var index) || !index.TryGetInt32(out int requested) || requested!=sent)
+                        {
+                            await WriteAsync(null).ConfigureAwait(false);
+                            break;
+                        }
+                        var entry=tree[sent++];
+                        await WriteAsync(new {id=entry.Id,tree=entry.Tree,token=entry.Token,digest=entry.Digest,size=entry.Size}).ConfigureAwait(false);
+                        break;
+                    case "treeProgress" when tree!=null:
+                        if(response.TryGetProperty("done",out var done) && done.TryGetInt32(out int files) && files>=0 && files<=sent)
+                            treeProgress?.Invoke(files);
                         break;
                     case "backupCheckpoint":
                         // Always reply, including on disk failure. The child cannot
@@ -660,9 +681,14 @@ internal sealed partial class DriveClient : IDisposable
 
     internal static string CheckedTemporaryPath(string raw, bool test,string prefix)
     {
-        if (raw.StartsWith(@"\\?\", StringComparison.Ordinal)) raw = raw[4..];
         string root = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
             test ? "TFS-Telegram-Test" : "TFS-Telegram");
+        return CheckedTemporaryPath(raw,root,prefix);
+    }
+
+    internal static string CheckedTemporaryPath(string raw,string root,string prefix)
+    {
+        if (raw.StartsWith(@"\\?\", StringComparison.Ordinal)) raw = raw[4..];
         if (!Path.IsPathFullyQualified(raw) || !raw.StartsWith(root + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
             throw new InvalidDataException("Неожиданный путь временной копии.");
         string path = Path.GetFullPath(raw);

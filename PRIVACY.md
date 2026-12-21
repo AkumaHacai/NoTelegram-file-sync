@@ -25,8 +25,10 @@ NoTFS retains existing directory names to keep earlier installations working. A 
 | `%LOCALAPPDATA%\TFS-Desktop` | Settings, bookmarks, folder indexes, transfer state, scheduled jobs and recent sync errors. Some indexes are plain JSON and may include paths. The error journal can include a chat, a file name and the reason for a failure. |
 | `%LOCALAPPDATA%\TFS-Desktop\api.dpapi` | API ID and hash only when you choose to remember them. Windows protects the file for your current user account. |
 | `%LOCALAPPDATA%\TFS-Telegram` and `TFS-Telegram-Test` | Separate TDLib session and cache directories for production and test networks. |
-| `%USERPROFILE%\Telegram File Sync` | The Explorer browser and separate recovery folders. Connected folders can also be elsewhere on NTFS. |
+| `%USERPROFILE%\Telegram File Sync` | The Explorer browser and recovery folders from 0.7.4 and earlier. Connected folders can also be elsewhere on NTFS. |
 | Separate paths you choose | Local backup keys, restored data and exported documents. The CLI has its own local journal in `%LOCALAPPDATA%\TFS-agent` by default. |
+
+**Folder recovery in the 0.7.5 development build.** The selected destination holds the restored files, the temporary TDLib download cache and the working copies used for assembly. Anyone who can read that folder may be able to read those bytes. Choose a private folder. NoTFS removes temporary copies on normal completion, cancellation or transfer failure. An abrupt shutdown or disconnected disk can leave temporary files there. The Telegram session database stays in its original profile. Windows user protection covers the last successful destination and on-demand folder bindings per account. On-demand indexes in the desktop profile contain names and relative paths in plain JSON.
 
 Windows user protection is available to other programs running as that user. It protects saved API parameters and job journals, including any backup password you agreed to save for scheduled runs or retries. It does not encrypt your entire profile. Temporary files, cached downloads, database exports and files opened for preview can contain unencrypted data. An interruption may leave local copies behind.
 

@@ -8,7 +8,9 @@ use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
 use tempfile::NamedTempFile;
 
+mod desktop;
 mod drive;
+pub use desktop::Desktop;
 mod probe;
 mod protocol;
 mod target;
@@ -40,6 +42,9 @@ pub struct Session {
     saved: i64,
     drive_chat: i64,
     cache: PathBuf,
+    // Keep private-chat markers and receipts bound to the profile even while
+    // TDLib writes document bytes into a destination-local cache.
+    recovery_cache: Option<PathBuf>,
     sent_files: std::collections::BTreeMap<(i64, i64), drive::Receipt>,
 }
 
@@ -170,6 +175,7 @@ impl Session {
                 saved,
                 drive_chat: saved,
                 cache,
+                recovery_cache: None,
                 sent_files: Default::default(),
             })
         }

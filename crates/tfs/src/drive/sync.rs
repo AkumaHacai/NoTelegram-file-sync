@@ -490,7 +490,7 @@ fn key(name: &str) -> String {
         .to_string()
 }
 
-fn digest(mut file: File) -> Result<String> {
+pub(super) fn digest(mut file: File) -> Result<String> {
     // files::source checks a magic prefix, leaving the cursor past it.
     file.rewind()?;
     let mut hash = blake3::Hasher::new();

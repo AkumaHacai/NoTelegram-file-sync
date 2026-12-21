@@ -89,6 +89,8 @@ fn recovery_requires_explicit_consent_for_restricted_files() -> Result<()> {
         }
     ));
     let mut request = json!({"op":"treeget","chat":-7,"author":1,"id":2,"token":"v"});
+    assert!(serde_json::from_value::<Request>(request.clone()).is_err());
+    request["folder"] = json!("D:\\Projects");
     assert!(matches!(
         serde_json::from_value(request.clone())?,
         Request::TreeGet {

@@ -238,6 +238,10 @@ fn desktop_starts_offline_applies_before_connect_and_cleans_only_its_entry() -> 
             ]
         );
         assert_eq!(sim.0.borrow().proxies.len(), 2);
+        if reverse {
+            c.park()?;
+            assert!(c.parked());
+        }
         drop(c);
         assert_eq!(
             &sim.history()[5..],

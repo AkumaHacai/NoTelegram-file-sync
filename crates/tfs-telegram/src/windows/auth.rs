@@ -125,7 +125,12 @@ fn key(root: &Path, create: bool) -> Result<Zeroizing<Vec<u8>>> {
     Ok(plain)
 }
 
-pub fn parameters(profile: &Path, test_dc: bool, create: bool) -> Result<(Value, PathBuf)> {
+pub fn parameters(
+    profile: &Path,
+    test_dc: bool,
+    create: bool,
+    downloads: Option<&Path>,
+) -> Result<(Value, PathBuf)> {
     let id = std::env::var("TFS_API_ID")
         .ok()
         .and_then(|v| v.parse::<i32>().ok())
@@ -148,7 +153,18 @@ pub fn parameters(profile: &Path, test_dc: bool, create: bool) -> Result<(Value,
     )?;
     let secret = key(&root, create)?;
     let db = directory(&root, "db", create)?;
-    let cache = directory(&root, "cache", create)?;
+    let cache = match downloads {
+        Some(path) => {
+            require_directory(path)?;
+            let path = path.canonicalize()?;
+            ensure!(
+                !path.starts_with(&root) && path.is_dir() && fs::read_dir(&path)?.next().is_none(),
+                "Выберите пустой временный каталог для загрузки"
+            );
+            path
+        }
+        None => directory(&root, "cache", create)?,
+    };
     let params = json!({
         "@type":"setTdlibParameters", "use_test_dc":test_dc,
         "database_directory":text(&db)?, "files_directory":text(&cache)?,
@@ -254,7 +270,7 @@ pub fn authorize(client: &mut Client, params: Value, interactive: bool) -> Resul
     } else {
         Prompts::Silent
     };
-    authenticate(client, params, prompts, None)
+    authenticate(client, params, prompts, None, false)
 }
 
 pub(super) fn authorize_ui(
@@ -263,7 +279,15 @@ pub(super) fn authorize_ui(
     ui: &mut dyn LoginUi,
     proxy: Option<&crate::Proxy>,
 ) -> Result<()> {
-    authenticate(client, params, Prompts::Window(ui), proxy)
+    authenticate(client, params, Prompts::Window(ui), proxy, true)
+}
+
+pub(super) fn resume_desktop(
+    client: &mut Client,
+    params: Value,
+    proxy: Option<&crate::Proxy>,
+) -> Result<()> {
+    authenticate(client, params, Prompts::Silent, proxy, true)
 }
 
 fn authenticate(
@@ -271,6 +295,7 @@ fn authenticate(
     params: Value,
     mut prompts: Prompts<'_>,
     proxy: Option<&crate::Proxy>,
+    desktop: bool,
 ) -> Result<()> {
     // Start the asynchronous update stream before consuming authorization states.
     client.call(json!({"@type":"getOption","name":"version"}), REQUEST)?;
@@ -282,7 +307,7 @@ fn authenticate(
         let request = match kind(&state) {
             "authorizationStateWaitTdlibParameters" => {
                 let parameters = params.take().context("повторная инициализация TDLib")?;
-                if matches!(prompts, Prompts::Window(_)) {
+                if desktop {
                     client.desktop_parameters(parameters, proxy)?;
                     continue;
                 }

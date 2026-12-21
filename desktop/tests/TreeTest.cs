@@ -2,6 +2,77 @@ using TfsDesktop;
 
 internal static class TreeTest
 {
+    // Exercise real Windows placeholders and the desktop lease protocol.
+    // The only supplied bytes are synthetic and local to this test.
+    private static async Task SelectedRoot(DirectoryInfo temp,string home,string prefs,TreePlan plan)
+    {
+        var selected=temp.CreateSubdirectory("chosen").FullName;
+        var destination=RecoveryDestination.Capture(selected);
+        const string profile="custom";
+        var scope=destination.Scope(plan,profile);
+        var root=destination.Root(plan,profile);
+        var first=Path.Combine(root,plan.Files[0].Tree!);
+        var second=Path.Combine(root,plan.Files[1].Tree!);
+        int reads=0;
+        async Task Read(long chat,TreeItem item,Func<string,Task> consume,CancellationToken cancel)
+        {
+            using var pin=destination.Lock();
+            if(chat!=plan.Chat || item!=plan.Files[0]) throw new InvalidDataException("Unrequested hydration");
+            Interlocked.Increment(ref reads);
+            string scratch=Directory.CreateDirectory(Path.Combine(selected,"cloud-test")).FullName;
+            string file=Path.Combine(scratch,item.Name);
+            try
+            {
+                await File.WriteAllTextAsync(file,"abc",cancel);
+                var ok=System.Text.Json.JsonSerializer.Serialize(new{ok=true,path=file,token=item.Token});
+                var output=new StringWriter();
+                using var client=new DriveClient(new StringReader(ok+"\n{\"ok\":true}\n"),output);
+                await client.ReadTreeFile(chat,item,consume,cancel,selected,false);
+                if(!output.ToString().Contains("treerelease",StringComparison.Ordinal))
+                    throw new InvalidDataException("Unreleased download");
+            }
+            finally { File.Delete(file); Directory.Delete(scratch); }
+        }
+        try
+        {
+            string identity;
+            using(var mount=new RecoveryTree(home,prefs,profile,plan,Read,Console.WriteLine,destination:destination))
+            {
+                using var pin=CloudNative.LockRoot(root);
+                identity=CloudNative.RootIdentity(pin);
+                if(mount.Root!=root || Path.GetDirectoryName(root)!=selected || CloudNative.Owns(root,scope)!=true ||
+                    reads!=0 || !CloudNative.Inspect(first).Offline || !CloudNative.Inspect(second).Offline)
+                    throw new InvalidDataException("Unexpected location or eager download");
+                if(await File.ReadAllTextAsync(first)!="abc" || reads!=1 || !CloudNative.Inspect(second).Offline)
+                    throw new InvalidDataException("Wrong placeholder read");
+                await mount.StopAsync();
+            }
+            if(Directory.Exists(Path.Combine(selected,"cloud-test"))) throw new IOException("Leftover lease");
+            var descriptor=new RecoveryMount(destination,scope,identity);
+            var loaded=RecoveryTree.Load(descriptor.Index(prefs,profile),profile,destination);
+            File.WriteAllText(first,"local");
+            try
+            {
+                using var wrong=new RecoveryTree(home,prefs,profile,loaded,Read,Console.WriteLine,true,
+                    destination:destination,existingIdentity:"wrong");
+                throw new Exception("Changed root accepted");
+            }
+            catch(IOException) {}
+            using var again=new RecoveryTree(home,prefs,profile,loaded,Read,Console.WriteLine,true,
+                destination:destination,existingIdentity:identity);
+            if(again.Root!=root || File.ReadAllText(first)!="local" || !CloudNative.Inspect(second).Offline || reads!=1)
+                throw new InvalidDataException("Remount changed local edits or downloaded another file");
+            await again.StopAsync();
+        }
+        finally
+        {
+            if(Directory.Exists(root) && CloudNative.Owns(root,scope)==true)
+                CloudNative.Check(CloudNative.CfUnregisterSyncRoot(root));
+            if(Directory.Exists(root) && CloudNative.IsCloudPath(root)) throw new IOException("Root still registered");
+        }
+        Console.WriteLine("Passed: selected NTFS parent, one requested file, local edit after reconnect, wrong identity rejected, root unregistered.");
+    }
+
     internal static async Task Run()
     {
         var temp=Directory.CreateTempSubdirectory("tfs-recovery-");
@@ -100,6 +171,7 @@ internal static class TreeTest
             }
             using(var declined=new RecoveryTree(home,prefs,"user",originalPlan,Read,Console.WriteLine,true))
                 if(File.Exists(Path.Combine(mixedRoot,risky.Tree!))) throw new Exception("consent carried over");
+            await SelectedRoot(temp,home,prefs,plan);
             Console.WriteLine("Passed: nested snapshots, versions, local edits, offline copy and restricted file opt-in.");
         }
         finally

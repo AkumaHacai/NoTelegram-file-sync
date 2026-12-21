@@ -8,6 +8,18 @@
     <Viewbox Stretch="Uniform" HorizontalAlignment="Center" VerticalAlignment="Center">
     <Grid x:Name="PageRoot" Width="1000" Height="675" Background="{ThemeResource PageBrush}" RowDefinitions="48,*">
         <Grid.Resources>
+            <Style x:Key="RecoveryFolderContainer" TargetType="ListViewItem" BasedOn="{StaticResource DefaultListViewItemStyle}">
+                <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+            </Style>
+            <DataTemplate x:Key="RecoveryFolderRow" x:DataType="local:RecoveryFolder">
+                <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12" VerticalAlignment="Center"
+                      ToolTipService.ToolTip="{x:Bind DisplayName}">
+                    <TextBlock Text="{x:Bind DisplayName}" TextTrimming="CharacterEllipsis"
+                               VerticalAlignment="Center" MaxLines="1"/>
+                    <TextBlock Grid.Column="1" Text="{x:Bind SizeLabel}" VerticalAlignment="Center"
+                               FontSize="13" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
+                </Grid>
+            </DataTemplate>
             <DataTemplate x:Key="PremiumStar">
                 <Path Stretch="Uniform" Width="56" Height="54" AutomationProperties.AccessibilityView="Raw"
                       Data="M32 1 Q34 1 36 5 L43 19 59 21 Q66 22 61 28 L49 40 52 56 Q53 63 47 60 L32 52 17 60 Q11 63 12 56 L15 40 3 28 Q-2 22 5 21 L21 19 28 5 Q30 1 32 1 Z">

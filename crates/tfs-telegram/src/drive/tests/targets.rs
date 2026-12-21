@@ -1117,8 +1117,54 @@ fn shared_download_verifies_author_and_membership_without_switching_chats() -> R
 }
 
 #[test]
+fn restored_documents_must_come_from_the_selected_cache() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let profile = dir.path().join("profile");
+    let chosen = dir.path().join("selected");
+    fs::create_dir(&profile)?;
+    fs::create_dir(&chosen)?;
+    for fallback in [false, true] {
+        let path = if fallback { &profile } else { &chosen }.join(NAME);
+        fs::write(&path, b"abc")?;
+        let mut doc = message(7);
+        doc["chat_id"] = json!(GROUP);
+        doc["sender_id"]["user_id"] = json!(456);
+        doc["content"]["caption"] =
+            json!({"text":format!("#TFS1 {}\nTest/{NAME}",blake3::hash(b"abc"))});
+        let mut replies = Vec::new();
+        for _ in 0..3 {
+            replies.extend([supergroup(), member(), doc.clone()]);
+        }
+        replies.extend([
+            supergroup(),
+            member(),
+            complete(&path),
+            supergroup(),
+            member(),
+            json!({"@type":"ok"}),
+        ]);
+        let (mut client, sent) = fake(replies);
+        client.cache = profile.canonicalize()?;
+        client.recovery_cache = Some(chosen.canonicalize()?);
+        let info = client.restore_info(GROUP, 456, 7)?;
+        let dest = chosen.join(if fallback { "wrong" } else { "result" });
+        let restored = client.restore_read(456, &info, &dest);
+        if fallback {
+            assert!(restored.is_err() && !dest.exists());
+            assert!(sent.borrow().iter().all(|q| kind(q) != "deleteFile"));
+        } else {
+            assert_eq!(restored?, blake3::hash(b"abc"));
+            assert_eq!(fs::read(dest)?, b"abc");
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn shared_join_requires_every_chunk_to_have_the_catalog_author() -> Result<()> {
     let dir = tempfile::tempdir()?;
+    let profile = dir.path().join("profile");
+    fs::create_dir(&profile)?;
     let cache = dir.path().join("cache");
     fs::create_dir(&cache)?;
     let hash = blake3::hash(b"abcdef");
@@ -1180,10 +1226,12 @@ fn shared_join_requires_every_chunk_to_have_the_catalog_author() -> Result<()> {
             ]);
         }
         let (mut client, _) = fake(replies);
-        client.cache = cache.canonicalize()?;
+        client.cache = profile.canonicalize()?;
+        client.recovery_cache = Some(cache.canonicalize()?);
         let info = client.restore_info(GROUP, 456, 13)?;
         let dest = dir.path().join(if mixed { "unsafe" } else { "restored" });
         let result = client.restore_read(456, &info, &dest);
+        assert_eq!(fs::read_dir(&profile)?.count(), 0);
         if mixed {
             assert!(result.is_err() && !dest.exists());
         } else {

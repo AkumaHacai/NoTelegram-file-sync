@@ -265,7 +265,7 @@ fn sanitized_error(event: &Value, operation: &'static str) -> anyhow::Error {
 }
 
 pub struct Client {
-    wire: Box<dyn Wire>,
+    wire: Option<Box<dyn Wire>>,
     seq: u64,
     auth: Option<Value>,
     closed: bool,
@@ -281,7 +281,7 @@ impl Client {
     #[cfg(any(windows, test))]
     pub fn new(wire: impl Wire + 'static) -> Self {
         Self {
-            wire: Box::new(wire),
+            wire: Some(Box::new(wire)),
             seq: 0,
             auth: None,
             closed: false,
@@ -305,7 +305,11 @@ impl Client {
         );
         let left = end.saturating_duration_since(Instant::now());
         ensure!(!left.is_zero(), SyncStop::timeout());
-        let mut reply = self.wire.receive(left.min(interval))?;
+        let mut reply = self
+            .wire
+            .as_ref()
+            .context("TDLib закрыта")?
+            .receive(left.min(interval))?;
         if let Some(event) = &mut reply {
             match kind(event) {
                 "updateAuthorizationState" => {
@@ -356,7 +360,7 @@ impl Client {
         );
         self.seq += 1;
         request["@extra"] = json!(self.seq);
-        let result = self.wire.send(&request);
+        let result = self.wire.as_ref().context("TDLib закрыта")?.send(&request);
         connection::clear_proxy(&mut request);
         #[cfg(windows)]
         for field in ["password", "api_hash", "database_encryption_key"] {
@@ -469,6 +473,24 @@ impl Client {
 
     pub fn logout(&mut self) -> Result<()> {
         self.shutdown("logOut", REQUEST)
+    }
+
+    pub(crate) fn parked(&self) -> bool {
+        self.wire.is_none()
+    }
+
+    // Release the native receiver and database before changing files_directory.
+    // A close preserves the authorization. Never use logOut for a cache change.
+    pub(crate) fn park(&mut self) -> Result<()> {
+        if !self.closed {
+            self.logging_in = false;
+            if self.managed_proxy {
+                let _ = self.release_proxy();
+            }
+            self.shutdown("close", Duration::from_secs(15))?;
+        }
+        self.wire = None;
+        Ok(())
     }
 }
 

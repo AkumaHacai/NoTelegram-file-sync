@@ -1,6 +1,6 @@
 //! The Cloud Files provider owns placeholders. Rust only touches normal files
-//! in a private, per-request directory underneath the locked TDLib profile.
-use super::{display, files, sync};
+//! in a private per-request directory under the profile or the restoration destination.
+use super::{display, files, recovery, sync};
 use crate::paths;
 use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
@@ -9,7 +9,7 @@ use std::fs::{self, File};
 use std::io::{Seek, Write};
 use std::path::{Path, PathBuf};
 use tempfile::TempDir;
-use tfs_telegram::{DriveFile, DrivePage, Session};
+use tfs_telegram::{Desktop, DriveFile, DrivePage, Session};
 
 #[cfg(test)]
 mod tests;
@@ -505,25 +505,30 @@ impl Workspace {
 
     pub(super) fn recover(
         &mut self,
-        session: &mut Session,
-        profile: &Path,
+        desktop: &mut Desktop,
+        dest: &recovery::Destination,
         (chat, author): (i64, i64),
         id: i64,
         token: &str,
         allow_restricted: bool,
     ) -> Result<Value> {
-        let file = session.restore_info(chat, author, id)?;
-        let item = recovery_item(&file, author, allow_restricted).context(STALE)?;
-        ensure!(item["token"] == token, "{STALE}");
-        tfs_agent::check_space(profile, file.size.saturating_mul(2))?;
-        let (path, lease) = self.allocate(profile, file, false)?;
-        let digest = session.restore_read(author, &lease.file, &path)?;
-        ensure!(
-            item["digest"] == digest.to_string()
-                && session.restore_info(chat, author, id)? == lease.file,
-            "{FRESH}"
-        );
-        files::downloaded(&path, lease.file.size)?;
+        // Only retain a lease after TDLib closed its files and cache cleanup
+        // succeeded. Otherwise the desktop will never receive a release token.
+        let (path, lease) = dest.cached(desktop, |session, _| {
+            let file = session.restore_info(chat, author, id)?;
+            let item = recovery_item(&file, author, allow_restricted).context(STALE)?;
+            ensure!(item["token"] == token, "{STALE}");
+            tfs_agent::check_space(dest.root(), file.size.saturating_mul(2))?;
+            let (path, lease) = self.allocate(dest.root(), file, false)?;
+            let digest = session.restore_read(author, &lease.file, &path)?;
+            ensure!(
+                item["digest"] == digest.to_string()
+                    && session.restore_info(chat, author, id)? == lease.file,
+                "{FRESH}"
+            );
+            files::downloaded(&path, lease.file.size)?;
+            Ok((path, lease))
+        })?;
         let response = json!({"ok":true,"path":path,"token":token});
         self.leases.insert(path, lease);
         Ok(response)

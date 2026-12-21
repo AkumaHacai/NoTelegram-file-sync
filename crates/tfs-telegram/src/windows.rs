@@ -284,12 +284,25 @@ pub fn connect(
         auth::require_session(&root)?;
     }
     let mut client = new_client()?;
-    let (params, cache) = auth::parameters(profile, test_dc, interactive)?;
+    let (params, cache) = auth::parameters(profile, test_dc, interactive, None)?;
     if let Some(ui) = ui {
         auth::authorize_ui(&mut client, params, ui, proxy)?;
     } else {
         auth::authorize(&mut client, params, interactive)?;
     }
+    Ok((client, cache))
+}
+
+pub(super) fn resume_desktop(
+    profile: &Path,
+    test_dc: bool,
+    proxy: Option<&crate::Proxy>,
+    downloads: Option<&Path>,
+) -> Result<(Client, PathBuf)> {
+    auth::require_session(&profile.join(if test_dc { "tdlib-test" } else { "tdlib-prod" }))?;
+    let (params, cache) = auth::parameters(profile, test_dc, false, downloads)?;
+    let mut client = new_client()?;
+    auth::resume_desktop(&mut client, params, proxy)?;
     Ok((client, cache))
 }
 

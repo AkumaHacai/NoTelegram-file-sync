@@ -87,30 +87,34 @@ internal sealed class RecoveryTree : IDisposable
     internal string Root {get;}
     internal TreePlan Plan {get;}
 
-    internal static TreePlan Load(string index,string profile)
+    internal static TreePlan Load(string index,string profile,RecoveryDestination? destination=null)
     {
         using var stream=File.OpenRead(index);
         if(stream.Length>64*1024*1024) throw new InvalidDataException();
         var data=JsonSerializer.Deserialize<TreePlan>(stream) ?? throw new InvalidDataException();
         var plan=TreePlan.Build(data.Chat,data.Files).Single();
-        if(Path.GetFileName(index)!=plan.Scope(profile)+".json") throw new InvalidDataException();
+        if(Path.GetFileName(index)!=(destination?.Scope(plan,profile)??plan.Scope(profile))+".json") throw new InvalidDataException();
         return plan;
     }
 
-    internal RecoveryTree(string home,string prefs,string profile,TreePlan plan,Reader read,Action<Exception> error,bool resume=false,bool allowRestricted=false)
+    internal RecoveryTree(string home,string prefs,string profile,TreePlan plan,Reader read,Action<Exception> error,
+        bool resume=false,bool allowRestricted=false,RecoveryDestination? destination=null,string? existingIdentity=null)
     {
         // Keep the full snapshot identity on disk. Only approved files can be fetched or repaired.
         Plan=allowRestricted ? plan : plan with {Files=plan.Files.Where(f=>!f.Restricted).ToArray()};
-        string scope=plan.Scope(profile);
+        string scope=destination?.Scope(plan,profile)??plan.Scope(profile);
         string index=Path.Combine(prefs,scope+".json");
-        var folder=Path.Combine(home,"Recovery");
-        Root=Path.Combine(folder,plan.FolderName(profile));
+        using var selected=destination?.Lock();
+        var folder=destination?.Folder??Path.Combine(home,"Recovery");
+        Root=destination?.Root(plan,profile)??Path.Combine(folder,plan.FolderName(profile));
         if(resume && (!File.Exists(index) || !Directory.Exists(Root))) throw new DirectoryNotFoundException();
-        if(new DriveInfo(Path.GetPathRoot(home)!).DriveFormat!="NTFS") throw new IOException();
-        using var parent=Pin(home);
+        if(new DriveInfo(Path.GetPathRoot(folder)!).DriveFormat!="NTFS") throw new IOException();
+        using var parent=destination==null?Pin(home):null;
         using var recovery=Pin(folder);
         if(Directory.Exists(Root) && new DirectoryInfo(Root).LinkTarget!=null) throw new IOException();
         Directory.CreateDirectory(Root);
+        using var rootPin=CloudNative.LockRoot(Root);
+        if(existingIdentity!=null && CloudNative.RootIdentity(rootPin)!=existingIdentity) throw new IOException();
         var map=Plan.Files.ToDictionary(f=>f.Token.ToUpperInvariant());
         connection=new CloudConnection(Root,scope,(key,size,consume,cancel)=>
         {
@@ -237,15 +241,16 @@ internal sealed partial class DriveClient
         throw new InvalidDataException();
     }
 
-    internal Task ReadTreeFile(long chat,TreeItem item,Func<string,Task> consume,CancellationToken token,bool test,bool allowRestricted) =>
+    internal Task ReadTreeFile(long chat,TreeItem item,Func<string,Task> consume,CancellationToken token,string folder,bool allowRestricted) =>
         Provider(chat,item.Name,false,async ()=>
     {
         bool restricted=item.Restricted;
-        if(restricted && !allowRestricted) throw new InvalidDataException();
-        var reply=await RequestAsync(new {op="treeget",chat,author=item.Author,id=item.Id,token=item.Token,allow_restricted=restricted},token);
-        var path=CheckedTemporaryPath(reply.GetProperty("path").GetString()!,test,"cloud-");
+        if(restricted && !allowRestricted || !Path.IsPathFullyQualified(folder)) throw new InvalidDataException();
+        var reply=await RequestAsync(new {op="treeget",folder,chat,author=item.Author,id=item.Id,token=item.Token,allow_restricted=restricted},token);
+        var path=reply.GetProperty("path").GetString() ?? throw new InvalidDataException();
         try
         {
+            path=CheckedTemporaryPath(path,folder,"cloud-");
             token.ThrowIfCancellationRequested();
             if(reply.GetProperty("token").GetString()!=item.Token || Path.GetFileName(path)!=item.Name ||
                 File.GetAttributes(Path.GetDirectoryName(path)!).HasFlag(FileAttributes.ReparsePoint) ||

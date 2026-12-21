@@ -4,6 +4,14 @@
 
 [Getting started](../README.md) · [Руководство для Windows](desktop.md) · [Проверки на русском](#что-проверяли) · [Release checklist](release.md)
 
+## 0.7.5 development checks
+
+On 21 December 2026 we used a Windows 11 x64 development build to download one existing 524,337-byte test document over TG WS Proxy. Its SHA-256 matched the source. File system events showed the TDLib cache, partial download and assembly under the selected folder. The normal profile cache had no events. Repeating the operation skipped the verified document. The same chat was still available after reconnecting.
+
+The Windows Cloud Files test used local fixtures. It registered a temporary NTFS folder, opened one placeholder, checked that a sibling stayed offline, kept a local edit after reconnecting and rejected a different directory identity. It also checked the old recovery layout and removed the test registrations and folders. Run just this Windows test with `dotnet run --project desktop/tests/AdapterSmoke.csproj -c Release -- --recovery-native`.
+
+Offline tests cover interrupted downloads, partial file cleanup, insufficient space, destination replacement, simultaneous local edits, multipart integrity, cancellation and repeated selection. The live test used a different directory on the system volume. A second physical drive, ReFS and unplugging a disk during a download still need hardware checks.
+
 ## 0.7.4 release checks
 
 The final application sources passed 254 standard Rust tests on Windows x64, with five opt-in tests skipped. Formatting, Clippy, the desktop adapter and the directory copy checks passed. The earlier preview used the same version number. The checks below distinguish the last round of fixes from the earlier interruption tests.
@@ -138,6 +146,8 @@ dotnet run --project desktop/tests/AdapterSmoke.csproj -c Release -- --database-
 ```
 
 ## Что проверяли
+
+**Ветка 0.7.5, 21 декабря 2026 года.** Через TG WS Proxy скачали один ранее созданный тестовый файл. SHA-256 совпал с исходным. Наблюдение за файловой системой показало временный кэш TDLib и сборку файла в выбранной папке. В обычном каталоге кэша профиля событий не было. Повторный запуск пропустил готовый файл. Отдельно проверили Windows Cloud Files на временных папках NTFS, сохранность правок после повторного подключения и снятие регистрации. На этом ПК один физический том. Проверка на втором диске и ReFS остаётся открытой.
 
 **Версия 0.7.4.** На локальном стенде проверили 42 аварийные остановки во время бэкапа. В 31 случае SHA-256 восстановленного файла совпал с исходным. В остальных 11 после записи намерения отправить документ процесс завершился до отправки. Приложение сохранило квитанцию и остановило повтор до подтверждения доставки. Проверили очистку после завершения процесса, три места хранения ключа, копии из 448–450 частей и архив больше 8 ГиБ с обоими лимитами Telegram.
 
