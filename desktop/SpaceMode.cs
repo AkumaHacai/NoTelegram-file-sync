@@ -26,7 +26,7 @@ public sealed partial class MainWindow
             throw new InvalidOperationException("Эта папка или её часть уже подключена.");
     }
     private static string SpaceRoot => Path.Combine(ExplorerIntegration.Root,"TFS Cloud");
-    private const string StopFirst="Сначала отключите экономию места в боковой панели.";
+    private const string StopFirst="Сначала отключите режим облака в боковой панели.";
     private const string Failure="Не удалось синхронизировать файл. Локальные правки сохранены. Повторите проверку.";
 
     private void ResetCloudView()
@@ -53,11 +53,14 @@ public sealed partial class MainWindow
     private void UpdateSpaceLabel()
     {
         if(SpaceLabel==null) return;
-        SpaceLabel.Text=T(_space!=null?"Облако подключено":_resumePending?"Вернуть подключение":"Экономия места");
-        ToolTipService.SetToolTip(SpaceButton,_space?.Root ?? T("Подключить папку для скачивания при открытии и отправки правок"));
+        SpaceLabel.Text=T(_space!=null?"Облако подключено":_resumePending?"Вернуть подключение":"Режим облака");
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(SpaceButton,SpaceLabel.Text);
+        ToolTipService.SetToolTip(SpaceButton,_space?.Root ?? T("Файлы останутся видны на ПК. Для скачивания при открытии нужны интернет и запущенный NoTFS."));
     }
 
-    private async void SpaceClick(object sender,RoutedEventArgs e)
+    private async void SpaceClick(object sender,RoutedEventArgs e)=>await ShowSpaceMenu();
+
+    private async Task ShowSpaceMenu()
     {
         if(_busy || _session==null) return;
         if(_space is not {} folder)
@@ -65,21 +68,21 @@ public sealed partial class MainWindow
             if(_resumePending && _folder==null)
             {
                 var retry=new MenuFlyout();
-                AddMenu(retry,"Вернуть подключение",()=>Run("Экономия места",async ()=>{ await ResumeSpace(); }));
-                AddMenu(retry,"Отключить папку",()=>Run("Отключить папку",DisconnectSpace));
+                AddMenu(retry,"Вернуть подключение",()=>Run("Режим облака",async ()=>{ await ResumeSpace(); }));
+                AddMenu(retry,"Отключить режим облака",()=>Run("Отключить режим облака",DisconnectSpace));
                 retry.ShowAt(SpaceButton);
                 return;
             }
             if((_folder ?? _comparisonFolder) is {} selected)
-                await Run("Экономия места",()=>ConnectSpace(selected));
+                await Run("Режим облака",()=>ConnectSpace(selected));
             else
             {
                 var choices=new MenuFlyout();
-                AddMenu(choices,"Выбрать папку…",()=>Run("Экономия места",async ()=>
+                AddMenu(choices,"Выбрать папку…",()=>Run("Режим облака",async ()=>
                 {
                     if(await PickFolderAsync() is {} path) await ConnectSpace(path);
                 }));
-                AddMenu(choices,"Отдельная папка TFS Cloud",()=>Run("Экономия места",()=>ConnectSpace(null)));
+                AddMenu(choices,"Отдельная папка TFS Cloud",()=>Run("Режим облака",()=>ConnectSpace(null)));
                 choices.ShowAt(SpaceButton);
             }
             return;
@@ -91,7 +94,7 @@ public sealed partial class MainWindow
             ToolTipService.SetToolTip(item,text switch {
                 "Открыть папку" => folder.Root,
                 "Синхронизировать сейчас" => T("Проверить изменения и отправить правки в Telegram"),
-                "Отключить папку" => T("Перед отключением можно скачать файлы на ПК"),
+                "Отключить режим облака" => T("Перед отключением можно скачать файлы на ПК"),
                 _ => T("Освободить место на ПК после проверки копий в Telegram")
             });
             item.Click+=async (_,_)=>{ if(_space==folder) await Run(text,action); };
@@ -111,7 +114,7 @@ public sealed partial class MainWindow
             return Task.CompletedTask;
         });
 
-        Add("Оставить файлы только в облаке…",async ()=>
+        Add("Освободить место на ПК…",async ()=>
         {
             var plan=await Task.Run(folder.PreviewEviction);
             if(plan.Length==0)
@@ -135,7 +138,7 @@ public sealed partial class MainWindow
         });
 
         AddMenu(menu,"Работа с файлами…",OpenFileSettings);
-        Add("Отключить папку",DisconnectSpace);
+        Add("Отключить режим облака",DisconnectSpace);
         menu.ShowAt(SpaceButton);
     }
 
@@ -152,14 +155,14 @@ public sealed partial class MainWindow
             panel.Children.Add(Note(T("Только в облаке ({0} файлов, {1})",plan.Remote.Length,DriveFile.Bytes(plan.Bytes)),true));
         panel.Children.Add(Note(T("Без скачивания облачные файлы откроются только после повторного подключения. Файлы в Telegram сохранятся.")));
         var canReturn=plan?.Remote.Length>0;
-        var dialog=FolderDialog("Отключить папку",panel,canReturn?"Скачать и отключить":"Отключить папку");
+        var dialog=FolderDialog("Отключить режим облака",panel,canReturn?"Скачать и отключить":"Отключить режим облака");
         if(canReturn) dialog.SecondaryButtonText=T("Не скачивать");
         dialog.DefaultButton=ContentDialogButton.Close;
         Progress.Visibility=Visibility.Collapsed;
         var choice=await dialog.ShowAsync();
         if(choice==ContentDialogResult.None) return;
         bool download=choice==ContentDialogResult.Primary && plan!=null;
-        Schedule(_destination,T("Отключить папку"),async job=>
+        Schedule(_destination,T("Отключить режим облака"),async job=>
         {
             if(folder!=null)
             {
@@ -207,15 +210,20 @@ public sealed partial class MainWindow
         var panel=new StackPanel{Spacing=10};
         panel.Children.Add(Note(Destination(_destination),true));
         panel.Children.Add(PathText(path));
-        panel.Children.Add(Note(T("NoTFS отправит файлы из этой папки и подпапок. Участники чата увидят их содержимое и пути.")));
         if(!reconnect)
         {
-            panel.Children.Add(Note(T("После проверки копии в Telegram Windows освободит место. Файлы останутся видны здесь и скачаются при открытии.")));
+            Progress.Visibility=Visibility.Visible;
+            var total=await Task.Run(()=>CloudFolder.RequireLocalSource(path));
+            Progress.Visibility=Visibility.Collapsed;
+            panel.Children.Add(Note(T("Всего в папке файлов {0} ({1}). Исключённые файлы останутся на ПК.",total.Files,DriveFile.Bytes(total.Bytes)),true));
         }
+        panel.Children.Add(Note(T("NoTFS отправит файлы из этой папки и подпапок. Участники чата увидят их содержимое и пути.")));
+        if(!reconnect) panel.Children.Add(Note(T("После проверки копии в Telegram Windows освободит место.")));
+        panel.Children.Add(Note(T("Файлы останутся видны на ПК. Для скачивания при открытии нужны интернет и запущенный NoTFS.")));
         panel.Children.Add(Note(T("Новые файлы и правки отправляются автоматически, пока NoTFS открыт.")));
         panel.Children.Add(Note(T(HistoryHint)));
-        panel.Children.Add(Note(T("При следующем запуске NoTFS подключит эту папку. Чтобы остановить отправку, выберите «Отключить папку».")));
-        var dialog=FolderDialog("Экономия места",panel,reconnect ? "Подключить папку" : "Отправить и освободить");
+        panel.Children.Add(Note(T("При следующем запуске NoTFS подключит эту папку. Чтобы остановить отправку, выберите «Отключить режим облака».")));
+        var dialog=FolderDialog("Режим облака",panel,reconnect ? "Подключить папку" : "Отправить и освободить");
         var result=await dialog.ShowAsync();
         Progress.Visibility=Visibility.Visible;
         return result==ContentDialogResult.Primary && !App.Smoke && !App.Preview;
@@ -264,14 +272,17 @@ public sealed partial class MainWindow
         if(selected!=null && FolderSafety.SourceOnly(selected)) throw new InvalidOperationException(FolderSafety.ReadOnly);
         if(!DestinationActive) throw new InvalidOperationException(AccessChanged);
         if(_syncRules.ContainsKey(_destination.Id))
-            throw new InvalidOperationException("Сначала остановите синхронизацию по расписанию для этого чата.");
+            throw new InvalidOperationException("Сначала остановите синхронизацию папки в этом чате.");
+        bool removed=false;
         if(selected!=null && saved==null && _folder==null && !CloudNative.IsCloudPath(selected))
         {
             FolderSafety.Require(selected);
             CheckFolder(selected,convert:true);
-            if(await ChooseStorage(selected) is not {} storage) return;
+            if(await ChooseStorage(selected,approved:state=>removed=state=="removed") is not {} storage) return;
             UseStorage(storage);
         }
+        if(_removing.Contains(_destination.Id)) throw new InvalidOperationException("Дождитесь окончания операции.");
+        if(!_destination.CanWrite) throw new InvalidOperationException(_destination.Closed?ClosedTopic:TopicRequired);
         Progress.Visibility=Visibility.Collapsed;
         string scope=Profile+"-"+_destination.Id.ToString(System.Globalization.CultureInfo.InvariantCulture).TrimStart('-');
         string path=selected ?? Path.Combine(SpaceRoot,scope);
@@ -288,11 +299,14 @@ public sealed partial class MainWindow
             scope+="-local-"+Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(normalized)))[..16];
             var index=Path.Combine(PreferencesDirectory,$"cloud-{scope}.json");
             reconnect=File.Exists(index) || File.Exists(index+".recovery");
-            if(!resume && !await ConfirmSpace(path,reconnect)) return;
-            if(!resume && !reconnect)
+            if(!resume)
             {
-                await Task.Run(()=>CloudFolder.RequireLocalSource(path));
-                await Client.CompareAsync(path,_destination.Id);
+                using var pin=CloudNative.LockRoot(path);
+                var selectedChat=_destination.Id;
+                if(!await ConfirmSpace(path,reconnect) || _destination.Id!=selectedChat) return;
+                if(removed) await Client.ReconnectFolder(path,selectedChat);
+                if(!reconnect) await Client.CompareAsync(path,selectedChat);
+                if(_destination.Id!=selectedChat) return;
             }
         }
         else if(!resume)
@@ -300,12 +314,13 @@ public sealed partial class MainWindow
             var panel=new StackPanel{Spacing=12};
             panel.Children.Add(Note(Destination(_destination),true));
             panel.Children.Add(Note(T("Освобождает место только в облачной папке NoTFS. Исходная папка на ПК не изменится.")));
+            panel.Children.Add(Note(T("Файлы останутся видны на ПК. Для скачивания при открытии нужны интернет и запущенный NoTFS.")));
             panel.Children.Add(Note(T("В Проводнике появятся значки ваших документов из всего чата. Если любая программа прочитает файл, NoTFS скачает его целиком."),true));
             panel.Children.Add(Note(T("Правки автоматически отправляются в этот чат новой версией. Участники видят содержимое."),true));
             panel.Children.Add(Note(T(HistoryHint)));
             panel.Children.Add(Note(T("NoTFS подключит эту папку при запуске. Для новых файлов используйте «Загрузить».")));
             panel.Children.Add(PathText(path));
-            var dialog=FolderDialog("Экономия места",panel,"Подключить весь чат");
+            var dialog=FolderDialog("Режим облака",panel,"Подключить весь чат");
             if(await dialog.ShowAsync()!=ContentDialogResult.Primary || App.Preview || App.Smoke) return;
             Progress.Visibility=Visibility.Visible;
         }
@@ -371,7 +386,7 @@ public sealed partial class MainWindow
                     Tree=Path.GetFileName(current.Root)+"/"+entry.Name
                 };
                 _files.Insert(0,file);
-                Filter();
+                Filter(keepPosition:true);
                 _=IndexFiles(_destination,[file]);
             }
             else _verifiedVersions.Add(doc.Id);

@@ -15,9 +15,15 @@ public sealed partial class MainWindow
             HorizontalAlignment=HorizontalAlignment.Stretch,SelectedIndex=Array.IndexOf(FileAutomation.Intervals,value==0?fallback:value),
             IsEnabled=value>0 };
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(interval,T(title));
-        enabled.Click+=(_,_)=>interval.IsEnabled=enabled.IsChecked==true;
-        panel.Children.Add(enabled);
-        panel.Children.Add(interval);
+        enabled.Checked+=(_,_)=>interval.IsEnabled=true;
+        enabled.Unchecked+=(_,_)=>interval.IsEnabled=false;
+        var row=new Grid{ColumnSpacing=8};
+        row.ColumnDefinitions.Add(new ColumnDefinition());
+        row.ColumnDefinitions.Add(new ColumnDefinition{Width=GridLength.Auto});
+        Grid.SetColumn(interval,1);
+        row.Children.Add(enabled);
+        row.Children.Add(interval);
+        panel.Children.Add(row);
         return interval;
     }
 
@@ -55,93 +61,17 @@ public sealed partial class MainWindow
         Progress.Visibility=Visibility.Collapsed;
         var folder=_space;
         var chat=_destination.Id;
-        var panel=new StackPanel {Spacing=8};
-        var busy=new ComboBox {Header=T("Если файл занят другой программой"),HorizontalAlignment=HorizontalAlignment.Stretch,
-            ItemsSource=new[]{T("Спрашивать для каждого файла"),T("Повторить один раз"),T("Пропустить"),T("Дождаться освобождения")},
-            SelectedIndex=(int)_automation.Busy};
-        var busyPanel=new StackPanel {Spacing=8};
-        busyPanel.Children.Add(busy);
-        var wait=Minutes(busyPanel,"Ограничить время ожидания",_automation.WaitMinutes,5);
-        var snapshots=new CheckBox {Content=Note(T("Предлагать снимок Windows через 5 минут ожидания")),IsChecked=_automation.OfferSnapshots};
-        busyPanel.Children.Add(snapshots);
-        busyPanel.Children.Add(Note(T("Только при синхронизации обычных файлов. Снимок создаётся с вашего согласия.")));
-        var section=new ComboBox {HorizontalAlignment=HorizontalAlignment.Stretch,Header=T("Настройки"),
-            ItemsSource=new[]{T("Синхронизация папок"),T("Экономия места"),T("Резервная копия"),T("Занятые файлы"),T("Журнал синхронизации"),
-                T("Файлы для синхронизации"),T("Файлы для резервной копии")},
-            SelectedIndex=folder!=null ? 1 : _backupsOnly ? 2 : 0};
-        panel.Children.Add(section);
-        var syncPanel=new StackPanel{Spacing=8};
+        var profile=_session==null ? null : Profile;
         var savedPath=_folders.GetValueOrDefault(0);
         var saved=_connections.GetValueOrDefault(0);
-        CheckBox? receive=null;
-        if(savedPath!=null)
-        {
-            syncPanel.Children.Add(PathText(savedPath));
-            receive=ReceiveOption(syncPanel,0,saved.ReceiveSaved,savedPath);
-        }
-        else syncPanel.Children.Add(Note(T("При подключении папки к «Избранному» по умолчанию работает только отправка. Здесь можно включить скачивание для подключённой папки.")));
-        var sync=Minutes(syncPanel,"Проверять изменения по таймеру",_automation.SyncMinutes,1);
-        syncPanel.Children.Add(Note(T("Этот интервал действует только для папок без своего расписания, пока открыт NoTFS.")));
-        var profile=_session==null ? null : Profile;
-        var catalog=profile==null ? null : CatalogOption(syncPanel,profile);
-        var forget=new CheckBox { Content=Note(T(ReviewReset)) };
-        if(profile!=null && !App.Preview && !App.Smoke) syncPanel.Children.Add(forget);
-        var cloudPanel=new StackPanel{Spacing=8};
-        ComboBox? free=null;
-        if(folder!=null)
-        {
-            cloudPanel.Children.Add(PathText(folder.Root));
-            free=Minutes(cloudPanel,"Освобождать место в этой папке по таймеру",folder.FreeMinutes,15);
-            cloudPanel.Children.Add(Note(T("NoTFS повторно скачает файлы для сверки. Открытые, изменённые и закреплённые файлы останутся на ПК.")));
-        }
-        else cloudPanel.Children.Add(Note(T("Чтобы настроить таймер освобождения места, выберите чат с подключённой облачной папкой.")));
-        var backupPanel=new StackPanel{Spacing=8};
-        var sqlite=new CheckBox {Content=Note(T("Создавать снимки открытых баз SQLite")),IsChecked=_automation.LiveSqlite};
-        backupPanel.Children.Add(sqlite);
-        backupPanel.Children.Add(Note(T("Для каждой базы нужен временный файл на ПК. В архив попадут только подтверждённые изменения.")));
-        var syncTypes=new RuleEditor(_automation.SyncRules,false);
-        var backupTypes=new RuleEditor(_automation.BackupRules,true);
-        var options=new ContentControl{HorizontalContentAlignment=HorizontalAlignment.Stretch};
-        panel.Children.Add(options);
-        var history=new TextBox{IsReadOnly=true,AcceptsReturn=true,TextWrapping=TextWrapping.Wrap,Height=210,
-            Header=T("Последние ошибки синхронизации"),Text=T("Ошибок нет.")};
-        async Task ReadLog()
-        {
-            if(App.Preview || App.Smoke || _session==null) return;
-            try
-            {
-                var entries=await new SyncLog(PreferencesDirectory,Profile).Read();
-                if(entries.Length>0) history.Text=string.Join("\r\n\r\n",entries.Select(e=>
-                    $"{e.Time.LocalDateTime:g}   {e.Target}\r\n{Path.Combine(e.Folder,e.Relative.Replace('/','\\'))}\r\n{SyncReason(e.Reason)}"));
-            }
-            catch { history.Text=T("Не удалось прочитать журнал синхронизации."); }
-        }
-        void ShowSection()
-        {
-            options.Content=section.SelectedIndex switch {1=>cloudPanel,2=>backupPanel,3=>busyPanel,4=>history,
-                5=>syncTypes.Panel,6=>backupTypes.Panel,_=>syncPanel};
-            if(section.SelectedIndex==4) _=ReadLog();
-        }
-        section.SelectionChanged+=(_,_)=>ShowSection();
-        ShowSection();
-        var settings=FolderDialog("Работа с файлами",panel,"Применить");
-        var validation=Note(T("Проверьте правила выбора файлов."));
-        panel.Children.Add(validation);
-        validation.Visibility=Visibility.Collapsed;
-        settings.PrimaryButtonClick+=(_,args)=>
-        {
-            if(syncTypes.Read().Valid(false) && backupTypes.Read().Valid(true)) return;
-            args.Cancel=true;
-            section.SelectedIndex=!syncTypes.Read().Valid(false)?5:6;
-            validation.Visibility=Visibility.Visible;
-        };
-        if(await settings.ShowAsync()!=ContentDialogResult.Primary) return;
+        var settings=new FileSettingsEditor(this,profile,savedPath,saved.ReceiveSaved,folder?.Root,folder?.FreeMinutes??0,_backupsOnly);
+        if(await settings.Dialog.ShowAsync()!=ContentDialogResult.Primary) return;
         if(profile!=null && (_session==null || profile!=Profile)) throw new InvalidOperationException(AccessChanged);
-        if(profile!=null && forget.IsChecked==true)
+        if(profile!=null && settings.Forget.IsChecked==true)
             await new FileChoices(PreferencesDirectory,profile).Reset();
-        if(savedPath!=null && receive!=null && saved.ReceiveSaved!=(receive.IsChecked==true))
+        if(savedPath!=null && settings.Receive is {} receive && saved.ReceiveSaved!=(receive.IsChecked==true))
             await SetSavedDirection(savedPath,saved.Identity,receive.IsChecked==true);
-        if(folder!=null && free!=null && folder.FreeMinutes!=SelectedMinutes(free))
+        if(folder!=null && settings.Free is {} free && folder.FreeMinutes!=SelectedMinutes(free))
         {
             if(_spaces.GetValueOrDefault(chat)!=folder) throw new InvalidOperationException(AccessChanged);
             int minutes=SelectedMinutes(free);
@@ -149,13 +79,11 @@ public sealed partial class MainWindow
             folder.SetFreeInterval(minutes);
             ForgetBusy(chat,freeOnly:true);
         }
-        var actions=_automation with { SyncMinutes=SelectedMinutes(sync), Busy=(BusyAction)busy.SelectedIndex,
-            LiveSqlite=sqlite.IsChecked==true,WaitMinutes=SelectedMinutes(wait),SyncRules=syncTypes.Read(),
-            BackupRules=backupTypes.Read(),OfferSnapshots=snapshots.IsChecked==true };
+        var actions=settings.Read(_automation);
         if(profile==null) SaveAutomation(actions);
         else
         {
-            bool enabled=catalog?.IsChecked==true;
+            bool enabled=settings.Catalog?.IsChecked==true;
             bool start=enabled && !_automation.CatalogEnabled(profile,0);
             await SaveCatalogOption(actions,profile,enabled);
             if(start && _destination.Id==0 && DestinationActive) await IndexFiles(_destination,_files.ToArray());

@@ -53,16 +53,11 @@ public partial class App : Application
         try
         {
             string[] arguments=Environment.GetCommandLineArgs();
-            string path=arguments switch {
-                [_, "--browse", var value] when ExplorerIntegration.LocalPath(value) && DriveLink.IsLink(value) => value,
-                [_, "--sync", var value] when ExplorerIntegration.LocalPath(value) => value,
-                [_, ExplorerIntegration.ChooseFolder] => ExplorerIntegration.ChooseFolder,
-                _ => ""
-            };
+            var request=ExplorerRequest.FromArgs(arguments);
             if (!Smoke && !Preview)
             {
                 _activation=new Activation();
-                if (_activation.Forward(path)) { Exit(); return; }
+                if (_activation.Forward(request)) { Exit(); return; }
             }
             Record("Creating main window");
             _window = new MainWindow();
@@ -89,7 +84,7 @@ public partial class App : Application
                 timer.Start();
             }
             _window.Activate();
-            if (path.Length > 0) _window.ReceivePath(path);
+            if(request!=ExplorerRequest.Show) _window.ReceivePath(request);
             if(!Smoke && !Preview)
             {
                 _window.ResumeOnLaunch();

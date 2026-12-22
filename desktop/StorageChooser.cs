@@ -14,8 +14,53 @@ public sealed partial class MainWindow
         });
     }
 
-    private bool Connected(long id)=>_folders.ContainsKey(id) || _syncRules.ContainsKey(id) ||
-        _spaces.ContainsKey(id) || _pendingSpaces.ContainsKey(id);
+    private string? ConnectionReason(long id) =>
+        _removing.Contains(id) ? RemoveTitle :
+        _spaces.ContainsKey(id) || _pendingSpaces.ContainsKey(id) ? "Режим облака" :
+        _syncRules.TryGetValue(id,out var sync) ? sync.OnChange ? "Синхронизация" : "По расписанию" :
+        _folders.ContainsKey(id) ? "Синхронизация" : null;
+    private bool Connected(long id)=>ConnectionReason(id)!=null;
+
+    // Explorer has no selected chat of its own. Offer destinations in the
+    // confirmation instead of silently relying on the last open conversation.
+    private ContentDialog UploadConfirmation(IReadOnlyList<string> paths,Target proposed,
+        IReadOnlyList<Target>? choices,ComboBox picker)
+    {
+        var box=new StackPanel{Spacing=12};
+        var title=paths.Count==1 ? "Отправить файл?" : T("Отправить файлы ({0})?",paths.Count);
+        var dialog=FolderDialog(title,box,"Отправить");
+        if(paths.Count==1) box.Children.Add(PathText(DriveClient.Display(paths[0],500)));
+        if(choices!=null)
+        {
+            picker.Header=T("Чат");
+            Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(picker,T("Чат"));
+            picker.PlaceholderText=T("Выберите чат");
+            picker.HorizontalAlignment=HorizontalAlignment.Stretch;
+            foreach(var target in choices.Where(t=>t.Allowed).DistinctBy(t=>t.Id))
+            {
+                string text=ChatIdentity(target)+(target.WholeForum?" — "+T(ChooseTopic):"");
+                var row=new ComboBoxItem{Content=text,Tag=target,IsEnabled=!target.Closed};
+                ToolTipService.SetToolTip(row,text);
+                picker.Items.Add(row);
+                if(row.IsEnabled && proposed.SameDestination(target)) picker.SelectedItem=row;
+            }
+            void Update()
+            {
+                var selected=(picker.SelectedItem as ComboBoxItem)?.Tag as Target;
+                dialog.IsPrimaryButtonEnabled=selected is {Closed:false};
+                dialog.PrimaryButtonText=T(selected?.WholeForum==true?ChooseTopic:"Отправить");
+            }
+            picker.SelectionChanged+=(_,_)=>Update();
+            Update();
+            box.Children.Add(picker);
+            if(_session!=null) box.Children.Add(Note((Test ? Network+"\n" : "")+T("Аккаунт")+$"  ID {_session.Account}"));
+        }
+        else box.Children.Add(Note(Destination(proposed)));
+        box.Children.Add(Note(T("Имена и файлы будут доступны Telegram и участникам чата.")));
+        if(paths.Count>1) box.Children.Add(new ListView { MaxHeight=170,SelectionMode=ListViewSelectionMode.None,
+            ItemsSource=paths.Select(p=>DriveClient.Display(p,500)).ToArray() });
+        return dialog;
+    }
 
     private ContentDialog StorageDialog(string? path,IEnumerable<Target> targets,ComboBox picker,TextBox title,CheckBox link,
         bool backup=false,Target? reviewed=null,string state="")
@@ -30,9 +75,11 @@ public sealed partial class MainWindow
         if(path==null) picker.SelectedIndex=0;
         foreach(var target in targets)
         {
-            if(!target.Allowed || !backup && Connected(target.Id)) continue;
-            var label=ChatIdentity(target);
-            var item=new ComboBoxItem{Content=label,Tag=target};
+            if(!target.Allowed) continue;
+            string? reason=target.Closed?"Закрыта":backup || target.WholeForum?null:ConnectionReason(target.Id);
+            var label=reason==null?ChatIdentity(target):T(reason)+" — "+ChatIdentity(target);
+            if(target.WholeForum) label+=" — "+T(ChooseTopic);
+            var item=new ComboBoxItem{Content=label,Tag=target,IsEnabled=reason==null};
             ToolTipService.SetToolTip(item,label);
             picker.Items.Add(item);
             if(target.Id==reviewed?.Id || reviewed==null && backup && target.Id==_destination.Id)
@@ -59,18 +106,22 @@ public sealed partial class MainWindow
             hint.Text=T(warning switch
             {
                 "conflict"=>"В этом чате уже есть другая папка с таким именем. Выберите другой чат или переименуйте папку.",
+                "removed"=>"Эту папку уже удаляли из Telegram. При подключении NoTFS заново проверит файлы и отправит их в чат.",
                 "existing"=>"В чате найдена одноимённая папка. Если продолжить её историю, файлы с одинаковыми путями получат общие версии.",
                 "shared"=>"В чате уже есть другие папки. В Telegram все файлы будут в одной ленте. В NoTFS у каждой папки своя история.",
                 _ when picker.SelectedIndex==0=>"В группе будете только вы. Автоудаление выключено. Файлы отправятся после отдельного подтверждения.",
                 _ when picker.SelectedIndex==1=>"Канал создаётся без подписчиков и автоудаления. Для проверки авторства публикации будут подписаны вашим профилем.",
+                _ when selected?.WholeForum==true=>T(ChooseTopic),
                 _ when selected!=null=>ChatIdentity(selected),
                 _ when backup=>"Выберите чат или создайте новый",
-                _=>"Доступны «Избранное» и чаты, где вы администратор или владелец. Чаты с подключённой папкой скрыты."
+                _=>"Для смены папки откройте занятый чат и отключите синхронизацию или режим облака."
             });
-            link.Visibility=VisibleIf(warning=="existing");
-            dialog.PrimaryButtonText=T(create?"Создать чат":"Далее");
+            link.Visibility=VisibleIf(warning is "existing" or "removed");
+            link.Content=Note(T(warning=="removed"?"Загрузить эту папку в Telegram снова.":"Это та же папка. Продолжить её историю."));
+            dialog.PrimaryButtonText=T(create?"Создать чат":selected?.WholeForum==true?ChooseTopic:"Далее");
             dialog.IsPrimaryButtonEnabled=create ? Target.ValidTitle(title.Text.Trim()) :
-                selected!=null && warning!="conflict" && (warning!="existing" || link.IsChecked==true);
+                selected!=null && !selected.Closed && (selected.WholeForum || backup || !Connected(selected.Id)) &&
+                warning!="conflict" && (warning is not ("existing" or "removed") || link.IsChecked==true);
         }
         picker.SelectionChanged+=(_,_)=>{ link.IsChecked=false; Update(); };
         title.RegisterPropertyChangedCallback(TextBox.TextProperty,(_,_)=>Update());
@@ -89,7 +140,7 @@ public sealed partial class MainWindow
             throw new InvalidOperationException("Эта папка или её часть уже подключена.");
         var chat=_destination.Id;
         // Only the write directory belongs here. Recovery can include ordinary members.
-        List<Target> targets=path==null ? [] : await Client.TargetsAsync(refresh:false);
+        List<Target> targets=path==null ? [] : await Client.TargetsAsync(refresh:true);
         Target? reviewed=null;
         string state="";
         while(true)
@@ -109,6 +160,14 @@ public sealed partial class MainWindow
                 return created;
             }
             if(path==null || picker.SelectedItem is not ComboBoxItem {Tag:Target selected}) return null;
+            if(selected.WholeForum)
+            {
+                if(await PickTopic(selected,folder:!backup) is not {} topic) continue;
+                selected=topic;
+                targets=[..targets.Where(t=>t.Id!=selected.Id),selected];
+            }
+            else if(selected.TopicId>0) selected=await Client.VerifyTopic(selected,writing:true);
+            if(!selected.CanWrite || chat!=_destination.Id) return null;
             if(reviewed?.Id!=selected.Id && beforeRead!=null && !await beforeRead(selected)) return null;
             if(backup) return selected;
             if(Connected(selected.Id)) throw new InvalidOperationException("К этому чату уже подключена папка.");

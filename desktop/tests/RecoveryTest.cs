@@ -8,6 +8,27 @@ internal static class RecoveryTest
         if(!ok) throw new InvalidDataException("Recovery invariant failed.");
     }
 
+    private static async Task CheckReload()
+    {
+        static DriveFile Row(int id)=>new(id,$"{id}.txt",1,1000);
+        var prior=Enumerable.Range(1,48).Reverse().Select(Row).ToArray();
+        var first=new Listing(Enumerable.Range(19,32).Reverse().Select(Row).ToList(),18);
+        var pages=new Queue<Listing>([new([],17),new([Row(19),Row(18),..prior.Skip(31)],null)]);
+        var refreshed=await Listing.Reload(first,prior,_=>Task.FromResult(pages.Dequeue()),()=>true);
+        Require(refreshed.Files.Count==50 && refreshed.Files.Skip(2).SequenceEqual(prior) && refreshed.Next==null);
+        Require(first.Files.Count==32 && prior.Length==48);
+        var stale=await Listing.Reload(first,prior,_=>throw new Exception("Stale request"),()=>false);
+        Require(stale.Files.Count==32);
+        try {await Listing.Reload(first,prior,_=>Task.FromResult(first),()=>true);throw new Exception("Repeated page");}
+        catch(InvalidDataException){}
+        foreach(var count in new[]{0,31,32,33,48,100})
+        {
+            Require(Listing.CountLabel(count,count,true)=="Загружено {0}, есть ещё");
+            Require(Listing.CountLabel(count,count,false)=="Всего {0}");
+        }
+        Require(Listing.CountLabel(2,32,true).Contains("загруженных"));
+    }
+
     internal static async Task Run()
     {
         var item=new TreeItem(8,10,"file.txt",1,1000,"Home/A/file.txt",10,0,new string('a',64),new string('b',64));
@@ -18,6 +39,35 @@ internal static class RecoveryTest
         Require(roots.Length==2 && RecoveryFolder.Estimate(roots)==3 && RecoveryFolder.Estimate([])==0);
         var selected=RecoveryFolder.Select(plan,[roots.First(r=>r.Name=="Home")]);
         Require(selected.Files.Length==1 && selected.Files[0].Id==11 && selected.Files[0].Tree==item.Tree);
+
+        var three = new[] { "Movies", "Work", "Home" }.Select((root,i) =>
+            item with { Id=101+i, Root=101+i, Tree=root+"/file.txt", Size=(long)(i+1)<<33 }).ToArray();
+        var all = TreePlan.Build(-4,three).Single();
+        var choices = RecoveryFolder.List(all);
+        Require(choices.Length==3);
+        var work = RecoveryFolder.Select(all,choices.Where(c=>c.Name=="Work"));
+        Require(work.Files.Length==1 && work.Files[0].Id==102 && work.Files[0].Size==17179869184L);
+        var rows = three.Select(i=>new DriveFile(i.Id,i.Name,i.Size,i.Date,true)
+            {Tree=i.Tree,Root=i.Id,Version="v1",Digest=i.Digest}).ToArray();
+        Require(DriveFile.Latest(rows).Count()==3);
+        Require(rows.All(r=>r.Nested && r.FolderLabel==r.Tree!.Split('/')[0] && r.DisplayName=="file.txt"));
+        using var directory = new DriveClient(new StringReader("""
+            {"ok":true,"targets":[{"id":0,"kind":"saved","title":"Saved"}]}
+            {"ok":true,"targets":[{"id":0,"kind":"saved","title":"Saved"},{"id":-5,"kind":"group","title":"backup"}]}
+            """),new StringWriter());
+        Require((await directory.TargetsAsync()).Count==1);
+        Require((await directory.TargetsAsync(refresh:false)).Count==1);
+        Require((await directory.TargetsAsync(refresh:true)).Any(t=>t.Id==-5));
+        var zero=item with {Size=0,Digest=DriveFile.EmptyDigest};
+        var marker=zero with {Id=13,Root=13,Name=DriveFile.DirectoryMarker,Tree="Home/sub/"+DriveFile.DirectoryMarker};
+        Require(!CloudFolder.Candidate(DriveFile.DirectoryMarker.ToUpperInvariant()));
+        var emptyPlan=TreePlan.Build(-4,[zero,marker]).Single();
+        Require(emptyPlan.Files.Count(f=>f.DirectoryEntry)==1 && RecoveryFolder.List(emptyPlan).Single() is {Bytes:0, Count:1});
+        Require(!(new DriveFile(13,marker.Name,0,1000,true){Tree=marker.Tree}).Visible);
+        try { TreePlan.Build(-4,[zero with {Digest=new string('d',64)}]); throw new Exception("Invalid empty digest"); }
+        catch(InvalidDataException){}
+        await CheckReload();
+        Console.WriteLine("Passed: three roots, empty metadata, fresh targets, stable paging and partial totals.");
 
         var tmp=Directory.CreateTempSubdirectory("notfs-recovery-test-");
         try
@@ -66,16 +116,19 @@ internal static class RecoveryTest
             Require(cancelled.ToString().Split('\n')[1].Trim()=="null");
 
             var dir=Directory.CreateDirectory(Path.Combine(folder,"cloud-test"));
-            var part=Path.Combine(dir.FullName,item.Name);
+            var requested=selected.Files.Single();
+            var part=Path.Combine(dir.FullName,requested.Name);
             File.WriteAllBytes(part,[42]);
-            var ok=JsonSerializer.Serialize(new{ok=true,path=part,token=item.Token});
+            var ok=JsonSerializer.Serialize(new{ok=true,path=part,token=requested.Token});
             var reads=new StringWriter();
             using var reader=new DriveClient(new StringReader(ok+"\n{\"ok\":true}\n"),reads);
             var used=false;
-            await reader.ReadTreeFile(-4,item,source=>{used=source==part;return Task.CompletedTask;},default,folder,false);
+            await reader.ReadTreeFile(selected.Chat,requested,source=>{used=source==part;return Task.CompletedTask;},default,folder,false);
             var requests=reads.ToString().Split('\n',StringSplitOptions.RemoveEmptyEntries)
                 .Select(s=>JsonSerializer.Deserialize<JsonElement>(s)).ToArray();
             Require(used && requests.Length==2 && requests[0].GetProperty("folder").GetString()==folder &&
+                requests[0].GetProperty("op").GetString()=="treeget" && requests[0].GetProperty("id").GetInt64()==11 &&
+                requests[0].GetProperty("token").GetString()==edit.Token &&
                 requests[1].GetProperty("op").GetString()=="treerelease" && requests[1].GetProperty("path").GetString()==part);
             try { DriveClient.CheckedTemporaryPath(part,prefs,"cloud-"); throw new Exception("Wrong cache accepted"); }
             catch(InvalidDataException){}
@@ -83,7 +136,7 @@ internal static class RecoveryTest
             using var misplaced=new DriveClient(new StringReader(ok+"\n{\"ok\":true}\n"),invalid);
             try
             {
-                await misplaced.ReadTreeFile(-4,item,_=>throw new Exception("Unexpected cache used"),default,prefs,false);
+                await misplaced.ReadTreeFile(selected.Chat,requested,_=>throw new Exception("Unexpected cache used"),default,prefs,false);
                 throw new Exception("Wrong cache accepted");
             }
             catch(InvalidDataException){}

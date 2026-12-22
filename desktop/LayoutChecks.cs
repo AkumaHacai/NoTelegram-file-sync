@@ -26,7 +26,9 @@ public sealed partial class MainWindow
     private void CheckLoadingGeometry()
     {
         if (!App.Smoke || _client != null) throw new InvalidOperationException("Expected offline smoke mode");
-        if (Title != "NoTFS" || WelcomeTitle.Text != Title || BrandTitle.Text != Title)
+        if (Title != "NoTFS" || WelcomeTitle.Text != Title || BrandTitle.Text != Title ||
+            BrandVersion.Text!=$"v{Updates.Current}" || BrandVersion.FontSize>=BrandTitle.FontSize ||
+            UpdateSettingsControl(null).Content as string!=T("Проверить обновления"))
             throw new InvalidOperationException("Inconsistent application title");
         const string installed=@"C:\Programs\NoTFS", portable=@"D:\out\TfsDesktop.exe";
         var exe=Path.Combine(installed,"TfsDesktop.exe");
@@ -38,7 +40,7 @@ public sealed partial class MainWindow
         var oldTitle = TargetTitle.Text;
         var oldCount = Files.Items.Count;
         FrameworkElement[] anchors = [Manager, Sidebar, SidebarChats, SpaceButton, LocalFolderButton, DriveFolderButton,
-            FileCard, Search, Files, StatusHeading, RefreshButton, UploadButton, BackupButton, SyncFolderButton, QueueButton];
+            FileCard, Search, Files, StatusHeading, RefreshButton, UploadButton, BackupButton, AddFolderButton, QueueButton];
         var baseline = anchors.ToDictionary(item => item, RootBounds);
         void Stable(string stage)
         {
@@ -133,7 +135,14 @@ public sealed partial class MainWindow
                 var first = _queueRows[0];
                 var waiting = _queueRows[1];
                 job.Report("label", 50);
-                running = QueueCount.Text == "2" && ReferenceEquals(first, _queueRows[0]) &&
+                PageRoot.UpdateLayout();
+                if(TransferSummary.ActualWidth<100 || TransferSummary.ActualHeight<1 ||
+                   RootBounds(TransferSummary).Right>PageRoot.ActualWidth+1 ||
+                   RootBounds(TransferSummary).Left<0 || QueueCount.Visibility!=Visibility.Visible)
+                    throw new InvalidDataException("Active transfer summary is clipped");
+                running = QueueCount.Text == "2" && QueueAccent.Visibility==Visibility.Visible &&
+                    TransferSummary.Visibility==Visibility.Visible && TransferProgress.Value==50 && !TransferProgress.IsIndeterminate &&
+                    ReferenceEquals(first, _queueRows[0]) &&
                     first.Title == "example.txt" && first.Chat == "Test" && first.Detail == "label" &&
                     first.Value == 50 && !first.Indeterminate && first.ShowCancel == Visibility.Visible &&
                     waiting.StateLabel == T("В очереди") && QueueScroll.Visibility == Visibility.Visible;
@@ -146,11 +155,12 @@ public sealed partial class MainWindow
                 return Task.CompletedTask;
             });
             if (!running || !cancelled || ranWaitingJob || completed.State != TransferState.Succeeded ||
-                QueueCount.Text != "0" || ClearQueueButton.Visibility != Visibility.Visible)
+                QueueCount.Text != "0" || QueueAccent.Visibility!=Visibility.Collapsed || TransferSummary.Visibility!=Visibility.Collapsed || ClearQueueButton.Visibility != Visibility.Visible)
                 throw new InvalidDataException("Queue progress, cancellation or completion failed");
             _transfers.ClearFinished();
             var stopped=_transfers.Enqueue(0,"Test","active.txt",job=>
             {
+                if(!TransferProgress.IsIndeterminate) throw new InvalidDataException("Missing unknown-size transfer status");
                 _queueRows.Single().Cancel();
                 if(!job.Token.IsCancellationRequested || job.State!=TransferState.Cancelling)
                     throw new InvalidDataException("Active row did not signal the transfer");
@@ -193,7 +203,10 @@ public sealed partial class MainWindow
             if(section.Read()!=defaults || section.Panel.DesiredSize.Width>330 || section.Panel.DesiredSize.Height>320)
                 throw new InvalidDataException($"File rules layout {backup} {section.Panel.DesiredSize}");
         }
+        CheckFileSettings();
+        CheckExplorerSettings();
         CheckScheduleControls();
+        CheckFolderControls();
         CheckHistoryControls();
         CheckProxyControls();
         var download=RestrictedFilesDialog(-5,8,["setup.exe"],true);
@@ -311,11 +324,142 @@ public sealed partial class MainWindow
         if(!history.IsPrimaryButtonEnabled || history.DefaultButton!=ContentDialogButton.None)
             throw new InvalidDataException("Version selection");
         CheckRecoveryPicker();
+        CheckForumAndRemoval();
+        App.Record($"Topic and removal controls ready {Locale.Codes[Locale.Current]}");
         CheckFolderCommands();
         _backupsOnly=false;
         Filter();
         Files.SelectedIndex = 0;
         PageRoot.UpdateLayout();
+    }
+
+    private void CheckForumAndRemoval()
+    {
+        var group=new Target(-908,"Work","group",Forum:true);
+        var general=new Target(-6000000000000000001,"Work › General","group",true,group.Id,1);
+        var first=general with {Id=general.Id-1,TopicId=2,Title="Work › Design"};
+        var second=first with {Id=first.Id-1,TopicId=3,Closed=true};
+        var sendPicker=new ComboBox();
+        var send=UploadConfirmation([@"D:\Notes.txt"],group,[Saved,group,second,first,first],sendPicker);
+        if(sendPicker.Items.Count!=4 || sendPicker.SelectedIndex!=1 || !send.IsPrimaryButtonEnabled ||
+           send.PrimaryButtonText!=T(ChooseTopic) || send.DefaultButton!=ContentDialogButton.None ||
+           sendPicker.Items[2] is not ComboBoxItem {IsEnabled:false})
+            throw new InvalidDataException("Explorer file command bypasses topic selection");
+        sendPicker.SelectedIndex=3;
+        if(sendPicker.SelectedItem is not ComboBoxItem {Tag:Target destination} || destination!=first ||
+           !send.IsPrimaryButtonEnabled || send.PrimaryButtonText!=T("Отправить"))
+            throw new InvalidDataException("Explorer target or confirmation changed");
+        sendPicker=new ComboBox();
+        send=UploadConfirmation([@"D:\Notes.txt"],first,[Saved,group],sendPicker);
+        if(sendPicker.SelectedIndex!=-1 || send.IsPrimaryButtonEnabled)
+            throw new InvalidDataException("Explorer silently replaced a missing chat");
+        sendPicker=new ComboBox();
+        send=UploadConfirmation([@"D:\Notes.txt"],Saved,null,sendPicker);
+        if(sendPicker.Items.Count!=0 || !send.IsPrimaryButtonEnabled || send.PrimaryButtonText!=T("Отправить"))
+            throw new InvalidDataException("In-app file uploads changed their destination");
+        var previous=_destination;
+        _targets.AddRange([group,general,first,second]);
+        try
+        {
+            foreach(var target in new[]{group,general,second,first})
+            {
+                _destination=target;
+                UpdateTargetButton();
+                PageRoot.UpdateLayout();
+                bool writable=target==first || target==general;
+                var button=RootBounds(TopicButton);
+                var local=RootBounds(LocalFolderButton);
+                if(TopicButton.Visibility!=Visibility.Visible || !TopicButton.IsEnabled ||
+                    UploadButton.IsEnabled!=writable || Manager.AllowDrop!=writable || SpaceButton.IsEnabled!=writable ||
+                    button.Width<24 || button.Left<0 || button.Right>PageRoot.ActualWidth+1 ||
+                    button.Left<local.Right-.5 && button.Right>local.Left+.5 ||
+                    !TargetTitle.Text.Contains(target.Title,StringComparison.Ordinal))
+                    throw new InvalidDataException($"Forum header, scope or write controls {target.TopicId}");
+            }
+            _destination=group;
+            _folders.Add(group.Id,@"C:\Data");
+            UpdateTargetButton();
+            if(!LocalFolderButton.IsEnabled || Manager.AllowDrop)
+                throw new InvalidDataException("A legacy connection must remain stoppable in a read-only forum");
+        }
+        finally
+        {
+            _folders.Remove(group.Id);
+            _targets.RemoveAll(t=>t==group || t==general || t==first || t==second);
+            _destination=previous;
+            UpdateTargetButton();
+            PageRoot.UpdateLayout();
+        }
+        if(TopicButton.Visibility!=Visibility.Collapsed)
+            throw new InvalidDataException("Forum controls persisted in an ordinary chat");
+        var picker=new ListView();
+        var dialog=TopicDialog(group,[general,first,second],picker,false,false,true);
+        if(dialog.IsPrimaryButtonEnabled || picker.Items.Count!=3 ||
+            picker.Items[2] is not ListViewItem {IsEnabled:false})
+            throw new InvalidDataException("Forum write picker");
+        picker.SelectedIndex=1;
+        if(!dialog.IsPrimaryButtonEnabled || picker.SelectedItem is not ListViewItem {Tag:Target {TopicId:2}})
+            throw new InvalidDataException("Forum selection");
+        var search=((StackPanel)((ScrollViewer)dialog.Content).Content).Children.OfType<TextBox>().Single();
+        search.Text="#3";
+        if(picker.Items.Count!=1 || dialog.IsPrimaryButtonEnabled)
+            throw new InvalidDataException($"Forum search kept old selection {picker.Items.Count} {picker.SelectedIndex} {dialog.IsPrimaryButtonEnabled}");
+        picker=new ListView();
+        dialog=TopicDialog(group,[general,second],picker,true,false,false);
+        if(picker.Items[0] is not ListViewItem {Tag:Target{WholeForum:true}} ||
+            picker.Items[2] is not ListViewItem {IsEnabled:true})
+            throw new InvalidDataException("Legacy forum view or closed topic inaccessible");
+        picker=new ListView();
+        dialog=TopicDialog(group,[second],picker,false,true,false);
+        if(picker.Items.Count!=1 || picker.Items[0] is not ListViewItem {IsEnabled:true})
+            throw new InvalidDataException("Read-only recovery topic");
+
+        var storage=new ComboBox();
+        var link=new CheckBox();
+        dialog=StorageDialog(@"C:\Work\Data",[group,first,second],storage,new(),link,reviewed:first,state:"removed");
+        if(dialog.IsPrimaryButtonEnabled || link.Visibility!=Visibility.Visible ||
+            storage.Items[4] is not ComboBoxItem {IsEnabled:false})
+            throw new InvalidDataException("Reconnect without consent");
+        link.IsChecked=true;
+        if(!dialog.IsPrimaryButtonEnabled) throw new InvalidDataException("Explicit reconnect disabled");
+        storage.SelectedIndex=2;
+        if(dialog.PrimaryButtonText!=T(ChooseTopic) || link.IsChecked==true)
+            throw new InvalidDataException("Forum picker must choose an explicit topic");
+
+        picker=new ListView();
+        dialog=RemovalPicker(first,new(["Data","Data 2"],false),picker,null);
+        if(dialog.IsPrimaryButtonEnabled || picker.SelectedIndex!=-1) throw new InvalidDataException("Preselected removal");
+        picker.SelectedIndex=1;
+        if(!dialog.IsPrimaryButtonEnabled || picker.SelectedItem is not ListViewItem {Tag:"Data 2"})
+            throw new InvalidDataException("Removal root choice");
+        picker=new ListView();
+        dialog=RemovalPicker(first,new(["Data"],true),picker,null);
+        if(dialog.SecondaryButtonText!=T(KeepRemaining) || !dialog.IsPrimaryButtonEnabled)
+            throw new InvalidDataException("Missing incomplete removal actions");
+        var agree=new CheckBox();
+        var plan=new RemovalPlan(first.Id,"Data",new string('a',64),false,3,7,35000000000,4,2,
+            [new("Data/a",5),new("Data/b",1),new("Data/sub/",1)]);
+        dialog=RemovalConfirmation(first,plan,agree);
+        if(dialog.IsPrimaryButtonEnabled || dialog.DefaultButton!=ContentDialogButton.Close)
+            throw new InvalidDataException("Deletion was enabled by default");
+        if(dialog.Content is not ScrollViewer{Content:StackPanel review} ||
+            review.Children.OfType<Expander>().Single() is not {IsExpanded:false,Content:StackPanel paths} ||
+            paths.Children.Count!=3 || paths.Children[0] is not StackPanel item ||
+            item.Children[0] is not TextBlock {Text:"Data/a"} || item.Children[1] is not TextBlock count ||
+            count.Text!=T("Версий {0}",5)) throw new InvalidDataException("Wrong removal examples");
+        _folders.Add(first.Id,@"C:\Data");
+        try
+        {
+            if(ActiveSource(first.Id,"Data")!=@"C:\Data" || ActiveSource(first.Id,"Data 2")!=null ||
+                ActiveSource(second.Id,"Data")!=null) throw new InvalidDataException("Wrong synchronization selected for disconnect");
+        }
+        finally {_folders.Remove(first.Id);}
+        agree.IsChecked=true;
+        if(!dialog.IsPrimaryButtonEnabled) throw new InvalidDataException("Confirmed removal unavailable");
+        agree.IsChecked=false;
+        if(dialog.IsPrimaryButtonEnabled) throw new InvalidDataException("Revoked removal consent");
+        foreach(var key in new[]{RemoveTitle,KeepRemaining,CheckingRemoval,ChooseTopic,AllTopics,ClosedTopic,TopicRequired,"Пути в папке ({0} из {1})","Версий {0}"})
+            if(!Locale.Known(key)) throw new InvalidDataException("Missing label "+key);
     }
 
     private void CheckRecoveryPicker()
@@ -333,7 +477,8 @@ public sealed partial class MainWindow
         var other=new RecoveryPicker(this,T("Избранное"),[plan],8,known);
         other.Folders.SelectedIndex=6;
         var picked=other.Choice();
-        if(!other.Dialog.IsPrimaryButtonEnabled || picked.Online || picked.Destination!=known ||
+        if(other.Summary!=T("Выбрано папок {0} из {1}, файлов {2} ({3})",1,7,1,DriveFile.Bytes(7)) ||
+            !other.Dialog.IsPrimaryButtonEnabled || picked.Online || picked.Destination!=known ||
             picked.Plan.Files.Single()!=files[6] || !other.Space.Text.Contains(DriveFile.Bytes(14),StringComparison.Ordinal))
             throw new InvalidDataException("Wrong restore selection");
         other.Folders.SelectAll();
@@ -452,6 +597,143 @@ public sealed partial class MainWindow
         App.Record($"Application source and secret approval ready {Locale.Codes[Locale.Current]}");
     }
 
+    // Exercise the real automatic queue up to the adapter pipe. No Telegram,
+    // shell registration, account storage or real wall-clock delay is needed.
+    private void CheckSaveDispatch()
+    {
+        if(!App.Smoke || _client!=null || _history!=null || _watches.Count!=0 || _transfers.Active)
+            throw new InvalidOperationException("Expected offline synchronization check");
+        const long id=-8088;
+        var target=new Target(id,"Offline docs","group");
+        var root=Directory.CreateTempSubdirectory("NoTFS-auto-sync-");
+        using var sink=new StringWriter();
+        var profile=_session;
+        var defaults=_automation;
+        try
+        {
+            string path=root.FullName;
+            File.WriteAllText(Path.Combine(path,"report.txt"),"saved");
+            using var pin=CloudNative.LockRoot(path);
+            string identity=CloudNative.RootIdentity(pin);
+            var rules=new FileRules(Masks:"*.bak");
+            _automation=defaults with {SyncMinutes=0};
+            _client=new DriveClient(new StringReader(
+                """{"ok":true,"state":"known"}"""+"\n"+
+                """{"ok":true,"uploaded":1,"downloaded":0,"conflicts":0,"skipped":0}"""),sink);
+            _session=new(42,1_990_000_000);
+            _targets.Add(target);
+            _connections[id]=(identity,rules,false);
+            _folders[id]=path;
+            _syncRules[id]=new(target,path,identity,rules,new(540,127),DateTimeOffset.UtcNow,"known");
+            var watch=_watches[id]=new(target,path);
+            long now=Environment.TickCount64;
+            watch.Changes.Record("report.txt",now);
+            void Tick()=>DispatchChanges(now+FolderChanges.QuietMs,DateTimeOffset.UtcNow);
+            Tick();
+            if(IsLive(id) || !watch.Changes.Pending || sink.ToString()!="") throw new InvalidDataException("Early legacy sync");
+            _syncRules[id]=SyncRule.Live(target,path,identity,rules,"known",false);
+            _syncJobs[id]=_transfers.Observe(id,target.Title,"test upload");
+            Tick();
+            if(!watch.Changes.Pending || sink.ToString()!="") throw new InvalidDataException("Save lost during transfer");
+            _syncJobs[id].Finish(TransferState.Succeeded);
+            _removing.Add(id);
+            Tick();
+            if(!watch.Changes.Pending || sink.ToString()!="") throw new InvalidDataException("Upload raced folder removal");
+            _removing.Remove(id);
+            Tick();
+            Tick();
+            var requests=sink.ToString().Split('\n',StringSplitOptions.RemoveEmptyEntries);
+            if(watch.Changes.Pending || _syncJobs[id].State!=TransferState.Succeeded || requests.Length!=2)
+                throw new InvalidDataException("Automatic save was not sent exactly once: "+_syncJobs[id].Detail);
+            using var document=System.Text.Json.JsonDocument.Parse(requests[1]);
+            var sent=document.RootElement;
+            if(sent.GetProperty("op").GetString()!="sync" || sent.GetProperty("chat").GetInt64()!=id ||
+                sent.GetProperty("repair").GetBoolean() || sent.GetProperty("receive").GetBoolean() ||
+                sent.GetProperty("retry").GetArrayLength()!=1 || sent.GetProperty("retry")[0].GetString()!="report.txt" ||
+                sent.GetProperty("rules").GetProperty("Exclude")[0].GetString()!="*.bak")
+                throw new InvalidDataException("Save changed chat, file rules or transfer scope");
+            DisconnectSync(id);
+            if(watch.Listening || _watches.Count!=0) throw new InvalidDataException("Disconnect retained a file watcher");
+        }
+        finally
+        {
+            StopWatches();
+            _removing.Remove(id);
+            _folders.Remove(id);
+            _connections.Remove(id);
+            _syncRules.Remove(id);
+            _syncJobs.Remove(id);
+            _targets.Remove(target);
+            _client?.Dispose();
+            _client=null;
+            _session=profile;
+            _automation=defaults;
+            _transfers.ClearFinished();
+            root.Delete(true);
+        }
+        App.Record("Offline save dispatch, pinned selection, removal guard, transfer contention and stop ready");
+    }
+
+    private void CheckFolderControls()
+    {
+        if(TargetPicker.Content is not FontIcon {Glyph:"\uE721"} || AddFolderButton.Content is not FontIcon {Glyph:"\uE710"} ||
+            FolderMenu(Saved).Items is not [MenuFlyoutItem add,MenuFlyoutSubItem get] ||
+            add.Text!=T(AddFolderTitle) || get.Text!=T(DownloadFolderTitle) || get.Items.Count<2 ||
+            get.Items.OfType<MenuFlyoutItem>().Any(item=>item.Text==T(RemoveTitle)))
+            throw new InvalidDataException("The plus menu must only offer connect and download");
+        foreach(var label in new[]{AddFolderTitle,DownloadFolderTitle,FolderSettingsTitle,ResumeFolder,SetBackup,DisableBackup,
+            "Версии при изменениях","Полная копия — {0}","Сохранять версии при изменениях","Дополнительная сверка папок"})
+            if(!Locale.Known(label)) throw new InvalidDataException("Missing label "+label);
+        const string root=@"D:\Documents";
+        const string identity="documents";
+        var target=new Target(-482,"Files","group");
+        var live=SyncRule.Live(target,root,identity,FileRules.Sync,"known",false);
+        var full=new BackupRule(Guid.NewGuid(),target,root,identity,"local","","","",false,DateTimeOffset.UtcNow,Hours:24);
+        _folders.Add(target.Id,root);
+        _connections.Add(target.Id,(identity,live.Rules,false));
+        _syncRules.Add(target.Id,live);
+        try
+        {
+            var item=FolderRows().Single(s=>s.Target.Id==target.Id);
+            if(BackupMenu(target,root).Items[0] is not MenuFlyoutItem current || !current.Text.Contains("Documents") ||
+                BackupMenu(target,null).Items[0] is not MenuFlyoutItem other || other.Text!=T("Выбрать папку…"))
+                throw new InvalidDataException("A linked folder should be available without another picker");
+            var connection=new FolderEditor(this,item);
+            if(connection.Legacy!=null || connection.Live.IsChecked!=true || connection.Resume.IsChecked!=true ||
+                connection.Receive!=null || item.Due!=null || FolderStatus(item)!=SyncFrequency())
+                throw new InvalidDataException("New sync should only offer saved versions");
+            _rules.Add(full);
+            if(FolderRows().Count(s=>s.Target.Id==target.Id)!=1 || Schedules().Count(s=>s.Target.Id==target.Id)!=2 ||
+                AttachedBackup(item)!=full || !FolderHistory(item).SetEquals([Binding(item)!.Key,JobBinding.Backup(target,root,full).Key]) ||
+                !FolderStatus(item).Contains(BackupFrequency(full),StringComparison.Ordinal))
+                throw new InvalidDataException("Backup status is missing or duplicates the folder");
+            var editor=new FolderEditor(this,item);
+            if(!editor.Configure.IsEnabled || !editor.Disable.IsEnabled ||
+                editor.Dialog.Content is not ScrollViewer {Content:StackPanel body})
+                throw new InvalidDataException("Attached backup controls missing");
+            body.Width=350;
+            body.Measure(new Size(350,1000));
+            if(body.DesiredSize.Height>395) throw new InvalidDataException("Folder settings unnecessarily scroll");
+            editor.Resume.IsChecked=false;
+            if(editor.Configure.IsEnabled || editor.Disable.IsEnabled) throw new InvalidDataException("Lost pending changes");
+            var old=live with {OnChange=false,Calendar=new(540,127),Due=DateTimeOffset.UtcNow};
+            var legacy=new FolderEditor(this,item with {Sync=old});
+            if(legacy.Legacy?.Calendar!=old.Calendar || legacy.Live.IsChecked!=false)
+                throw new InvalidDataException("Legacy sync time changed silently");
+            legacy.Live.IsChecked=true;
+            if(legacy.Legacy!.Panel.Visibility!=Visibility.Collapsed || legacy.Resume.Visibility!=Visibility.Visible)
+                throw new InvalidDataException("Legacy switch to on-save failed");
+        }
+        finally
+        {
+            _rules.Remove(full);
+            _syncRules.Remove(target.Id);
+            _connections.Remove(target.Id);
+            _folders.Remove(target.Id);
+        }
+        App.Record($"Folder menu, on-save sync, backup and title version {BrandVersion.Text} ready {Locale.Codes[Locale.Current]}");
+    }
+
     private void CheckScheduleControls()
     {
         CheckSelectionPrompts();
@@ -521,6 +803,135 @@ public sealed partial class MainWindow
         App.Record($"Schedule controls ready {Locale.Codes[Locale.Current]}");
     }
 
+    private void CheckExplorerSettings()
+    {
+        var pin=new CheckBox();
+        var menu=new CheckBox();
+        var docs=new CheckBox();
+        var dialog=ExplorerDialog(ExplorerOptions.FoldersOnly,true,pin,menu,docs);
+        if(!Equals(ExplorerButton.Content,T("Проводник…")) || !Equals(dialog.Title,T(ExplorerTitle)) ||
+           dialog.FlowDirection!=Manager.FlowDirection || dialog.DefaultButton!=ContentDialogButton.None ||
+           dialog.PrimaryButtonText!=T("Применить") || dialog.CloseButtonText!=T("Отмена") ||
+           pin.IsChecked!=true || docs.IsChecked!=false || menu.IsChecked!=false || !docs.IsEnabled ||
+           SpaceLabel.Text!=T("Режим облака") ||
+           Microsoft.UI.Xaml.Automation.AutomationProperties.GetName(SpaceButton)!=SpaceLabel.Text)
+            throw new InvalidDataException("Explorer preferences or cloud mode label");
+        foreach(var control in new[]{pin,menu,docs})
+            if(control.Content is not TextBlock text || text.Text=="" ||
+               Microsoft.UI.Xaml.Automation.AutomationProperties.GetName(control)!=text.Text)
+                throw new InvalidDataException("Unnamed Explorer option");
+        docs.IsChecked=true;
+        menu.IsChecked=true;
+        pin.IsChecked=false;
+        if(docs.IsEnabled || !menu.IsEnabled || menu.IsChecked!=true) throw new InvalidDataException("Explorer switches coupled");
+        pin.IsChecked=true;
+        if(!docs.IsEnabled || docs.IsChecked!=true || _explorer!=null || _explorerReady)
+            throw new InvalidDataException("Explorer edits persisted before Apply");
+
+        const long id=-765;
+        const string folder=@"D:\Local folder";
+        var target=new Target(id,"Offline","group");
+        var backup=new BackupRule(Guid.NewGuid(),target,@"D:\Photos","photos","local","","","",false,DateTimeOffset.UtcNow);
+        _folders.Add(id,folder);
+        _connections.Add(id,("connected",FileRules.Sync,false));
+        _syncRules.Add(id,new(target,folder,"connected",FileRules.Sync,new(540,127),DateTimeOffset.UtcNow,"new"));
+        _rules.Add(backup);
+        try
+        {
+            if(ExplorerConnection(folder)!=id || ExplorerConnection(folder+@"\sub")!=id ||
+               ExplorerConnection(folder+" 2")!=null || ConnectedSources().Single()!=new ExplorerSource(folder,"connected"))
+                throw new InvalidDataException("Explorer targeted the wrong chat or duplicated a folder");
+            _folders.Remove(id);
+            _rules.Remove(backup);
+            backup=backup with {Hours=24};
+            _rules.Add(backup);
+            var sources=ConnectedSources().ToArray();
+            if(sources.Length!=2 || !sources.Contains(new ExplorerSource(folder,"connected")) ||
+               !sources.Contains(new ExplorerSource(backup.Source,backup.Identity)))
+                throw new InvalidDataException("Missing scheduled folders in Explorer");
+        }
+        finally
+        {
+            _rules.Remove(backup);
+            _syncRules.Remove(id);
+            _connections.Remove(id);
+            _folders.Remove(id);
+        }
+        App.Record($"Explorer preferences, folder routing and cloud mode ready {Locale.Codes[Locale.Current]}");
+    }
+
+    private void CheckFileSettings()
+    {
+        var baseline=_automation;
+        var editor=new FileSettingsEditor(this,"settings-demo",null,false,null,0,false);
+        var dialog=editor.Dialog;
+        var sections=editor.Sections;
+        string[] labels=["Синхронизация","Режим облака","Резервные копии","Занятые файлы","Журнал"];
+        if(dialog.PrimaryButtonText!=T("Применить") || dialog.CloseButtonText!=T("Отмена") ||
+            dialog.DefaultButton!=ContentDialogButton.None || sections.SelectedIndex!=0 ||
+            sections.Items.Count!=labels.Length || !sections.SingleSelectionFollowsFocus || editor.Read(baseline)!=baseline ||
+            editor.Receive!=null || editor.Catalog==null || editor.Free!=null)
+            throw new InvalidDataException("File settings navigation or defaults");
+        var backup=new FileSettingsEditor(this,null,null,false,null,0,true);
+        var cloud=new FileSettingsEditor(this,null,@"C:\Test",true,@"C:\Cloud\"+new string('x',190),15,true);
+        if(backup.Sections.SelectedIndex!=2 || cloud.Sections.SelectedIndex!=1 ||
+            cloud.Receive?.IsChecked!=true || cloud.Free==null || SelectedMinutes(cloud.Free)!=15)
+            throw new InvalidDataException("Wrong initial settings page or lost consent");
+        // Attach the actual body to a XAML root so native templates, RTL and
+        // narrow layouts run without opening a modal dialog or writing settings.
+        dialog.Content=null;
+        var body=editor.Body;
+        Grid.SetRow(body,1);
+        PageRoot.Children.Add(body);
+        try
+        {
+            foreach(var width in new[]{672,424})
+            {
+                body.Width=width;
+                body.Height=width==672 ? 432 : 308;
+                for(int i=0;i<labels.Length;i++)
+                {
+                    sections.SelectedIndex=i;
+                    PageRoot.UpdateLayout();
+                    var item=(ListViewItem)sections.SelectedItem;
+                    var pane=(FrameworkElement)item.Tag;
+                    var list=RootBounds(sections);
+                    var content=RootBounds(pane);
+                    if(!Locale.Known(labels[i]) || Microsoft.UI.Xaml.Automation.AutomationProperties.GetName(item)!=T(labels[i]) ||
+                        pane.Visibility!=Visibility.Visible || body.Children.OfType<FrameworkElement>().Count(c=>c.Visibility==Visibility.Visible)!=2 ||
+                        list.Left<content.Right-.5 && list.Right>content.Left+.5 || item.ActualHeight<40 || pane.ActualWidth<240 ||
+                        pane is ScrollViewer view && view.ScrollableWidth>.5 ||
+                        ((Grid)item.Content).Children.OfType<FontIcon>().Single().Visibility!=VisibleIf(width==672) ||
+                        (list.Left<content.Left)!=(Manager.FlowDirection==FlowDirection.LeftToRight))
+                        throw new InvalidDataException($"File settings layout {width}, page {i}, rail {list}, pane {content}");
+                    // An unconfigured cloud page only has explanatory text.
+                    if(i!=1 && pane is not Control {IsTabStop:true} &&
+                        Microsoft.UI.Xaml.Input.FocusManager.FindFirstFocusableElement(pane)==null)
+                        throw new InvalidDataException($"No keyboard destination on settings page {i}");
+                }
+            }
+            sections.SelectedIndex=-1;
+            if(sections.SelectedIndex!=4) throw new InvalidDataException("Settings page deselected");
+            var sync=editor.SyncFiles.Masks;
+            var archive=editor.BackupFiles.Masks;
+            sync.Text="bad/name";
+            archive.Text="bad?";
+            if(editor.Validate() || sections.SelectedIndex!=0 || sync.Description==null)
+                throw new InvalidDataException("Invalid sync filter stayed hidden");
+            sync.Text="cache, *.log";
+            if(sync.Description!=null || editor.Validate() || sections.SelectedIndex!=2 || archive.Description==null)
+                throw new InvalidDataException("Invalid backup filter stayed hidden");
+            archive.Text="*.bak";
+            sections.SelectedIndex=3;
+            var result=editor.Read(baseline);
+            if(!editor.Validate() || archive.Description!=null || result.SyncRules.Masks!=sync.Text ||
+                result.BackupRules.Masks!=archive.Text || _automation!=baseline)
+                throw new InvalidDataException("Switching settings pages lost edits or saved before Apply");
+        }
+        finally { PageRoot.Children.Remove(body); }
+        App.Record($"File settings navigation ready {Locale.Codes[Locale.Current]}");
+    }
+
     private void CheckHistoryControls()
     {
         var target=new Target(-11,"Studio","group");
@@ -551,6 +962,32 @@ public sealed partial class MainWindow
             App.Record($"Job history ready {Locale.Codes[Locale.Current]}");
         }
         finally { PageRoot.Children.Remove(panel); }
+    }
+
+    private void CheckListingRefresh()
+    {
+        var original=new Listing([.._files],_next);
+        var rows=Enumerable.Range(1,48).Reverse().Select(id=>new DriveFile(id,$"{id}.txt",1,100000)).ToList();
+        var first=new Listing(rows.Take(32).ToList(),16);
+        PresentPage(first,false,"").GetAwaiter().GetResult();
+        if(FileCount.Text!=T("Загружено {0}, есть ещё",32)) throw new InvalidDataException("Premature final count");
+        PresentPage(new(rows.Skip(32).ToList(),null),true,"").GetAwaiter().GetResult();
+        Files.SelectedIndex=40;
+        Files.ScrollIntoView(Files.Items[35],ScrollIntoViewAlignment.Leading);
+        PageRoot.UpdateLayout();
+        var panel=(ItemsStackPanel)Files.ItemsPanelRoot;
+        long anchor=((DriveFile)Files.Items[panel.FirstVisibleIndex]).Id;
+        var selected=Selected?.Id;
+        PresentPage(new([new DriveFile(49,"49.txt",1,100000),..rows],null),false,"",first:first).GetAwaiter().GetResult();
+        PageRoot.UpdateLayout();
+        if(anchor!=((DriveFile)Files.Items[panel.FirstVisibleIndex]).Id)
+            throw new InvalidDataException($"Lost visible item {anchor}, index {panel.FirstVisibleIndex}");
+        if(selected==null || Selected?.Id!=selected || Files.Items.Count!=49 || FileCount.Text!=T("Всего {0}",49))
+            throw new InvalidDataException("Reload lost the second page, count or selection");
+        PresentPage(original,false,"").GetAwaiter().GetResult();
+        Files.SelectedIndex=-1;
+        PageRoot.UpdateLayout();
+        App.Record($"Paging and selection ready {Locale.Codes[Locale.Current]}");
     }
 
     private void CheckFolderCommands()
@@ -586,12 +1023,21 @@ public sealed partial class MainWindow
         if(!storage.IsPrimaryButtonEnabled) throw new InvalidDataException("Unrelated chat blocked");
         _folders.Add(-7,@"C:\Existing");
         _pendingSpaces.Add(0,new("test",0,@"C:\Cloud",true));
+        _syncRules[-9]=new(choices[2],path,"test",FileRules.Sync,new(540,127),DateTimeOffset.UtcNow,"new");
+        picker=new ComboBox();
+        storage=StorageDialog(path,choices,picker,new TextBox(),new CheckBox());
+        if(picker.Items[4] is not ComboBoxItem {IsEnabled:false,Content:string reason} ||
+            !reason.Contains(T("По расписанию"),StringComparison.Ordinal))
+            throw new InvalidDataException("A scheduled chat needs a visible reason");
+        _syncRules.Remove(-9);
         UpdateAccount();
         UpdateSection();
         picker=new ComboBox();
-        StorageDialog(path,choices,picker,new TextBox(),new CheckBox());
-        if(picker.Items.Count!=3 || picker.Items[2] is not ComboBoxItem {Tag:Target {Id:-9}} ||
-           new[]{SyncFolderButton,LocalFolderButton,DriveFolderButton,TreeButton,SpaceButton}.Any(b=>b.Visibility!=Visibility.Visible))
+        storage=StorageDialog(path,choices,picker,new TextBox(),new CheckBox());
+        if(picker.Items.Count!=5 || picker.Items[2] is not ComboBoxItem {IsEnabled:false,Tag:Target {Id:0}} ||
+           picker.Items[3] is not ComboBoxItem {IsEnabled:false,Tag:Target {Id:-7}} ||
+           picker.Items[4] is not ComboBoxItem {IsEnabled:true,Tag:Target {Id:-9}} ||
+           new[]{AddFolderButton,LocalFolderButton,DriveFolderButton,TargetPicker,SpaceButton}.Any(b=>b.Visibility!=Visibility.Visible))
             throw new InvalidDataException("Occupied chat offered or sidebar commands hidden");
         picker=new ComboBox();
         storage=StorageDialog(path,choices,picker,new TextBox(),new CheckBox(),backup:true);
@@ -599,6 +1045,15 @@ public sealed partial class MainWindow
             throw new InvalidDataException("Independent backups lost access to a connected chat");
         _pendingSpaces.Clear();
         _folders.Clear();
+        UpdateSpaceLabel();
+        if(SpaceLabel.Text!=T("Режим облака") ||
+            !Equals(ToolTipService.GetToolTip(SpaceButton),T("Файлы останутся видны на ПК. Для скачивания при открытии нужны интернет и запущенный NoTFS.")))
+            throw new InvalidDataException("Missing on-demand explanation");
+        picker=new ComboBox();
+        storage=StorageDialog(path,choices,picker,new TextBox(),new CheckBox());
+        picker.SelectedIndex=3;
+        if(picker.SelectedItem is not ComboBoxItem {IsEnabled:true,Tag:Target {Id:-7}} || !storage.IsPrimaryButtonEnabled)
+            throw new InvalidDataException("Stopped folder still blocks its chat");
         _comparisonFolder=path;
         _backupsOnly=false;
         UpdateAccount();
@@ -607,8 +1062,13 @@ public sealed partial class MainWindow
            SectionHint.Text!=T("Сравнение с открытым чатом. Файлы не отправляются."))
             throw new InvalidDataException("Comparison presented as an upload");
         _folders.Add(0,path);
+        _comparisonBase=path;
+        _comparison=new([],0,1797959842);
         UpdateAccount();
-        if(LocalFolderLabel.Text!=T("Синхронизация") || SyncFolderButton.Visibility!=Visibility.Visible)
+        if(ToolTipService.GetToolTip(StatusBadge) is not string status ||
+            !status.Contains(T("Полная проверка — {0}",_comparison.AuditTime!.Value.ToString("g")),StringComparison.Ordinal))
+            throw new InvalidDataException("Full content check time missing");
+        if(LocalFolderLabel.Text!=T("Синхронизация") || AddFolderButton.Visibility!=Visibility.Visible)
             throw new InvalidDataException("Cannot connect another folder during sync");
         _folders.Clear();
         ResetComparison();
@@ -619,6 +1079,13 @@ public sealed partial class MainWindow
         if(picker.Items.Count!=2 || storage.IsPrimaryButtonEnabled) throw new InvalidDataException("Create from picker");
         if(SettingsFlyout().Content is not StackPanel settings || settings.Children.Last() is not Grid {Children.Count:2})
             throw new InvalidDataException("Settings need visible actions without scrolling");
+        if(settings.Children[0] is not Grid header || header.Children[1] is not StackPanel tools ||
+            tools.Children[0] is not Button openExplorer || !Equals(openExplorer.Content,T("Проводник…")))
+            throw new InvalidDataException("Explorer settings inaccessible after login");
+        header.Measure(new Size(368,double.PositiveInfinity));
+        header.Arrange(new Rect(0,0,368,header.DesiredSize.Height));
+        if(header.ColumnDefinitions[0].ActualWidth<80 || header.DesiredSize.Height>48)
+            throw new InvalidDataException($"Settings title overflow {header.DesiredSize} {Locale.Codes[Locale.Current]}");
         var mode=settings.Children.OfType<ComboBox>().Last();
         foreach(var index in Enumerable.Range(0,Modes.Length))
         {
@@ -651,11 +1118,12 @@ public sealed partial class MainWindow
             var bounds = BoundsOf(element);
             return bounds.Top + bounds.Height / 2;
         }
+        Match("folder button", CenterY(FilesHeading), CenterY(AddFolderButton));
         Match("chat title", CenterY(FilesHeading), CenterY(TargetPicker));
         Match("chat icon", CenterY(TargetGlyph), CenterY(TargetTitle));
         Match("left rail", BoundsOf(Sidebar).Left, BoundsOf(SidebarChats).Left);
         var previous=BoundsOf(SidebarChats);
-        foreach(var button in new[]{SyncFolderButton,TreeButton,SpaceButton,DriveFolderButton,ManagerSettings})
+        foreach(var button in new[]{SpaceButton,DriveFolderButton,ManagerSettings})
         {
             var bounds=BoundsOf(button);
             Match(button.Name+" left",bounds.Left,BoundsOf(SidebarChats).Left);

@@ -8,7 +8,7 @@ NoTFS connects a folder on your PC to **Saved Messages**, a group you administer
 
 **Windows 11 x64 and ARM64 · NoTFS 0.7.5 · Apache-2.0**
 
-[Download MSI or ZIP](https://github.com/AkumaHacai/NoTelegram-file-sync/releases/latest) · [Get started](#get-started) · [Schedule](#schedule-sync-and-backups) · [Proxy](#connect-through-a-proxy) · [Restore a backup](#restore-a-backup) · [Test results](docs/status.md) · [Roadmap](ROADMAP.md)
+[Download MSI or ZIP](https://github.com/AkumaHacai/NoTelegram-file-sync/releases/latest) · [Get started](#get-started) · [Schedule](#file-versions-and-full-backups) · [Proxy](#connect-through-a-proxy) · [Restore a backup](#restore-a-backup) · [Test results](docs/status.md) · [Roadmap](ROADMAP.md)
 
 **[What’s new in 0.7.5](https://github.com/AkumaHacai/NoTelegram-file-sync/releases/tag/v0.7.5)** · Restore selected folders to a drive you choose. Temporary downloads use the same location. NoTFS can also find a working Telegram connection automatically.
 
@@ -23,28 +23,25 @@ NoTFS connects a folder on your PC to **Saved Messages**, a group you administer
 1. **Install.** Choose x64 for Intel or AMD, ARM64 for Windows on Arm. The builds are unsigned. Compare the downloaded file’s SHA-256 with `SHA256SUMS.txt` from the same release. Run the MSI or extract the entire portable ZIP and open `TfsDesktop.exe`. No compiler is needed.
 2. **Connect your account.** Get your [Telegram API ID and API hash](https://core.telegram.org/api/obtaining_api_id). Select **Log in to Telegram**, enter both values and choose **Continue login**. If you need a [proxy](#connect-through-a-proxy), set it up first. On your phone, open Telegram → **Settings → Devices**, scan the QR code and enter your two-step verification password if prompted. Keep these details private.
 3. **Try one file.** Select **Saved Messages → Upload** and send a copy of a text file. Search by name and press Enter. Choose **Download**, save to a different directory and compare the contents.
-4. **Try a folder.** Choose **Connect folder**, select a small test folder and confirm the chat. **Compare with PC** shows differences without uploading. For a separate destination, use **+ → Create private chat**. Check the recipient before confirming any transfer.
+4. **Try a folder.** Choose **+ → Add folder** next to Chats, select a small test folder and confirm the destination. **Compare with PC** shows differences without uploading. The search icon lets you find a chat or choose **Create private chat**.
 
 **Missing a destination?** You must be a non-anonymous owner or administrator and send as yourself. A private channel also needs posting rights, message signatures and author profiles enabled. Chats with auto-delete or protected content are unavailable. [Details in Russian](docs/desktop.md#выбор-и-создание-чата)
 
 Closing the window keeps the Telegram session. Choose **Log out** to end it and **Forget saved settings** to remove saved API parameters. You can also revoke the session in the official Telegram app under **Settings → Devices**. [Data and privacy](PRIVACY.md)
 
-## Schedule sync and backups
+**Groups with topics.** Choose a topic explicitly, including General. Use **Topics** to switch. Select the same topic when restoring files.
 
-Open **Settings → Schedule**. To use the same folder for both jobs, add it twice.
+**Delete one folder.** Right-click the chat or a synced file, choose **Delete folder from chat** and review the folder and versions. After confirmation your messages for that folder disappear for everyone in the chat. Local files and encrypted backups stay in place.
 
-| Job | Example for Documents | Result |
-| --- | --- | --- |
-| **Add folder sync** | **Selected weekdays** · Mon–Fri at 09:30 | Upload new and changed files. |
-| **Add backup** | **Every day** at 21:00 | Create a full encrypted snapshot with its own recovery key. |
+## File versions and full backups
 
-Choose the folder and destination, check the next run in Windows local time and select **Schedule**. To change the time, select the job and choose **Edit → Apply**. Running a manual sync leaves the next scheduled time unchanged.
+NoTFS uploads the folder once, then watches for saves. A change to the contents creates a new version. Several rapid writes from an editor can produce one version. Right-click a file and open **Version history** to see earlier versions.
 
-Keep NoTFS open and signed in. After sleep or a restart, each overdue job runs once when you return to the same account. Jobs run one at a time. If both are due together, the backup goes first. Removing a sync job disconnects its folder and leaves the files in place.
+For a full encrypted backup, open **Sync → Folder settings → Set up full backup**. The folder, chat and topic are already selected. Choose the time, for example 21:00 every day, choose where to keep the key and select **Schedule**. Turning off that schedule keeps file sync and existing backups.
 
-![Set Documents to sync Monday through Friday at 09:30 and keep its encrypted daily backup at 21:00.](brand/folder-schedule.gif)
+Keep NoTFS open and signed in. Select **Reconnect when I sign in to NoTFS** to resume watching at sign-in. Missed backups run once when you return. Older timed sync jobs keep their schedule until you enable **Save versions when files change** in the folder settings.
 
-Open **Settings → Schedule → Job history** to see why a run stopped, which files were skipped and when the next attempt is due. Select **Retry** to check an interrupted sync or recurring folder backup. [How retries work](CHANGELOG.md#074--job-history-and-retries)
+Open **Settings → My folders → Job history** to see why a run stopped, which files were skipped and when the next attempt is due. Select **Retry** to check an interrupted sync or recurring folder backup. [How retries work](CHANGELOG.md#074--job-history-and-retries)
 
 After a minute without progress, NoTFS stops the transfer attempt. Temporary connection failures can trigger three retries with delays of 1, 5 and 15 minutes. Keep NoTFS open. If you quit during a transfer, sign in again and select **Retry**.
 
@@ -73,20 +70,20 @@ Windows protects the saved settings for your user account. NoTFS leaves Telegram
 
 | Goal | Command | What happens |
 | --- | --- | --- |
-| Keep originals | **Connect folder** | New and changed files go to Telegram while the app runs. Deletions do not propagate. |
-| Free space on NTFS | **Save disk space → Choose folder… → Upload and free space** | Verified files stay visible in the same folder. Windows downloads the whole file on first read. |
+| Keep originals | **+ → Add folder** | New and changed files go to Telegram while the app runs. Deletions do not propagate. |
+| Free space on NTFS | **Cloud mode → Choose folder… → Upload and free space** | Verified files stay visible in the same folder. Windows downloads the whole file on first read. |
 | Undo a saved change | Right-click the document in NoTFS → **Version history** | **Download a copy** keeps your current file. **Restore** publishes the old contents as a new version. |
 | Keep an encrypted snapshot | **Backups → Back up** | Select a local folder, review exclusions and create a one-time or scheduled backup. Originals stay on disk. |
 
-![Choose Save disk space, select a folder, check the chat and confirm. Opening a file in Explorer downloads it.](brand/files-on-demand.gif)
+![Choose Cloud mode, select a folder, check the chat and confirm. Opening a file in Explorer downloads it.](brand/files-on-demand.gif)
 
 *NoTFS downloads each uploaded file again and compares it with the original before freeing space. Keep the app running for on-demand downloads. A preview or a search indexer can trigger a full download.*
 
-**Does Connect folder download the whole chat?** No. The default is **Upload only**. NoTFS can display a list of documents from the whole chat. To receive files, select **Download this folder’s files from Saved Messages** when connecting or under **Settings → File settings → Folder sync**. This can fetch older and new documents from your own NoTFS folder of the same name. Ordinary chat attachments are skipped. Existing local files are preserved. NoTFS checks free space before downloading a batch. If a send confirmation is missing, it may temporarily fetch the matching file to verify delivery.
+**Does Add folder download the whole chat?** No. The default is **Upload only**. NoTFS can display a list of documents from the whole chat. To receive files, select **Download this folder’s files from Saved Messages** when connecting or under **Settings → File settings → Sync**. This can fetch older and new documents from your own NoTFS folder of the same name. Ordinary chat attachments are skipped. Existing local files are preserved. NoTFS checks free space before downloading a batch. If a send confirmation is missing, it may temporarily fetch the matching file to verify delivery.
 
-**Sync limits.** One active folder per chat. Groups, channels and schedules from older builds start in upload-only mode. Only Saved Messages supports downloads through folder sync. Folders without a schedule use the shared timer, set to one minute by default, and need reconnecting after you close the app. Scheduled folders and space-saving folders reconnect when you sign back in to the same account. Changes from another PC do not automatically appear in space-saving folders.
+**Sync limits.** Each regular chat or individual topic supports one active folder. Group and channel sync only uploads files. NoTFS also checks for missed changes every minute by default. Cloud mode does not automatically pull edits made on another PC.
 
-**Free up space or disconnect.** To reclaim space again, choose **Cloud connected → Keep files online only… → Free up space**. Delete can lose unsent edits. To stop using on-demand files, choose **Cloud connected → Disconnect folder → Download and disconnect**. Wait for completion and open the local copies before uninstalling. Verification and rehydration use network traffic.
+**Free up space or disconnect.** To reclaim space again, choose **Cloud connected → Free up space on this PC… → Free up space**. Delete can lose unsent edits. To stop using on-demand files, choose **Cloud connected → Turn off cloud mode → Download and disconnect**. Wait for completion and open the local copies before uninstalling. Verification and rehydration use network traffic.
 
 **Large files.** Direct uploads are limited to 1.99 GB, or 3.99 GB with Premium. Folder sync automatically splits larger files. Keep every `.tfschunk` and the `.tfsjoin` catalog in the original chat. NoTFS checks the parts and the reconstructed file.
 
@@ -98,13 +95,13 @@ Right-click a versioned file in NoTFS and choose **Version history**. In the exa
 
 ## Restore folders on a new PC
 
-Sign in, choose **Restore folders** and select the chat and author. Recovery needs the original messages with their recorded paths. Empty directories are omitted. Edits to the restored copy stay local.
+Sign in, choose **+ → Download folder from Telegram** and select the chat and author. Recovery needs the original messages with their recorded paths. Regular sync records empty files and directories. Update NoTFS on both computers before restoring them. Older versions can show the previous contents of a file that has since been cleared. Edits to the restored copy stay local.
 
 Select the folders you want and click **Choose folder…**. For example, restoring Photos to `D:\Transfer` creates `D:\Transfer\Photos`. **Download to this PC** saves regular files. Temporary files and the Telegram download cache use the selected folder too. If interrupted, repeat the selection to skip verified copies and keep local edits. For on-demand downloads, choose **Open on demand** on NTFS.
 
 Folders already connected in 0.7.4 stay in their original locations.
 
-Optional **Settings → Add to File Explorer** adds a sidebar entry and a **Sync with NoTFS** context menu command. Edits made in the sidebar’s document browser stay on your PC. Use the connected folder to send changes.
+Connecting a folder adds a shortcut under NoTFS in the File Explorer navigation pane. Editing through a shortcut changes the original files. In **Settings → File Explorer…**, you can hide the sidebar entry, show group and channel documents or enable the context menu. In Windows 11, choose **Show more options → NoTFS** to send a file, sync a folder or create a backup. Edits in the document browser stay on your PC.
 
 To browse Saved Messages in Explorer, separately enable **Show Saved Messages documents in File Explorer** under Folder sync. It is off by default. Icons show logical file sizes. Any app that reads a file can trigger a full download. Turning the option off keeps local copies.
 

@@ -5,6 +5,7 @@ namespace TfsDesktop;
 
 internal sealed record TreeItem(long Author,long Id,string Name,long Size,long Date,string? Tree,long Root,long Parent,string Digest,string Token)
 {
+    internal bool DirectoryEntry => Size==0 && Name==DriveFile.DirectoryMarker;
     internal bool Restricted => (Tree ?? Name).Split('/').Any(DriveLink.RequiresConfirmation);
 }
 internal sealed record TreePage(TreeItem[] Files,long? Next);
@@ -20,7 +21,7 @@ internal sealed record TreePlan(long Chat,long Author,TreeItem[] Files)
             Dictionary<string,TreeItem> latest=new(StringComparer.OrdinalIgnoreCase);
             foreach(var item in group.OrderBy(f=>f.Id))
             {
-                if(item.Author<=0 || item.Id<=0 || item.Size<=0 || item.Date<=0 || item.Date>=253402300800 ||
+                if(item.Author<=0 || item.Id<=0 || item.Size<0 || item.Size==0 && item.Digest!=DriveFile.EmptyDigest || item.Date<=0 || item.Date>=253402300800 ||
                    item.Token.Length!=64 || !item.Token.All(char.IsAsciiHexDigit) ||
                    item.Digest.Length!=64 || !item.Digest.All(char.IsAsciiHexDigit)) throw new InvalidDataException();
                 var path=item.Tree;
@@ -185,6 +186,7 @@ internal sealed class RecoveryTree : IDisposable
     private void Project(TreeItem item)
     {
             using var branch=new Branch(Root,item);
+            if(item.DirectoryEntry) return;
             var dir=branch.DirectoryPath;
             string target=Path.Combine(dir,item.Name);
             if(Path.Exists(target))
@@ -193,6 +195,11 @@ internal sealed class RecoveryTree : IDisposable
                 // A local editor may have replaced this file. Never overwrite it.
                 var state=CloudNative.Inspect(target);
                 if(state.Identity!=null && state.Identity!=item.Token.ToUpperInvariant()) throw new IOException();
+                return;
+            }
+            if(item.Size==0)
+            {
+                using var empty=File.Open(target,FileMode.CreateNew,FileAccess.Write,FileShare.None);
                 return;
             }
             CloudNative.Create(dir,item.Name,item.Token.ToUpperInvariant(),item.Size,item.Date);
@@ -205,6 +212,7 @@ internal sealed class RecoveryTree : IDisposable
         {
             TransferJob.Current.Value?.Token.ThrowIfCancellationRequested();
             using var branch=new Branch(Root,file);
+            if(file.DirectoryEntry || file.Size==0) {progress.Report(++done);continue;}
             var path=Path.Combine(branch.DirectoryPath,file.Name);
             var state=CloudNative.Inspect(path);
             if(state.Offline)

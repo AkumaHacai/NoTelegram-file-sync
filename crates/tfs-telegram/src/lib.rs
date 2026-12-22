@@ -14,8 +14,12 @@ pub use desktop::Desktop;
 mod probe;
 mod protocol;
 mod target;
+mod topics;
 pub mod transfer;
-pub use drive::{DriveFile, DrivePage, FREE_LIMIT, PREMIUM_LIMIT, UsedChats};
+pub use drive::{
+    DriveFile, DrivePage, FREE_LIMIT, PREMIUM_LIMIT, RemovalDocument, RemovalHistory, RemovalPart,
+    UsedChats,
+};
 pub use probe::RangeSample;
 pub use protocol::connection::Proxy;
 pub use protocol::{SyncStop, stops_sync};
@@ -41,6 +45,7 @@ pub struct Session {
     user: i64,
     saved: i64,
     drive_chat: i64,
+    topics: topics::TopicBook,
     cache: PathBuf,
     // Keep private-chat markers and receipts bound to the profile even while
     // TDLib writes document bytes into a destination-local cache.
@@ -179,6 +184,7 @@ impl Session {
                 user,
                 saved,
                 drive_chat: saved,
+                topics: topics::TopicBook::open(&cache, user),
                 cache,
                 recovery_cache: None,
                 sent_files: Default::default(),

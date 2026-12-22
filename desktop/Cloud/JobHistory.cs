@@ -35,7 +35,7 @@ internal sealed record JobBinding(string Key,JobKind Kind,string Folder,string D
             JsonSerializer.SerializeToUtf8Bytes(new {binding,revision});
         var key=Convert.ToHexString(SHA256.HashData(bytes));
         var leaf=Path.GetFileName(Path.TrimEndingDirectorySeparator(source));
-        return new(key,kind,DriveClient.Display(leaf,128),DriveClient.Display(target.Title,128),target.Id==0);
+        return new(key,kind,DriveClient.Display(leaf,128),target.DisplayName(128),target.Id==0);
     }
 }
 

@@ -40,6 +40,7 @@ public sealed partial class MainWindow : Window
     public MainWindow()
     {
         InitializeComponent();
+        BrandVersion.Text=$"v{Updates.Current}";
         AppWindow.SetIcon(Path.Combine(AppContext.BaseDirectory, "Brand", "NoTFS.ico"));
         App.Record("Main window XAML ready");
         ExtendsContentIntoTitleBar = true;
@@ -61,13 +62,14 @@ public sealed partial class MainWindow : Window
         AppWindow.Closing += async (_, e) =>
         {
             if (_authenticating) { AbortAuthentication(); return; }
-            if (!_busy && !_transfers.Active && _spaces.Count==0 && _trees.Count==0 && _catalogs.Count==0 && _writingWaits is not {IsCompleted:false}) return;
+            if (!_busy && !_transfers.Active && _spaces.Count==0 && _trees.Count==0 && _catalogs.Count==0 &&
+                _writingWaits is not {IsCompleted:false} && _shortcutWork.IsCompleted) return;
             e.Cancel = true;
             if(_busy || _transfers.Active) { Notify("Дождитесь окончания операции перед закрытием окна.", InfoBarSeverity.Warning); return; }
             await Run("Завершаем операции с папкой…",StopProviders);
             DispatcherQueue.TryEnqueue(Close);
         };
-        Closed += (_, _) => { _dismissStatus.Stop(); StopSync(all:true); foreach(var space in _spaces.Values) space.Dispose(); foreach(var tree in _trees.Values) tree.Dispose(); _client?.Dispose(); };
+        Closed += (_, _) => { _explorerReady=false; _dismissStatus.Stop(); StopSync(all:true); foreach(var space in _spaces.Values) space.Dispose(); foreach(var tree in _trees.Values) tree.Dispose(); _client?.Dispose(); };
         Closed += (_, _) => _updateLifetime.Cancel();
         _transfers.Changed+=RenderQueue;
         _transfers.Changed+=FinishWaits;
@@ -121,8 +123,8 @@ public sealed partial class MainWindow : Window
     // Local search, tabs, scrolling, selection and settings stay interactive.
     private void SetTransferControls(bool running)
     {
-        foreach(var button in new Button[]{LogoutButton,UploadButton,BackupButton,SyncFolderButton,SpaceButton,
-            DriveFolderButton,LocalFolderButton,TreeButton,RefreshButton,SaveButton,OpenButton})
+        foreach(var button in new Button[]{LogoutButton,UploadButton,BackupButton,AddFolderButton,SpaceButton,
+            DriveFolderButton,LocalFolderButton,TopicButton,RefreshButton,SaveButton,OpenButton})
             button.IsEnabled=!running;
         TargetPicker.IsEnabled=!running;
         if(!running)
@@ -177,7 +179,6 @@ public sealed partial class MainWindow : Window
         SettingsHelp.Text = T(env ? "Параметры API заданы в окружении." :
             saved ? "Параметры защищены Windows. Для замены удалите сохранённые." :
             "Получите API ID и API Hash на my.telegram.org в разделе API development tools. Храните их в тайне.");
-        ExplorerButton.Content=T(ExplorerIntegration.Installed ? "Убрать из Проводника" : "Добавить в Проводник");
         InputFields.Visibility = VisibleIf(!env && !saved);
         Forget.Visibility = VisibleIf(saved);
     }
@@ -244,7 +245,7 @@ public sealed partial class MainWindow : Window
                 if(!dispatcher.TryEnqueue(()=>
                 {
                     var target=_targets.FirstOrDefault(t=>t.Id==chat);
-                    ready.SetResult(_transfers.Observe(chat,target==null?$"{T(TreeTitle)} (ID {chat})":TargetLabel(target),
+                    ready.SetResult(_transfers.Observe(chat,target==null?CurrentChatLabel(chat):TargetLabel(target),
                         WithName(sending?"Отправляется":"Скачать",DriveClient.Display(name))));
                 })) ready.SetCanceled();
                 return ready.Task;
@@ -302,6 +303,11 @@ public sealed partial class MainWindow : Window
             finally { await LoadSyncRules(); }
             await ResumeWaits();
         });
+        if(_session!=null)
+        {
+            _explorerReady=true;
+            await RefreshExplorerFolders(force:true);
+        }
         if(_session is {CleanupPending:true})
             Notify("Остались временные копии файлов. NoTFS повторит очистку при следующем входе.",InfoBarSeverity.Warning);
         if(_session!=null && !Client.DirectoryLoaded) _=WarmDirectory(Client);
@@ -448,17 +454,18 @@ public sealed partial class MainWindow : Window
         await PresentPage(page, append, query, resetSearch);
     }
 
-    private async Task PresentPage(Listing page, bool append, string query, bool resetSearch = false, string[]? paths = null)
+    private async Task PresentPage(Listing page, bool append, string query, bool resetSearch = false, string[]? paths = null, Listing? first=null)
     {
         var target=_destination;
-        if(!append && query.Length==0) CacheFirstPage(target.Id,new([..page.Files],page.Next));
+        var cache=first??page;
+        if(!append && query.Length==0) CacheFirstPage(target.Id,new([..cache.Files],cache.Next));
         _query = query;
-        if (!append) { _files.Clear(); _fileScroll?.ChangeView(null,0,null,true); }
+        if (!append) { _files.Clear(); if(first==null) _fileScroll?.ChangeView(null,0,null,true); }
         var seen = _files.Select(x => x.Id).ToHashSet();
         _files.AddRange(page.Files.Where(x => seen.Add(x.Id)));
         _next = page.Next;
         if (resetSearch) Search.Text = "";
-        Filter();
+        Filter(keepPosition:first!=null);
         if (_comparisonFolder!=null) await UpdateComparison(paths);
         if (_destination.Id!=target.Id) return;
         if (!append && _space is {} cloud) await PrimeStates(cloud);
@@ -466,7 +473,7 @@ public sealed partial class MainWindow : Window
             _=IndexFiles(target,page.Files);
     }
 
-    private void Filter()
+    private void Filter(bool keepPosition=false)
     {
         string query = Search.Text.Trim();
         bool submitted = query == _query;
@@ -488,15 +495,22 @@ public sealed partial class MainWindow : Window
             _visibleChat = _destination.Id;
             _visibleLanguage = Locale.Current;
             var selected=Selected;
+            DriveFile? anchor=keepPosition && Files.ItemsPanelRoot is ItemsStackPanel panel &&
+                panel.FirstVisibleIndex>=0 && panel.FirstVisibleIndex<Files.Items.Count
+                ? Files.Items[panel.FirstVisibleIndex] as DriveFile : null;
             Files.ItemsSource = new ObservableCollection<DriveFile>(matches);
             if(selected!=null) Files.SelectedItem=matches.FirstOrDefault(x=>x.Id==selected.Id && x.Name==selected.Name);
+            if(anchor!=null && matches.FirstOrDefault(f=>f.Id==anchor.Id && f.Name==anchor.Name) is {} row)
+                Files.ScrollIntoView(row,ScrollIntoViewAlignment.Leading);
         }
         if(submitted && _next.HasValue) QueueNextPage();
         Empty.Visibility = VisibleIf(matches.Count == 0);
         Empty.Text = T(!DestinationActive ? AccessChanged : !submitted ? "Нажмите Enter для поиска во всём чате." :
             query.Length > 0 && !_next.HasValue ? "Совпадений нет." :
             _next.HasValue ? "Загружаем ещё…" : _backupsOnly ? "Копий пока нет. Нажмите «Создать копию»." : "Перетащите файлы сюда.");
-        FileCount.Text = T("Показано {0} из {1}",matches.Count,rows.Count);
+        int local=matches.Count(f=>f.LocalOnly);
+        FileCount.Text=local>0 ? T(_next.HasValue?"В списке {0}, на ПК {1}, есть ещё":"В списке {0}, на ПК {1}",matches.Count,local) :
+            T(Listing.CountLabel(matches.Count,rows.Count,_next.HasValue),matches.Count,rows.Count);
         UpdateFileActions();
     }
 
@@ -630,8 +644,7 @@ public sealed partial class MainWindow : Window
             if(approved is not {} chat) break;
             var body=new StackPanel{Spacing=10};
             body.Children.Add(Note(T("После сохранения NoTFS может отправить этот файл в другой чат.")));
-            var other=_targets.Find(t=>t.Id==chat);
-            body.Children.Add(Note((other==null?"":TargetLabel(other)+" ")+$"(ID {chat})",true));
+            body.Children.Add(Note(CurrentChatLabel(chat),true));
             body.Children.Add(PathText(path));
             var warning=FolderDialog("Сохранить в подключённую папку?",body,"Сохранить здесь");
             warning.SecondaryButtonText=T("Выбрать другую папку");
@@ -651,7 +664,7 @@ public sealed partial class MainWindow : Window
 
     private void OnDragOver(object sender, DragEventArgs e)
     {
-        e.AcceptedOperation = !_busy && e.DataView.Contains(StandardDataFormats.StorageItems)
+        e.AcceptedOperation = !_busy && _destination.CanWrite && e.DataView.Contains(StandardDataFormats.StorageItems)
             ? DataPackageOperation.Copy : DataPackageOperation.None;
         e.Handled = true;
     }
@@ -676,10 +689,11 @@ public sealed partial class MainWindow : Window
         await ConfirmUpload(await picker.PickMultipleFilesAsync());
     });
 
-    private async Task ConfirmUpload(IReadOnlyList<IStorageItem> items)
+    private async Task ConfirmUpload(IReadOnlyList<IStorageItem> items,bool chooseChat=false)
     {
         if (items.Count == 0 || _session is null) return;
-        if (!DestinationActive) throw new InvalidOperationException(AccessChanged);
+        if (!chooseChat && !DestinationActive) throw new InvalidOperationException(AccessChanged);
+        if (!chooseChat && !_destination.CanWrite) throw new InvalidOperationException(_destination.Closed?ClosedTopic:TopicRequired);
         if (items.Any(x => x is not StorageFile || !Path.IsPathFullyQualified(x.Path)))
             throw new InvalidOperationException("Выберите файлы или одну папку.");
         var paths = items.Select(x => x.Path).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
@@ -694,18 +708,35 @@ public sealed partial class MainWindow : Window
                 throw new InvalidOperationException(T("Файл {0} превышает лимит {1}.",Path.GetFileName(path), DriveFile.Bytes(_session.Limit))+
                     " "+T("Для отправки по частям используйте синхронизацию папки."));
         }
-        var target=_destination;
-        var names = new ListView { MaxHeight = 170, SelectionMode = ListViewSelectionMode.None,
-            ItemsSource = paths.Select(p => DriveClient.Display(p, 500)).ToArray() };
-        var detail = new TextBlock { TextWrapping = TextWrapping.Wrap, Text =
-            Destination(_destination) + "\n" + T("Имена и файлы будут доступны Telegram и участникам чата.") };
-        var box = new StackPanel { Spacing = 14 };
-        box.Children.Add(detail);
-        box.Children.Add(names);
-        var dialog = new ContentDialog { XamlRoot = PageRoot.XamlRoot, FlowDirection=Manager.FlowDirection, Title = T("Отправить файлы ({0})?",paths.Count),
-            Content = box, PrimaryButtonText = T("Отправить"), CloseButtonText = T("Отмена") };
-        if (await dialog.ShowAsync() != ContentDialogResult.Primary) return;
-        if(owner!=_client || target!=_destination || !await ConfirmManualSecrets(paths,target) || owner!=_client) return;
+        var active=_destination;
+        var target=active;
+        var choices=chooseChat ? (await owner.TargetsAsync(refresh:true)).ToList() : null;
+        while(true)
+        {
+            if(owner!=_client || active!=_destination || _session==null || _stopping) return;
+            var picker=new ComboBox();
+            var dialog=UploadConfirmation(paths,target,choices,picker);
+            Progress.Visibility=Visibility.Collapsed;
+            if(await dialog.ShowAsync()!=ContentDialogResult.Primary) return;
+            Progress.Visibility=Visibility.Visible;
+            if(choices==null) break;
+            if(picker.SelectedItem is not ComboBoxItem {IsEnabled:true,Tag:Target selected}) return;
+            if(selected.WholeForum)
+            {
+                if(await PickTopic(selected) is not {} topic) continue;
+                choices.RemoveAll(item=>item.Id==topic.Id);
+                choices.Add(topic);
+                target=topic;
+                continue; // Confirm the specific topic and file together.
+            }
+            if(!selected.CanWrite) throw new InvalidOperationException(AccessChanged);
+            target=selected.TopicId>0 ? await owner.VerifyTopic(selected,writing:true) : selected;
+            if(!target.SameDestination(selected) || !target.CanWrite) throw new InvalidOperationException(AccessChanged);
+            break;
+        }
+        if(owner!=_client || active!=_destination || !await ConfirmManualSecrets(paths,target) || owner!=_client ||
+            active!=_destination || _session==null || _stopping) return;
+        if(chooseChat) UseStorage(target);
         foreach(string path in paths)
         {
             var info=new FileInfo(path);
@@ -757,6 +788,7 @@ public sealed partial class MainWindow : Window
         File.Delete(TreeAutoStart);
         await SettingsStore.Folders(Test).Pause();
         await StopProviders();
+        await RefreshExplorerFolders(force:true,clear:true);
         StopSync(all:true);
         _pendingSpaces.Clear();
         bool confirmed=true;
@@ -826,9 +858,6 @@ public sealed partial class MainWindow : Window
 
     internal void CheckLayout()
     {
-        if (IconInk(Microsoft.UI.Colors.Yellow).Color != Microsoft.UI.Colors.Black ||
-            IconInk(Microsoft.UI.Colors.Navy).Color != Microsoft.UI.Colors.White)
-            throw new InvalidDataException("Incorrect title bar icon contrast");
         if (AppWindow.Presenter is not OverlappedPresenter {IsResizable:false, IsMaximizable:false})
             throw new InvalidOperationException("Window should be fixed");
         foreach(var theme in new[]{ElementTheme.Light,ElementTheme.Dark})
@@ -840,7 +869,7 @@ public sealed partial class MainWindow : Window
                 BrandTile.Fill is not Microsoft.UI.Xaml.Media.SolidColorBrush tile ||
                 BrandFolder.Stroke is not Microsoft.UI.Xaml.Media.SolidColorBrush glyph ||
                 BrandArrows.Stroke is not Microsoft.UI.Xaml.Media.SolidColorBrush arrows ||
-                glyph.Color != IconInk(tile.Color).Color || glyph.Color != arrows.Color)
+                glyph.Color != Microsoft.UI.Colors.White || arrows.Color != Microsoft.UI.Colors.White)
                 throw new InvalidDataException($"Invalid title bar icon in {theme} theme");
             App.Record($"Title bar icon {theme}: {tile.Color} / {glyph.Color}");
             for (int language=0; language<Locale.Codes.Length; language++)
@@ -850,6 +879,7 @@ public sealed partial class MainWindow : Window
             }
         }
         PageRoot.RequestedTheme=ElementTheme.Default;
+        CheckSaveDispatch();
         StartPreview();
         PrepareTargets(TargetPicker,EventArgs.Empty);
         TargetSearch.Text="  STUDIO ";
@@ -876,7 +906,7 @@ public sealed partial class MainWindow : Window
         PageRoot.UpdateLayout();
         CheckAxes();
         CheckBackupActions();
-        foreach (var item in new FrameworkElement[] { Manager, Search, RefreshButton, TargetPicker, SyncFolderButton, Files, SaveButton, OpenButton })
+        foreach (var item in new FrameworkElement[] { Manager, Search, RefreshButton, TargetPicker, AddFolderButton, Files, SaveButton, OpenButton })
         {
             var origin = item.TransformToVisual(PageRoot).TransformPoint(new Windows.Foundation.Point());
             App.Record($"{item.Name} x={origin.X} width={item.ActualWidth} viewport={PageRoot.ActualWidth}");
@@ -884,6 +914,7 @@ public sealed partial class MainWindow : Window
             if (item.ActualWidth < 1 || item.ActualHeight < 1 || Math.Min(origin.X,end.X) < -1 || Math.Max(origin.X,end.X)>PageRoot.ActualWidth+1 || end.Y>PageRoot.ActualHeight+1)
                 throw new InvalidOperationException($"Layout clipped: {item.Name}");
         }
+        CheckListingRefresh();
         CheckLoadingGeometry();
     }
 }

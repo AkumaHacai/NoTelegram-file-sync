@@ -24,6 +24,19 @@ pub(super) use staging::{backup_scratch, cleanup as cleanup_staging};
 #[cfg(test)]
 mod tests;
 
+// Logical zero-length leaf in a verified catalog. Never materialize it on disk.
+pub(super) const EMPTY_DIR: &str = "NoTFS-empty-directory.tfsdir";
+
+fn reserved_leaf(path: &str) -> bool {
+    path.rsplit('/')
+        .next()
+        .is_some_and(|leaf| leaf.eq_ignore_ascii_case(EMPTY_DIR))
+}
+
+fn directory_entry(path: &str, size: u64) -> bool {
+    size == 0 && path.rsplit('/').next() == Some(EMPTY_DIR)
+}
+
 const MAX_ENTRIES: usize = 100_000;
 const MAX_CAPTION: usize = 1024;
 const PREFIX: &str = "#TFS1 ";
@@ -222,11 +235,15 @@ struct Index {
     outbound_only: bool,
     #[serde(default)]
     deferred: bool,
+    #[serde(default)]
+    last_audit: u64,
     records: BTreeMap<String, Record>,
 }
 
 #[derive(Deserialize, Serialize, PartialEq)]
 struct Record {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    stamp: Option<(u32, u64, i64)>,
     id: i64,
     remote: String,
     local: String,
@@ -572,9 +589,62 @@ fn parse_in(root: &str, chat: i64, file: DriveFile) -> Option<Remote> {
     })
 }
 
+fn generation_path(profile: &Path, account: i64, chat: i64, label: &str) -> PathBuf {
+    let scope = key(&format!("{account}/{chat}/{label}"));
+    profile.join(format!("removed-{scope}.generation"))
+}
+
+fn generation(profile: &Path, account: i64, chat: i64, label: &str) -> Result<String> {
+    let path = generation_path(profile, account, chat, label);
+    if !path.try_exists()? {
+        return Ok(String::new());
+    }
+    let meta = fs::symlink_metadata(&path)?;
+    ensure!(
+        meta.is_file() && !unsafe_meta(&meta) && meta.len() == 64 && paths::resolve(&path)? == path,
+        TAKEN
+    );
+    let nonce = fs::read_to_string(path)?;
+    ensure!(blake3::Hash::from_hex(&nonce).is_ok(), TAKEN);
+    Ok(format!("/{nonce}"))
+}
+
+// An explicit removal retires the previous local binding and index without
+// touching a source file. Only a deliberate reconnection can claim the new one.
+pub(super) fn retire(
+    profile: &Path,
+    account: i64,
+    chat: i64,
+    label: &str,
+    nonce: &str,
+) -> Result<()> {
+    let previous = generation(profile, account, chat, label)?;
+    let next = blake3::hash(format!("{previous}/{nonce}").as_bytes());
+    let mut tmp = tempfile::NamedTempFile::new_in(profile)?;
+    tmp.write_all(next.to_string().as_bytes())?;
+    tmp.as_file().sync_all()?;
+    tmp.persist(generation_path(profile, account, chat, label))?;
+    Ok(())
+}
+
+pub(super) fn reconnect(profile: &Path, account: i64, chat: i64, folder: &Path) -> Result<Value> {
+    let root = checked_source(folder, profile, account)?;
+    let label = root.file_name().and_then(|v| v.to_str()).context(TAKEN)?;
+    let _pin = pin(&root)?;
+    super::removal::check_sync(profile, account, chat, label)?;
+    ensure!(
+        !generation(profile, account, chat, label)?.is_empty()
+            && binding(profile, account, chat, &root, true)? != Some(false),
+        TAKEN
+    );
+    Ok(json!({"ok":true}))
+}
+
 fn index_path(profile: &Path, account: i64, chat: i64, root: &Path) -> Result<PathBuf> {
+    let label = root.file_name().and_then(|v| v.to_str()).context(TAKEN)?;
+    let epoch = generation(profile, account, chat, label)?;
     let identity = key(&format!(
-        "{account}/{chat}/{}",
+        "{account}/{chat}{epoch}/{}",
         root.to_str().context("Неверный путь папки")?
     ));
     Ok(profile.join(format!("sync-v1-{identity}.json")))
@@ -595,7 +665,8 @@ fn binding(
         .file_name()
         .and_then(|n| n.to_str())
         .context("Выберите папку")?;
-    let scope = key(&format!("{account}/{chat}/{label}"));
+    let epoch = generation(profile, account, chat, label)?;
+    let scope = key(&format!("{account}/{chat}/{label}{epoch}"));
     let path = profile.join(format!("folder-{scope}.root"));
     let identity = key(root.to_str().context("Выберите папку")?);
     if path.try_exists()? {
@@ -628,6 +699,8 @@ pub(super) fn folder_status(
     let root = checked_source(folder, profile, account)?;
     let _pin = pin(&root)?;
     let profile = paths::resolve(profile)?;
+    let name = root.file_name().and_then(|s| s.to_str()).context(TAKEN)?;
+    super::removal::check_sync(&profile, account, chat, name)?;
     if let Some(same) = binding(&profile, account, chat, &root, false)? {
         return Ok(json!({"ok":true,"state":if same {"known"} else {"conflict"}}));
     }
@@ -635,6 +708,9 @@ pub(super) fn folder_status(
         .file_name()
         .and_then(|n| n.to_str())
         .context("Выберите папку")?;
+    if !generation(&profile, account, chat, label)?.is_empty() {
+        return Ok(json!({"ok":true,"state":"removed"}));
+    }
     let folded = label.to_uppercase();
     let mut before = None;
     let mut shared = false;
@@ -909,6 +985,7 @@ pub(super) fn review(
 
 #[derive(Default)]
 struct Stats {
+    empty_dirs: Option<Vec<String>>,
     review: Option<Review>,
     unconfirmed: bool,
     issues: Vec<Value>,
@@ -1007,7 +1084,7 @@ fn retry_items(
     let mut found = BTreeMap::new();
     for relative in paths {
         tfs_telegram::transfer::check()?;
-        if !rules.sync_path(relative) {
+        if !rules.sync_path(relative) || reserved_leaf(relative) {
             stats.issue(relative, "rules");
             continue;
         }
@@ -1066,6 +1143,7 @@ fn scan(
         let _dir = pin(&path)?;
         ensure!(paths::resolve(&path)? == path, "Каталог изменился");
         let siblings = dirs.len();
+        let before = count;
         for item in fs::read_dir(&path)? {
             tfs_telegram::transfer::check()?;
             count += 1;
@@ -1143,6 +1221,10 @@ fn scan(
             } else {
                 format!("{parent}/{name}")
             };
+            if !backup && meta.is_file() && reserved_leaf(&relative) {
+                stats.skip(relative, &meta, "service", backup);
+                continue;
+            }
             if relative.split('/').count() > 64 {
                 stats.skip(relative, &meta, "depth", backup);
                 continue;
@@ -1190,6 +1272,13 @@ fn scan(
             } else {
                 stats.skip(relative, &meta, "attributes", backup);
             }
+        }
+        // Only physically empty directories count. Filtered or unreadable
+        // children must never make a directory appear empty.
+        if before == count
+            && let Some(entries) = &mut stats.empty_dirs
+        {
+            entries.push(parent);
         }
     }
     Ok(found)
@@ -1477,7 +1566,7 @@ pub(super) fn compare<'a>(
             "date":item.modified.unwrap_or_default()/1_000_000_000}),
         );
     }
-    Ok(json!({"ok":true,"entries":entries,"skipped":stats.skipped}))
+    Ok(json!({"ok":true,"entries":entries,"skipped":stats.skipped,"lastAudit":index.last_audit}))
 }
 
 #[cfg(test)]
@@ -1608,7 +1697,7 @@ fn audit_group(
 // Snapshots and interrupted transfers have no trusted live timestamp. A
 // missing timestamp is not evidence that the file has been edited. Only run
 // this preflight if these records could trigger the mass-change safeguard.
-fn compare_unstamped(root: &Path, item: &Local, record: &Record) -> Result<Option<bool>> {
+fn compare_unstamped(root: &Path, item: &Local, record: &mut Record) -> Result<Option<bool>> {
     let (parent, _pins) = destination(root, &item.relative, false)?;
     let name = item
         .relative
@@ -1623,11 +1712,14 @@ fn compare_unstamped(root: &Path, item: &Local, record: &Record) -> Result<Optio
         path.starts_with(root) && !unsafe_meta(&meta) && super::cloud::single_link(&input)?,
         "Путь изменился"
     );
-    Ok(Some(
-        meta.len() == record.size
-            && timestamp(&meta) == item.modified
-            && digest(input)? == record.local,
-    ))
+    let stamp = staging::stamp(&input);
+    let unchanged = meta.len() == record.size
+        && timestamp(&meta) == item.modified
+        && digest(input)? == record.local;
+    if unchanged {
+        record.stamp = stamp;
+    }
+    Ok(Some(unchanged))
 }
 
 fn run_progress(
@@ -1664,6 +1756,12 @@ fn run_progress(
         .and_then(|s| s.to_str())
         .context("Неверное имя папки")?;
     let _root = pin_directory(&root, imports.is_some())?;
+    super::removal::check_sync(&profile, account, chat, label)?;
+    ensure!(
+        generation(&profile, account, chat, label)?.is_empty()
+            || binding(&profile, account, chat, &root, false)? == Some(true),
+        "Эта папка удалена из Telegram. Чтобы загрузить её снова, подключите папку вручную."
+    );
     let path = index_path(&profile, account, chat, &root)?;
     let mut index = Index::load(&path)?;
     let mut journal = Journal::recover(&path, &mut index)?;
@@ -1680,7 +1778,10 @@ fn run_progress(
     } else if let Some(batch) = imports.as_deref() {
         let mut found = BTreeMap::new();
         for relative in batch.keys() {
-            if relative.split('/').count() > 64 || !relative.split('/').all(allowed) {
+            if reserved_leaf(relative)
+                || relative.split('/').count() > 64
+                || !relative.split('/').all(allowed)
+            {
                 continue;
             }
             let Ok((file, _pins)) = import_path(&root, relative) else {
@@ -1703,7 +1804,34 @@ fn run_progress(
         found
     } else {
         stats.exclusions = Some(Vec::new());
-        scan(rules, &root, &mut stats, false, |_| {})?
+        stats.empty_dirs = Some(Vec::new());
+        let mut files = scan(rules, &root, &mut stats, false, |_| {})?;
+        for dir in stats.empty_dirs.take().unwrap_or_default() {
+            if dir.is_empty()
+                && !index.records.is_empty()
+                && !index.records.contains_key(&key(EMPTY_DIR))
+            {
+                continue;
+            }
+            let relative = if dir.is_empty() {
+                EMPTY_DIR.into()
+            } else {
+                format!("{dir}/{EMPTY_DIR}")
+            };
+            if !rules.sync_path(&relative) {
+                stats.issue(&relative, "rules");
+                continue;
+            }
+            files.insert(
+                key(&relative),
+                Local {
+                    relative,
+                    size: 0,
+                    modified: Some(0),
+                },
+            );
+        }
+        files
     };
     let mut oldest_edit = None;
     let pending = local
@@ -1713,6 +1841,18 @@ fn run_progress(
     let mut busy = Vec::new();
     let mut dirty = false;
     let mut prechecked = BTreeSet::new();
+    let mut rehash = BTreeSet::new();
+    let now = std::time::SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs();
+    let complete_scan =
+        retry.is_none() && imports.is_none() && approval.is_none() && snapshot.is_none();
+    let audit = complete_scan
+        && (repair
+            || now
+                .checked_sub(index.last_audit)
+                .is_none_or(|elapsed| elapsed >= 86_400));
     if !repair && imports.is_none() {
         const MASS_EDIT: &str = "Одновременно изменились 20 или больше файлов. Проверьте папку и запустите синхронизацию вручную.";
         let mut changed = 0;
@@ -1727,7 +1867,30 @@ fn run_progress(
             if retry.is_some() && r.id > 0 {
                 oldest_edit = Some(r.id.min(oldest_edit.unwrap_or(r.id)));
             }
+            // Windows change time and file identity survive a last-write
+            // timestamp reset. A daily byte audit covers missing/weak stamps.
             if !r.conflict()
+                && r.id > 0
+                && item.size == r.size
+                && item.modified == r.modified
+                && retry.is_none()
+                && !directory_entry(&item.relative, item.size)
+                && (audit
+                    || r.stamp.is_some_and(|stamp| {
+                        let Ok((parent, _pins)) = destination(&root, &item.relative, false) else {
+                            return true;
+                        };
+                        let name = item.relative.rsplit('/').next().unwrap_or_default();
+                        files::guard(&parent.join(name))
+                            .ok()
+                            .and_then(|f| staging::stamp(&f))
+                            .is_some_and(|current| current != stamp)
+                    }))
+            {
+                rehash.insert(id.clone());
+                unstamped.push(id.clone());
+                oldest_edit = Some(r.id.min(oldest_edit.unwrap_or(r.id)));
+            } else if !r.conflict()
                 && (item.modified.is_none() || r.modified != item.modified || r.size != item.size)
             {
                 if r.modified.is_none() {
@@ -1801,6 +1964,26 @@ fn run_progress(
         "{TAKEN}"
     );
     remote.retain(|_, item| rules.sync_path(&item.relative));
+    // When receiving, an existing descendant already represents its folder.
+    // In particular, do not echo a marker after a local removal.
+    if receive && !remote.is_empty() {
+        let parents: BTreeSet<_> = remote
+            .values()
+            .flat_map(|item| {
+                item.relative
+                    .match_indices('/')
+                    .map(|(i, _)| &item.relative[..i])
+            })
+            .collect();
+        local.retain(|id, item| {
+            remote.contains_key(id)
+                || !directory_entry(&item.relative, item.size)
+                || item
+                    .relative
+                    .rsplit_once('/')
+                    .is_some_and(|(dir, _)| !parents.contains(dir))
+        });
+    }
     let mut retry_page = retry.is_some() || !stats.unreadable.is_empty();
     if !stats.unreadable.is_empty() {
         // An unreadable entry is not a missing file. Don't restore over it
@@ -1829,8 +2012,8 @@ fn run_progress(
         }
         let relative = item.relative;
         let incoming = remote.remove(&id);
-        if item.size > limit || item.size == 0 {
-            stats.skipped += 1;
+        if item.size > limit {
+            stats.issue(&relative, "size");
             retry_page |= incoming.is_some();
             continue;
         }
@@ -1851,7 +2034,7 @@ fn run_progress(
         }
         if let Some(record) = old
             && imports.is_none()
-            && (retry.is_none() || prechecked.contains(&id))
+            && ((retry.is_none() && !rehash.contains(&id)) || prechecked.contains(&id))
             && (!repair || approval.is_some())
             && newer.is_none()
             && item.modified.is_some()
@@ -1872,9 +2055,24 @@ fn run_progress(
             })
         };
         let Ok((file, _pins)) = candidate else {
-            stats.skipped += 1;
+            stats.issue(&relative, "read");
             retry_page |= newer.is_some();
             continue;
+        };
+        let is_dir = directory_entry(&relative, item.size);
+        let marker;
+        let file = if is_dir {
+            ensure!(retry.is_none() && imports.is_none(), "Служебное имя NoTFS");
+            let parent = file.parent().context("Нет папки")?;
+            if fs::read_dir(parent)?.next().transpose()?.is_some() {
+                continue;
+            }
+            marker = tempfile::tempdir_in(&profile)?;
+            let empty = marker.path().join(EMPTY_DIR);
+            File::create_new(&empty)?;
+            empty
+        } else {
+            file
         };
         let meta = match fs::symlink_metadata(&file) {
             Ok(meta) => meta,
@@ -1884,14 +2082,19 @@ fn run_progress(
                 continue;
             }
         };
-        if !meta.is_file()
-            || unsafe_meta(&meta)
-            || meta.len() == 0
-            || meta.len() > limit
-            || PREFIX.len() + 66 + label.encode_utf16().count() + relative.encode_utf16().count()
-                > MAX_CAPTION
+        let reason = if !meta.is_file() || unsafe_meta(&meta) {
+            Some("read")
+        } else if meta.len() > limit {
+            Some("size")
+        } else if PREFIX.len() + 66 + label.encode_utf16().count() + relative.encode_utf16().count()
+            > MAX_CAPTION
         {
-            stats.skipped += 1;
+            Some("path")
+        } else {
+            None
+        };
+        if let Some(reason) = reason {
+            stats.issue(&relative, reason);
             retry_page |= newer.is_some();
             continue;
         }
@@ -1914,7 +2117,7 @@ fn run_progress(
             }
         };
         ensure!(
-            file.starts_with(source_root),
+            file.starts_with(if is_dir { &profile } else { source_root }),
             "Исходный файл вышел за пределы папки"
         );
         // An outstanding send only reaches publication if its exact bytes
@@ -1983,6 +2186,7 @@ fn run_progress(
                         "Переполнен индекс синхронизации"
                     );
                     let pending = Record {
+                        stamp: None,
                         id: 0,
                         remote: String::new(),
                         local: local.clone(),
@@ -1998,6 +2202,7 @@ fn run_progress(
             }
         }
         let mut record = Record {
+            stamp: capture.stamp,
             id: newer
                 .as_ref()
                 .map(|r| r.file.id)
@@ -2096,7 +2301,10 @@ fn run_progress(
                 revisit.push(relative.clone());
             }
         } else {
-            record.modified = timestamp(meta);
+            record.modified = if is_dir { Some(0) } else { timestamp(meta) };
+            if is_dir {
+                record.stamp = None;
+            }
         }
         if capture.upload.is_some() {
             // Until this final checkpoint the pending entry still prevents
@@ -2209,6 +2417,28 @@ fn run_progress(
             index.records.contains_key(&id) || index.records.len() < MAX_ENTRIES,
             "Переполнен индекс синхронизации"
         );
+        if directory_entry(&item.relative, item.file.size) {
+            if let Err(e) = read_retry(|| drive.verify(&item.file))
+                .and_then(|_| destination(&root, &item.relative, true).map(drop))
+            {
+                stats.failure(&item.relative, "download", e)?;
+                retry_page = true;
+                continue;
+            }
+            let record = Record {
+                stamp: None,
+                id: item.file.id,
+                local: item.hash.clone(),
+                remote: item.hash,
+                size: 0,
+                modified: Some(0),
+            };
+            journal.save(&id, &record)?;
+            index.records.insert(id, record);
+            dirty = true;
+            stats.downloaded += 1;
+            continue;
+        }
         let Ok((parent, _pins)) = destination(&root, &item.relative, true) else {
             stats.skipped += 1;
             retry_page = true;
@@ -2237,6 +2467,9 @@ fn run_progress(
             }
         };
         let record = Record {
+            stamp: files::guard(&parent.join(&item.file.name))
+                .ok()
+                .and_then(|f| staging::stamp(&f)),
             id: item.file.id,
             local: item.hash.clone(),
             remote: item.hash,
@@ -2253,6 +2486,17 @@ fn run_progress(
     // corresponding remote version. A later pass must see the conflict too.
     if saved_folder && !retry_page && index.outbound_only == receive {
         index.outbound_only = !receive;
+        dirty = true;
+    }
+    if audit
+        && !retry_page
+        && !stats.retry_connection
+        && stats.issues.is_empty()
+        && stats.skipped == stats.excluded_count as u64
+        && busy.is_empty()
+        && revisit.is_empty()
+    {
+        index.last_audit = now;
         dirty = true;
     }
     if dirty || (!retry_page && cursor != index.cursor) {

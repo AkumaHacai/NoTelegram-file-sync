@@ -245,3 +245,28 @@ fn selected_parent_is_mandatory_and_manifest_stops_on_cancel() -> Result<()> {
     assert_eq!(String::from_utf8(pipe.output)?.lines().count(), 2);
     Ok(())
 }
+
+#[test]
+fn recover_empty_entries_without_exposing_markers_or_overwriting_local_files() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let dest = Destination::open(tmp.path())?;
+    let entries = || {
+        vec![
+            entry("Work/zero.txt", b""),
+            entry(&format!("Photos/sub/{}", sync::EMPTY_DIR), b""),
+        ]
+    };
+    let mut plan = Plan::build(&dest, entries(), false)?;
+    let count =
+        dest.scratch(|_, part| plan.copy(&dest, part, |_, p| Ok(fs::write(p, [])?), |_| Ok(())))?;
+    assert_eq!(count, 2);
+    assert_eq!(fs::read_dir(tmp.path().join("Photos/sub"))?.count(), 0);
+    assert_eq!(fs::metadata(tmp.path().join("Work/zero.txt"))?.len(), 0);
+    assert_eq!(Plan::build(&dest, entries(), false)?.same, 2);
+    fs::write(tmp.path().join("Work/zero.txt"), b"keep")?;
+    assert_eq!(Plan::build(&dest, entries(), false)?.conflicts, 1);
+    let mut bad = entry("Work/zero.txt", b"");
+    bad.digest = "a".repeat(64);
+    assert!(Plan::build(&dest, vec![bad], false).is_err());
+    Ok(())
+}

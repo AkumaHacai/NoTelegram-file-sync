@@ -46,15 +46,22 @@ public sealed partial class MainWindow
 
     private void ChatContext(UIElement sender,Microsoft.UI.Xaml.Input.ContextRequestedEventArgs e)
     {
-        if(_busy || sender is not FrameworkElement {DataContext:TargetOption choice} row || choice.Target.Id>=0) return;
+        if(_busy || sender is not FrameworkElement {DataContext:TargetOption choice} row) return;
         e.Handled=true;
         var id=choice.Target.Id;
         var menu=new MenuFlyout();
-        AddMenu(menu,"Скрыть чат",async ()=>
+        if(choice.Target.Forum) AddMenu(menu,ChooseTopic,()=>BrowseTopics(choice.Target));
+        if(_folders.GetValueOrDefault(id) is {} source)
+        {
+            var item=new ScheduleItem(choice.Target,source,_syncRules.GetValueOrDefault(id));
+            AddMenu(menu,FolderSettingsTitle,()=>Run(FolderSettingsTitle,()=>EditSchedule(item)),!_transfers.Active);
+        }
+        if(choice.Target.CanWrite) AddMenu(menu,RemoveTitle,()=>StartRemoval(choice.Target),!_removing.Contains(id));
+        if(id<0) AddMenu(menu,"Скрыть чат",async ()=>
         {
             if(Connected(id))
                 {
-                    Notify("Сначала отключите синхронизацию или экономию места.",InfoBarSeverity.Warning);
+                    Notify("Сначала отключите синхронизацию или режим облака.",InfoBarSeverity.Warning);
                     return;
                 }
             if(_destination.Id==id)
@@ -83,6 +90,8 @@ public sealed partial class MainWindow
             IsChecked=_automation.CatalogEnabled(profile,0) };
         panel.Children.Add(option);
         panel.Children.Add(Note(T("Отдельный каталог NoTFS покажет значки файлов чата. При чтении любой программой файл скачается целиком. Отключение не удалит локальные копии.")));
+        if(_explorer is {Sidebar:false})
+            panel.Children.Add(Note(T("Чтобы видеть каталог, включите боковую панель в настройках Проводника."),true));
         return option;
     }
 
@@ -90,12 +99,14 @@ public sealed partial class MainWindow
     {
         if(_session==null || profile!=Profile) throw new InvalidOperationException(AccessChanged);
         SaveAutomation(actions.WithSavedCatalog(profile,enabled));
+        if(enabled && _explorer==null) await RefreshExplorerFolders();
         if(!enabled && _catalogs.Remove(0,out var opening)) await StopCatalog(opening);
     }
 
     private async Task IndexFiles(Target target,IReadOnlyList<DriveFile>? files)
     {
-        if (_session==null || _stopping || App.Preview || App.Smoke || !target.Allowed || !ExplorerIntegration.Installed) return;
+        if (_session==null || _stopping || App.Preview || App.Smoke || !target.Allowed || target.WholeForum ||
+            _explorer is not {Sidebar:true} config || target.Id!=0 && !config.Catalogs) return;
         var owner=Client;
         string profile=Profile;
         long chat=target.Id;
@@ -152,21 +163,9 @@ public sealed partial class MainWindow
     private async void OpenDriveFolder(object sender, RoutedEventArgs args) => await Run("Открыть папку NoTFS",async ()=>
     {
         if (App.Preview || App.Smoke) return;
-        bool install=!ExplorerIntegration.Installed;
-        if(install || _session!=null && _destination.Id==0 && !_automation.CatalogEnabled(Profile,0))
-        {
-            Progress.Visibility = Visibility.Collapsed;
-            var panel = new StackPanel {Spacing=8};
-            panel.Children.Add(Note(T("Проводник покажет мои документы из Telegram. Файлы скачаются при открытии. Правки останутся на ПК.")));
-            string? profile=_session==null ? null : Profile;
-            var option=profile==null ? null : CatalogOption(panel,profile);
-            var action=install ? "Добавить в Проводник" : "Открыть папку NoTFS";
-            var dialog = FolderDialog(action,panel,action);
-            if (await dialog.ShowAsync() != ContentDialogResult.Primary) return;
-            if(install) ExplorerIntegration.Set(true,T("Синхронизировать с NoTFS"),T("Синхронизировать с NoTFS"));
-            if(profile!=null) await SaveCatalogOption(_automation,profile,option?.IsChecked==true);
-            UpdateSettings();
-        }
+        RepairExplorer();
+        if(_explorer?.Sidebar!=true && (!await ConfigureExplorer() || _explorer?.Sidebar!=true)) return;
+        await RefreshExplorerFolders(force:true);
         if(DestinationActive) await IndexFiles(_destination,_files.ToArray());
         var root=await Windows.Storage.StorageFolder.GetFolderFromPathAsync(ExplorerIntegration.Root);
         if(!await Windows.System.Launcher.LaunchFolderAsync(root)) throw new IOException();
@@ -202,16 +201,27 @@ public sealed partial class MainWindow
         Files.Focus(FocusState.Programmatic);
     }
 
-    private void BackupClick(object sender, RoutedEventArgs args)
+    private void BackupClick(object sender, RoutedEventArgs args)=>BackupMenu(_destination,_folder).ShowAt(BackupButton);
+
+    private MenuFlyout BackupMenu(Target target,string? source)
     {
         var menu=new MenuFlyout();
-        AddMenu(menu,"Выбрать папку…",()=>Run("Резервная копия",()=>ChooseFolderAsync(backup:true)));
+        if(source!=null && target.CanWrite)
+        {
+            var name=DriveClient.Display(Path.GetFileName(Path.TrimEndingDirectorySeparator(source)),36);
+            AddMenu(menu,WithName("Резервная копия",name),
+                ()=>Run("Резервная копия",()=>CreateBackup(source,connected:target)),!_transfers.Active,hint:source);
+        }
+        AddMenu(menu,"Выбрать папку…",()=>Run("Резервная копия",async ()=>
+        {
+            if(await PickFolderAsync(source:true) is {} path) await CreateBackup(path);
+        }));
         AddMenu(menu,DatabaseTitle,()=>Run(DatabaseTitle,CreateDatabaseBackup));
         AddMenu(menu,ShadowTitle,()=>Run(ShadowTitle,async ()=>
         {
             if(await PickFolderAsync(source:true) is {} path) await CreateBackup(path,true);
         }));
-        AddMenu(menu,ScheduleTitle,ManageSchedules);
-        menu.ShowAt(BackupButton);
+        AddMenu(menu,FoldersTitle,ManageSchedules);
+        return menu;
     }
 }

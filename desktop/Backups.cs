@@ -159,7 +159,7 @@ public sealed partial class MainWindow
     }
 
     private const string ShadowTitle="Снимок Windows (VSS)";
-    private async Task CreateBackup(string source,bool shadow=false,bool startScheduled=false)
+    private async Task CreateBackup(string source,bool shadow=false,Target? connected=null,bool timed=false)
     {
         if(App.Preview) { await PrepareBackup(source,_destination,Destination(_destination),null); return; }
         source=FolderSafety.RequireSource(source);
@@ -172,11 +172,30 @@ public sealed partial class MainWindow
             panel.Children.Add(Note(T("Снимок подходит для занятых файлов. Для работающих серверных баз используйте экспорт.")));
             if(await FolderDialog(ShadowTitle,panel,"Далее").ShowAsync()!=ContentDialogResult.Primary) return;
         }
-        if(await ChooseStorage(source,backup:true,beforeRead:t=>ConfirmApplicationSource(source,t,SelectionMode.Backup)) is not {} target) return;
-        UseStorage(target);
+        Target target;
+        string? identity=null;
+        if(connected!=null)
+        {
+            if(_folders.GetValueOrDefault(connected.Id)!=source || !_connections.TryGetValue(connected.Id,out var binding)
+                || timed && _ruleStore==null || _transfers.Active)
+                throw new InvalidOperationException(ReviewSchedule);
+            target=_targets.FirstOrDefault(t=>t.CanWrite && t.SameDestination(connected))
+                ??throw new InvalidOperationException(AccessChanged);
+            identity=binding.Identity;
+            using var pin=CloudNative.LockRoot(source);
+            if(CloudNative.RootIdentity(pin)!=identity) throw new InvalidOperationException(ReviewSchedule);
+            if(target.TopicId>0) target=await Client.VerifyTopic(target,writing:true);
+            if(!await ConfirmApplicationSource(source,target,SelectionMode.Backup)) return;
+        }
+        else
+        {
+            if(await ChooseStorage(source,backup:true,beforeRead:t=>ConfirmApplicationSource(source,t,SelectionMode.Backup)) is not {} picked) return;
+            target=picked;
+            UseStorage(target);
+        }
         var description=Destination(target);
         Schedule(target,WithName("Проверка папки",DriveClient.Display(Path.GetFileName(source))),
-            job=>PrepareBackup(source,target,description,job,shadow,startScheduled:startScheduled));
+            job=>PrepareBackup(source,target,description,job,shadow,connection:identity==null?null:(identity,timed)));
     }
 
     private static Expander ExclusionList(BackupExclusion[] items)
@@ -226,7 +245,7 @@ public sealed partial class MainWindow
         if(busy.Length>0)
             panel.Children.Add(Note(T("Закройте программы, которые используют эти файлы, и создайте копию заново.")));
         if(excluded.Any(e=>e.Reason=="sensitive"))
-            panel.Children.Add(Note(T("Откройте «Выбор файлов…» в меню папки или расписания, чтобы разрешить отдельные файлы.")));
+            panel.Children.Add(Note(T("Разрешить отдельные файлы можно в настройках папки или полной копии.")));
         if(count>excluded.Length) panel.Children.Add(Note(T("Показаны первые {0} из {1} исключений.",excluded.Length,count)));
         var items=busy.Select(path=>new BackupExclusion(path,false,"busy")).Concat(excluded);
         panel.Children.Add(ExclusionPaths(items,title));
@@ -338,18 +357,22 @@ public sealed partial class MainWindow
     }
 
     private async Task PrepareBackup(string source,Target target,string description,TransferJob? preparation,bool shadow=false,
-        DatabaseSource? database=null,bool startScheduled=false)
+        DatabaseSource? database=null,(string Identity,bool Timed)? connection=null)
     {
         if (!target.Allowed) throw new InvalidOperationException(AccessChanged);
         if (_session == null || !ExplorerIntegration.LocalPath(source)) throw new IOException();
         if (Inside(SpaceRoot,source) || Inside(source,SpaceRoot)) throw new InvalidOperationException("Выберите папку вне TFS Cloud.");
         long chat=target.Id;
+        using var sourcePin=database==null && !App.Preview?CloudNative.LockRoot(source):null;
+        if(connection is {} linked && (sourcePin==null || CloudNative.RootIdentity(sourcePin)!=linked.Identity ||
+            _folders.GetValueOrDefault(chat)!=source || _connections.GetValueOrDefault(chat).Identity!=linked.Identity ||
+            !_targets.Any(t=>t.CanWrite && t.SameDestination(target))))
+            throw new InvalidOperationException(ReviewSchedule);
         if(!App.Preview)
         {
             if(CloudRoots().Any(root=>Overlap(root,source))) throw new InvalidOperationException(CloudFolder.LocalOnly);
             await Task.Run(()=>CloudFolder.RequireLocalSource(source));
         }
-        using var sourcePin=database==null && !App.Preview?CloudNative.LockRoot(source):null;
         ReviewedFiles? review=null;
         if(sourcePin!=null)
             review=await ReviewSelection(source,target,_automation.BackupRules,true,preparation)??throw new OperationCanceledException();
@@ -421,8 +444,10 @@ public sealed partial class MainWindow
         var dialog = FolderDialog("Резервная копия", panel, "Создать и отправить");
         dialog.IsPrimaryButtonEnabled = false;
         KeyInput? input = null;
-        bool canSchedule=!shadow && !plan.Server && (_ruleStore!=null || App.Preview);
-        var editor=new ScheduleEditor(true,startScheduled:startScheduled && canSchedule);
+        string? identity=sourcePin==null ? null : CloudNative.RootIdentity(sourcePin);
+        bool hasSchedule=identity!=null && _rules.Any(r=>r.Covers(target,source,identity));
+        bool canSchedule=!hasSchedule && !shadow && !plan.Server && (_ruleStore!=null || App.Preview);
+        var editor=new ScheduleEditor(true,startScheduled:connection?.Timed==true && canSchedule);
         if(canSchedule) panel.Children.Add(editor.Panel);
         var retry=new CheckBox{Content=Note(T(RetryCopy)),IsEnabled=_ruleStore!=null};
         if(!shadow && database==null && !plan.Server) panel.Children.Add(retry);

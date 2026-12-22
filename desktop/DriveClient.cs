@@ -26,6 +26,8 @@ internal sealed record Credentials(string Id, string Hash)
 public sealed record DriveFile(long Id, string Name, long Size, long Date, bool Mine = false,
     [property:JsonPropertyName("key_mode")] string KeyMode = "local")
 {
+    internal const string DirectoryMarker="NoTFS-empty-directory.tfsdir";
+    internal const string EmptyDigest="af1349b9f5f9a1a6a0404dea36dcc9499bcb25c9adc112b7cc9a93cae41f3262";
     public string? Tree {get;init;}
     [JsonInclude] internal string? Version {get;init;}
     [JsonInclude] internal long Root {get;init;}
@@ -46,7 +48,7 @@ public sealed record DriveFile(long Id, string Name, long Size, long Date, bool 
         }
         return files.Where(file=>!hidden.Contains(file.Id));
     }
-    [JsonIgnore] public bool Nested => Tree is {} path && path.EndsWith("/"+Name,StringComparison.Ordinal) && path.IndexOf('/')>0 && path.IndexOf('/')!=path.LastIndexOf('/');
+    [JsonIgnore] public bool Nested => Tree is {} path && path.EndsWith("/"+Name,StringComparison.Ordinal) && path.IndexOf('/')>0;
     [JsonIgnore] public string FolderLabel => Nested ? DisplayPath[..DisplayPath.LastIndexOf('\\')] : "";
     [JsonIgnore] public string DisplayPath => Tree is {} path && path.EndsWith("/"+Name,StringComparison.Ordinal)
         ? DriveClient.Display(path.Replace('/','\\'),1024) : DisplayName;
@@ -57,7 +59,7 @@ public sealed record DriveFile(long Id, string Name, long Size, long Date, bool 
     [JsonIgnore] public bool LocalOnly => Id<0;
     public bool IsBackup => !LocalOnly && Name.EndsWith(".tfsbackup", StringComparison.OrdinalIgnoreCase);
     public bool IsPart => Name.EndsWith(".tfspart", StringComparison.OrdinalIgnoreCase);
-    public bool Visible => !IsPart && Path.GetExtension(Name).ToLowerInvariant() is not (".tfsjoin" or ".tfschunk") && !Name.EndsWith(".tfswrapped", StringComparison.OrdinalIgnoreCase)
+    public bool Visible => !(Size==0 && Tree!=null && Name==DirectoryMarker) && !IsPart && Path.GetExtension(Name).ToLowerInvariant() is not (".tfsjoin" or ".tfschunk") && !Name.EndsWith(".tfswrapped", StringComparison.OrdinalIgnoreCase)
         && !Name.EndsWith(".tfskey", StringComparison.OrdinalIgnoreCase)
         && !Name.EndsWith(".tfslink", StringComparison.OrdinalIgnoreCase);
     public string DisplayName
@@ -109,18 +111,38 @@ internal sealed record BackupResult(long Files, long Bytes, long Parts, long Ski
     long Stored = 0,long Declined=0,string[]? Busy=null,bool? Verified=null);
 internal sealed record RecentFiles(long Chat, List<DriveFile> Files);
 internal sealed record UsedChats(List<Target> Targets, long[] Checked, bool Partial, List<RecentFiles> Recent);
-internal sealed record Target(long Id, string Title, string Kind)
+internal sealed record Target(long Id, string Title, string Kind, bool Forum=false, long GroupId=0,
+    int TopicId=0, bool Closed=false)
 {
-    // The Rust adapter additionally verifies membership and administration rights.
-    internal bool Allowed => (Id == 0 && Kind == "saved") ||
-        (Id < 0 && Kind is "group" or "private_channel" && !string.IsNullOrWhiteSpace(Title));
+    // Only the adapter resolves a local topic key to a Telegram destination.
+    // Reject partial descriptors, especially when reloading an old schedule.
+    private const long TopicRange=-(1L<<62);
+    internal bool Allowed => TopicId>0 ?
+        Forum && Kind=="group" && Id<=TopicRange && Id!=long.MinValue &&
+            GroupId is <0 and >TopicRange && !string.IsNullOrWhiteSpace(Title) :
+        TopicId==0 && GroupId==0 && !Closed &&
+            (Id==0 && Kind=="saved" && !Forum ||
+             Id is <0 and >TopicRange && (Kind=="group" || Kind=="private_channel" && !Forum) &&
+             !string.IsNullOrWhiteSpace(Title));
+    internal static bool IsTopicKey(long id)=>id<=TopicRange;
+    internal string DisplayName(int limit)=>TopicId>0 ?
+        $"#{TopicId} {DriveClient.Display(Title,limit)}" : DriveClient.Display(Title,limit);
+    internal bool WholeForum=>Forum && TopicId==0;
+    internal bool CanWrite=>Allowed && !WholeForum && !Closed;
+    internal long PhysicalId=>TopicId>0?GroupId:Id;
+    internal string Identity=>Id==0 ? "" : TopicId==0 ? FormattableString.Invariant($" (ID {Id})") :
+        FormattableString.Invariant($" (ID {GroupId} / #{TopicId})");
+    internal bool SameDestination(Target other)=>Allowed && other.Allowed && Id==other.Id && Kind==other.Kind &&
+        GroupId==other.GroupId && TopicId==other.TopicId && Forum==other.Forum;
 
     internal static bool ValidTitle(string title) => title.Length is >0 and <=128 &&
         title==title.Trim() && title==DriveClient.Display(title,128) &&
         !title.Any(c=>c is '\u061c' or (>= '\u200b' and <= '\u200d') or '\ufeff');
 }
-internal sealed record Comparison(List<LocalEntry> Entries,long Skipped)
+internal sealed record Comparison(List<LocalEntry> Entries,long Skipped,long LastAudit=0)
 {
+    internal DateTimeOffset? AuditTime => LastAudit is >0 and <=253402300799
+        ? DateTimeOffset.FromUnixTimeSeconds(LastAudit).ToLocalTime() : null;
     // Keep the remaining rows from the last full comparison, including the
     // folder-wide skip count. Missing files drop out of the selected subset.
     internal Comparison Refresh(string[] paths,Comparison current)
@@ -128,7 +150,7 @@ internal sealed record Comparison(List<LocalEntry> Entries,long Skipped)
         var selected=paths.ToHashSet(StringComparer.OrdinalIgnoreCase);
         if(current.Entries.Any(e=>!selected.Remove(e.Relative))) throw new InvalidDataException();
         selected.UnionWith(paths);
-        return new([..Entries.Where(e=>!selected.Contains(e.Relative)),..current.Entries],Skipped);
+        return new([..Entries.Where(e=>!selected.Contains(e.Relative)),..current.Entries],Skipped,current.LastAudit);
     }
 }
 internal sealed record LocalEntry(string Relative,long Size,long Date,long Message,string State);
@@ -178,10 +200,36 @@ internal sealed record BackupCheckpoint(string? State,Func<string,Task> Save)
 
 internal sealed record SyncIssue(string Relative,string Reason)
 {
-    internal bool Valid=>Relative is {Length:>0 and <=32767} && Reason is "read" or "send" or "pending" or "verify" or "download" or "space" or "missing" or "rules" or "denied" or "databaseType" or "server";
+    internal bool Valid=>Relative is {Length:>0 and <=32767} && Reason is "read" or "send" or "pending" or "verify" or "download" or "space" or "missing" or "rules" or "denied" or "databaseType" or "server" or "size" or "path";
 }
 internal sealed record SyncResult(int Uploaded, int Downloaded, int Conflicts, int Skipped,string[]? Restricted=null,string? Token=null,string[]? Busy=null,SyncIssue[]? Issues=null,string[]? Revisit=null,string[]? Deferred=null,BackupExclusion[]? Exclusions=null,int ExcludedCount=0,bool RetryConnection=false,bool Unconfirmed=false);
-internal sealed record Listing(List<DriveFile> Files, long? Next);
+internal sealed record Listing(List<DriveFile> Files, long? Next)
+{
+    internal static string CountLabel(int shown,int loaded,bool more) =>
+        more ? shown==loaded ? "Загружено {0}, есть ещё" : "Показано {0} из {1} загруженных, есть ещё" :
+        shown==loaded ? "Всего {0}" : "Показано {0} из {1}";
+
+    // Read a fresh prefix, including the old tail when new messages push it
+    // onto the next page. A deleted tail must not trigger a full chat scan.
+    internal static async Task<Listing> Reload(Listing first,IReadOnlyList<DriveFile> prior,
+        Func<long,Task<Listing>> read,Func<bool> current)
+    {
+        if(prior.Count==0 || first.Next==null) return first;
+        var rows=new List<DriveFile>(first.Files);
+        var seen=rows.Select(f=>f.Id).ToHashSet();
+        long tail=prior[^1].Id;
+        long? next=first.Next;
+        while(next is long cursor && current() &&
+            (rows.Count<prior.Count || !seen.Contains(tail) && cursor>=tail))
+        {
+            var page=await read(cursor);
+            if(page.Next is long following && following>=cursor) throw new InvalidDataException();
+            rows.AddRange(page.Files.Where(f=>seen.Add(f.Id)));
+            next=page.Next;
+        }
+        return new(rows,next);
+    }
+}
 
 /// Each session has a single reader. Never echo requests, raw protocol lines,
 /// standard error, credentials, QR payloads or 2FA input in diagnostics.
@@ -376,7 +424,7 @@ internal sealed partial class DriveClient : IDisposable
 
     private async Task<JsonElement> RequestAsync(object request,CancellationToken cancel=default,
         Action<SyncUpdate>? progress=null,Action<BackupProgress>? backup=null,bool cleanup=false,
-        BackupCheckpoint? checkpoint=null,TreeItem[]? tree=null,Action<int>? treeProgress=null)
+        BackupCheckpoint? checkpoint=null,TreeItem[]? tree=null,Action<int>? treeProgress=null,Action<int,int>? removal=null)
     {
         var job=cleanup ? null : TransferJob.Current.Value;
         using var linked=job==null ? null : CancellationTokenSource.CreateLinkedTokenSource(cancel,job.Token);
@@ -405,6 +453,11 @@ internal sealed partial class DriveClient : IDisposable
                         if(job!=null && response.TryGetProperty("bytes",out var count) && count.TryGetInt64(out long bytes) &&
                             response.TryGetProperty("total",out var size) && size.TryGetInt64(out long total) && total>0 && bytes>=0)
                             job.Report(DriveFile.Bytes(bytes)+" / "+DriveFile.Bytes(total),100d*bytes/total);
+                        break;
+                    case "removal" when removal!=null:
+                        if(response.TryGetProperty("done",out var completed) && completed.TryGetInt32(out int processed) &&
+                            response.TryGetProperty("total",out var expected) && expected.TryGetInt32(out int messages) &&
+                            processed>0 && processed<=messages) removal(processed,messages);
                         break;
                     case "sync" when progress!=null:
                         progress(response.Deserialize<SyncUpdate>(Json) ?? throw new InvalidDataException());
@@ -593,7 +646,7 @@ internal sealed partial class DriveClient : IDisposable
     {
         var result=await RequestAsync(new {op="folderstatus",folder=SourceRequest(folder,chat),chat});
         var state=result.GetProperty("state").GetString();
-        return state is "new" or "known" or "existing" or "shared" or "conflict" ? state : throw new InvalidDataException();
+        return state is "new" or "known" or "existing" or "shared" or "conflict" or "removed" ? state : throw new InvalidDataException();
     }
 
     internal async Task<Comparison> CompareAsync(string folder,long chat,FileRules? selection=null,string[]? paths=null) =>

@@ -38,18 +38,23 @@ internal sealed record WeeklySchedule(int Minute,int Days)
 }
 
 internal sealed record SyncRule(Target Target,string Source,string Identity,FileRules Rules,
-    WeeklySchedule Calendar,DateTimeOffset Due,string ApprovedState)
+    WeeklySchedule? Calendar,DateTimeOffset Due,string ApprovedState)
 {
     public Guid? Revision {get;init;}
+    // A missing calendar in an older or damaged record is never consent to
+    // automatic uploads. Existing timed connections keep their original slots.
+    public bool OnChange {get;init;}
+    internal static SyncRule Live(Target target,string source,string identity,FileRules rules,string state,bool receive)=>
+        new(target,source,identity,rules,null,default,state){OnChange=true,ReceiveSaved=receive};
     // Older schedules never asked for permission to populate a local folder.
     public bool ReceiveSaved {get;init;}
     internal bool Valid=>Target?.Allowed==true && !string.IsNullOrEmpty(Source) && Path.IsPathFullyQualified(Source) &&
-        (!ReceiveSaved || Target.Id==0) && !string.IsNullOrEmpty(Identity) && Rules?.Valid(false)==true && Calendar?.Valid==true &&
+        (!ReceiveSaved || Target.Id==0) && !string.IsNullOrEmpty(Identity) && Rules?.Valid(false)==true &&
         (ApprovedState is "new" or "shared" or "existing" or "known") &&
-        Due!=default && Calendar.Includes(Due.DayOfWeek);
-    internal DateTimeOffset DueAt=>Calendar.DueAt(Due);
-    internal SyncRule Next(DateTimeOffset now)=>this with {Due=Calendar.Next(now)};
+        (OnChange ? Target.CanWrite && Calendar==null && Due==default : Calendar?.Valid==true && Due!=default && Calendar.Includes(Due.DayOfWeek));
+    internal DateTimeOffset? DueAt=>Calendar?.DueAt(Due);
+    internal SyncRule Next(DateTimeOffset now)=>this with {Due=(Calendar??throw new InvalidOperationException()).Next(now)};
     internal bool Matches(Target target,string identity,string state)=>
-        target.Allowed && target.Id==Target.Id && target.Kind==Target.Kind && identity==Identity &&
+        target.CanWrite && target.SameDestination(Target) && identity==Identity &&
         (state=="known" || state==ApprovedState && (state is "new" or "shared" or "existing"));
 }

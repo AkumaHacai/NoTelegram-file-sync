@@ -14,6 +14,10 @@ internal sealed record BackupRule(Guid Id,Target Target,string Source,string Ide
     internal BackupRule WithSchedule(int hours,WeeklySchedule? calendar)=>
         this with {Hours=calendar==null ? hours : CalendarPeriod,Calendar=calendar};
     internal bool Recurring=>Hours>0 || Calendar!=null;
+    internal bool Covers(Target target,string source,string identity)=>
+        Database==null && Recurring && Target.SameDestination(target) && Identity==identity &&
+        string.Equals(Path.TrimEndingDirectorySeparator(Source),Path.TrimEndingDirectorySeparator(source),
+            StringComparison.OrdinalIgnoreCase);
     internal bool ValidSchedule=>Attempts is >=0 and <=4 && Due!=default &&
         (Calendar==null ? Periods.Contains(Hours) : Hours==CalendarPeriod && Calendar.Valid &&
             (Attempts>0 || Calendar.Includes(Due.DayOfWeek)));

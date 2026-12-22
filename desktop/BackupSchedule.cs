@@ -32,7 +32,7 @@ public sealed partial class MainWindow
 
     private void UpdateScheduleClock()
     {
-        bool regular=_rules.Count>0 || _syncRules.Count>0;
+        bool regular=_rules.Count>0 || _syncRules.Values.Any(r=>!r.OnChange);
         if(_stopping || _history is {Ready:false} || !regular && (_folders.Count==0 ||
             _history?.Items.Any(job=>job.RetryAt!=null && CurrentJob(job)!=null)!=true))
         {
@@ -59,6 +59,7 @@ public sealed partial class MainWindow
         _pausedBackups.Remove(id);
         _rules.Clear();
         _rules.AddRange(updated);
+        UpdateAccount();
         UpdateScheduleClock();
     }
 
@@ -67,12 +68,12 @@ public sealed partial class MainWindow
         if(_busy || _stopping || _session==null || _transfers.Active || _history is {Ready:false}) return;
         var now=DateTimeOffset.UtcNow;
         var rule=_rules.Where(r=>!_pausedBackups.Contains(r.Id) && r.DueAt<=now).MinBy(r=>r.DueAt);
-        var sync=_syncRules.Values.Where(r=>_folders.GetValueOrDefault(r.Target.Id)==r.Source && r.DueAt<=now)
+        var sync=_syncRules.Values.Where(r=>!r.OnChange && _folders.GetValueOrDefault(r.Target.Id)==r.Source && r.DueAt<=now)
             .MinBy(r=>r.DueAt);
         if(RetryDue(now,rule==null || sync!=null && sync.DueAt<rule.DueAt ? sync?.DueAt : rule.DueAt)) return;
         if(sync!=null && (rule==null || sync.DueAt<rule.DueAt))
         {
-            if(_targets.Find(t=>t.Id==sync.Target.Id && t.Kind==sync.Target.Kind && t.Allowed) is {} target)
+            if(_targets.Find(t=>t.CanWrite && t.SameDestination(sync.Target)) is {} target)
                 QueueSync(target,sync.Source,false,scheduled:sync);
             else
             {

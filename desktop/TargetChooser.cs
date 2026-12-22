@@ -12,7 +12,7 @@ public sealed class TargetOption
 {
     internal Target Target { get; }
     public string Name { get; }
-    public string FullName => Target.Id == 0 ? Name : $"{Name} (ID {Target.Id})";
+    public string FullName => Target.TopicId>0 ? DriveClient.Display(Target.Title,256)+Target.Identity : Name+Target.Identity;
     public string Glyph => Target.Kind=="private_channel" ? "\uE789" : char.ConvertFromUtf32((int)(Target.Id == 0 ? Symbol.Bookmarks : Symbol.People));
     public string ModeGlyph {get; init;}="";
     public string ModeLabel {get; init;}="";
@@ -22,7 +22,7 @@ public sealed class TargetOption
     internal TargetOption(Target target, bool selected)
     {
         Target = target;
-        Name = target.Id == 0 ? Locale.T("Избранное") : DriveClient.Display(target.Title, 256);
+        Name = target.Id == 0 ? Locale.T("Избранное") : target.DisplayName(256);
         SelectionLabel = selected ? Locale.T("Выбрано") : "";
         Mark = selected ? Visibility.Visible : Visibility.Collapsed;
     }
@@ -41,10 +41,21 @@ public sealed partial class MainWindow
         var current = new TargetOption(_destination, true);
         TargetGlyph.Glyph = current.Glyph;
         bool active = DestinationActive;
-        LocalFolderButton.IsEnabled = UploadButton.IsEnabled = active && !_busy;
-        BackupButton.IsEnabled = SyncFolderButton.IsEnabled = !_busy;
-        Manager.AllowDrop = Search.IsEnabled = active;
-        TargetTitle.Text = active ? current.Name : T("Выберите чат");
+        bool writable=active && _destination.CanWrite;
+        TopicButton.Visibility=VisibleIf(active && _destination.Forum);
+        TopicButton.IsEnabled=!_busy;
+        TopicLabel.Text=T("Темы");
+        AutomationProperties.SetName(TopicButton,T(ChooseTopic));
+        ToolTipService.SetToolTip(TopicButton,T(ChooseTopic));
+        LocalFolderButton.IsEnabled=active && !_busy && (!_destination.WholeForum || _folder!=null);
+        UploadButton.IsEnabled=writable && !_busy;
+        ToolTipService.SetToolTip(UploadButton,!active || writable ? T("Загрузить") : T(_destination.Closed?ClosedTopic:TopicRequired));
+        SpaceButton.IsEnabled=!_busy && (writable || _space!=null || _resumePending);
+        BackupButton.IsEnabled = AddFolderButton.IsEnabled = !_busy;
+        Manager.AllowDrop=writable;
+        Search.IsEnabled=active;
+        TargetTitle.Text = !active ? T("Выберите чат") : current.Name +
+            (_destination.WholeForum ? " — "+T(AllTopics) : _destination.Closed ? " — "+T("Закрыта") : "");
         ToolTipService.SetToolTip(TargetTitle, active ? current.FullName : TargetTitle.Text);
     }
 
@@ -106,7 +117,7 @@ public sealed partial class MainWindow
     private async Task ChooseTarget(TargetOption option)
     {
         TargetPopup.Hide();
-        if (_busy || option.Target.Id == _destination.Id) return;
+        if (_busy || option.Target.Id == _destination.Id && !option.Target.WholeForum) return;
         var live = _targets.FirstOrDefault(t => t.Allowed && t.Id == option.Target.Id);
         if (live is not null)
         {

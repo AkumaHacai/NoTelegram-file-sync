@@ -15,11 +15,11 @@ pub(super) struct Capture {
     pub meta: Metadata,
     pub hash: String,
     pub upload: Option<Upload>,
-    stamp: Option<(u32, u64, i64)>,
+    pub(super) stamp: Option<(u32, u64, i64)>,
 }
 
 #[cfg(windows)]
-fn stamp(file: &File) -> Option<(u32, u64, i64)> {
+pub(super) fn stamp(file: &File) -> Option<(u32, u64, i64)> {
     use std::os::windows::io::AsRawHandle;
     use windows_sys::Win32::Storage::FileSystem::{
         BY_HANDLE_FILE_INFORMATION, FILE_BASIC_INFO, FileBasicInfo, GetFileInformationByHandle,
@@ -48,7 +48,7 @@ fn stamp(file: &File) -> Option<(u32, u64, i64)> {
     ))
 }
 #[cfg(not(windows))]
-fn stamp(_: &File) -> Option<(u32, u64, i64)> {
+pub(super) fn stamp(_: &File) -> Option<(u32, u64, i64)> {
     None
 }
 
@@ -97,7 +97,7 @@ pub(super) fn capture(
     ensure!(
         !unsafe_meta(&meta)
             && meta.is_file()
-            && (1..=limit).contains(&meta.len())
+            && meta.len() <= limit
             && super::super::cloud::single_link(&source)?,
         "Недопустимый файл"
     );
@@ -300,7 +300,7 @@ pub(super) fn prepared(
     ensure!(
         !unsafe_meta(&meta)
             && meta.is_file()
-            && (1..=limit).contains(&meta.len())
+            && meta.len() <= limit
             && super::super::cloud::single_link(&source)?,
         "Недопустимый файл"
     );

@@ -6,9 +6,10 @@ internal sealed record CloudDoc(long Id,string Name,long Size,long Date,string V
     internal string Series => Tree==null ? $"#{Root}/{Name}" : "/"+Tree;
     internal bool Matches(CloudDoc other) => this==other || Tree==null && this==other with {Tree=null};
     internal bool Valid => ValidRevision && ValidName(Name);
-    internal bool ValidRevision => Mine && Id>0 && Root>0 && Size>0 && Date>0 && Date<253402300800
+    internal bool ValidRevision => Mine && Id>0 && Root>0 && Date>0 && Date<253402300800
         && (Root==Id && Parent==0 || Root<=Parent && Parent<Id && Digest is {Length:64})
-        && Version is {Length:>0 and <=512} ;
+        && Version is {Length:>0 and <=512}
+        && (Size>0 || Size==0 && Version.StartsWith("tfsjoin1:",StringComparison.Ordinal) && Name!=DriveFile.DirectoryMarker);
 
     internal static bool PlainName(string name,bool allowDot=false) =>
         !string.IsNullOrWhiteSpace(name) && name.Length<=255 && name.IndexOfAny(Path.GetInvalidFileNameChars())<0

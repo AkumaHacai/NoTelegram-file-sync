@@ -79,10 +79,17 @@ internal static class ScheduleTest
         var loaded=(await syncs.Read()).Single();
         var resumed=now.AddDays(20);
         Check(loaded==sync && loaded.DueAt<resumed && loaded.Next(resumed).DueAt>resumed,"coalesce missed scans");
+        var live=SyncRule.Live(target,root,identity,sync.Rules,"known",false);
+        Check(live.Valid && live.OnChange && live.DueAt==null && live.Matches(target,identity,"known"),"live rule is not timed");
+        Check(!(sync with {Calendar=null,Due=default}).Valid && !(sync with {OnChange=true}).Valid &&
+            !(live with {ReceiveSaved=true}).Valid && !(live with {Due=now}).Valid,"no implicit or mixed live consent");
+        await syncs.Save([live]);
+        Check((await syncs.Read()).Single()==live,"remember live folder and masks after restart");
         var saved=sync with { Target=new(0,"Saved","saved") };
         var legacySaved=System.Text.Json.JsonSerializer.SerializeToNode(saved)!.AsObject();
         legacySaved.Remove("ReceiveSaved");
-        Check(System.Text.Json.JsonSerializer.Deserialize<SyncRule>(legacySaved) is {Valid:true,ReceiveSaved:false},
+        legacySaved.Remove("OnChange");
+        Check(System.Text.Json.JsonSerializer.Deserialize<SyncRule>(legacySaved) is {Valid:true,ReceiveSaved:false,OnChange:false},
             "legacy schedules upload only");
         Check(!(sync with {ReceiveSaved=true}).Valid,"groups cannot receive");
         await syncs.Save([saved with {ReceiveSaved=true}]);

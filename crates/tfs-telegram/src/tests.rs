@@ -40,6 +40,7 @@ fn session(replies: Vec<Value>) -> (Session, Sent) {
             user: ME,
             saved: ME,
             drive_chat: ME,
+            topics: Default::default(),
             cache: PathBuf::new(),
             recovery_cache: None,
             sent_files: Default::default(),

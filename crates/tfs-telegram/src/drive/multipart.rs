@@ -24,7 +24,8 @@ pub(super) fn project(mut file: DriveFile) -> Option<DriveFile> {
     let (size, body) = file.caption.strip_prefix(MARK)?.split_once('\n')?;
     let (name, caption) = body.split_once('\n')?;
     let size = size.parse::<u64>().ok()?;
-    if !(1..=MAX_CHUNKS * PREMIUM_LIMIT).contains(&size)
+    if size > MAX_CHUNKS * PREMIUM_LIMIT
+        || size == 0 && hash_in_caption(caption).ok()? != blake3::hash(b"")
         || name.is_empty()
         || name.contains(['/', '\\', ':'])
         || name.chars().any(char::is_control)
@@ -63,7 +64,7 @@ pub(super) fn hash_in_caption(caption: &str) -> Result<blake3::Hash> {
     blake3::Hash::from_hex(hex).context(INVALID)
 }
 
-fn chunk_name(hash: blake3::Hash, n: usize) -> String {
+pub(super) fn chunk_name(hash: blake3::Hash, n: usize) -> String {
     // Telegram can truncate the stem to 64 characters. Keep the index inside it.
     if n == 0 {
         format!("{hash}.tfschunk")
@@ -72,7 +73,7 @@ fn chunk_name(hash: blake3::Hash, n: usize) -> String {
     }
 }
 
-fn validate_catalog(
+pub(super) fn validate_catalog(
     data: &[u8],
     raw: &DriveFile,
     file: &DriveFile,
@@ -87,7 +88,11 @@ fn validate_catalog(
         name == file.name
             && caption == file.caption
             && size == file.size
-            && (2..=MAX_CHUNKS as usize).contains(&parts.len()),
+            && if size == 0 {
+                parts.is_empty() && hash_in_caption(&caption)? == blake3::hash(b"")
+            } else {
+                (2..=MAX_CHUNKS as usize).contains(&parts.len())
+            },
         INVALID
     );
     let mut previous = 0;
@@ -147,7 +152,7 @@ impl Session {
             .unwrap_or(limit);
         let mut source = regular_file(path)?;
         let size = source.metadata()?.len();
-        if size <= limit {
+        if size > 0 && size <= limit {
             // Sync supplies its own immutable staging path after releasing
             // the editor's file. Cloud revisions are already staged as well.
             drop(source);
@@ -155,6 +160,7 @@ impl Session {
         }
         let full = hash_in_caption(caption)?;
         let name = path.file_name().and_then(|v| v.to_str()).context(INVALID)?;
+        ensure!(!name_ok(name), "Служебное имя архива NoTFS");
         let header = format!("{MARK}{size}\n{name}\n{caption}");
         ensure!(
             !name.chars().any(char::is_control)
@@ -162,6 +168,15 @@ impl Session {
                 && size.div_ceil(limit) <= MAX_CHUNKS,
             "Слишком длинный путь или слишком много частей файла"
         );
+        // An empty document has a real, content-addressed catalog and no chunks.
+        // Never send padding or a zero-byte physical document to Telegram.
+        if size == 0 {
+            ensure!(
+                full == blake3::hash(b"") && !name.to_ascii_lowercase().ends_with(".tfskey"),
+                INVALID
+            );
+            return self.publish_catalog(name, caption, size, &[], &header, checkpoint);
+        }
         let mut first = [0; 8];
         source.read_exact(&mut first)?;
         ensure!(
@@ -220,11 +235,24 @@ impl Session {
             source.metadata()?.len() == size && total.finalize() == full,
             INVALID
         );
-        let data = serde_json::to_vec(&(name, caption, size, &parts))?;
+        self.publish_catalog(name, caption, size, &parts, &header, checkpoint)
+    }
+
+    fn publish_catalog(
+        &mut self,
+        name: &str,
+        caption: &str,
+        size: u64,
+        parts: &[(i64, u64, String)],
+        header: &str,
+        checkpoint: &mut dyn FnMut() -> Result<()>,
+    ) -> Result<DriveFile> {
+        let temp = tempfile::tempdir_in(&self.cache)?;
+        let data = serde_json::to_vec(&(name, caption, size, parts))?;
         ensure!(data.len() as u64 <= MAX_MANIFEST, INVALID);
         let path = temp.path().join(format!("{}.tfsjoin", blake3::hash(&data)));
         fs::write(&path, &data)?;
-        let raw = self.send_at(self.drive_chat, &path, &header, None, &mut |_| checkpoint())?;
+        let raw = self.send_at(self.drive_chat, &path, header, None, &mut |_| checkpoint())?;
         let logical = project(raw.clone()).context(INVALID)?;
         validate_catalog(&data, &raw, &logical)?;
         Ok(logical)
@@ -247,6 +275,7 @@ impl Session {
             self.drive_chat
         };
         ensure!(file.mine && !dest.try_exists()?, INVALID);
+        ensure!(!self.topics.whole(chat), crate::topics::CHOOSE);
         let raw = self.message_for(chat, file.id, mode)?.0;
         ensure!(project(raw.clone()).as_ref() == Some(file), INVALID);
         let full = hash_in_caption(&file.caption)?;
@@ -344,6 +373,56 @@ mod tests {
             data,
         )
     }
+    #[test]
+    fn catalog_sizes_survive_both_limits_and_33_gib() -> Result<()> {
+        for limit in [FREE_LIMIT, PREMIUM_LIMIT] {
+            for size in [
+                limit + 1,
+                2 * limit - 1,
+                2 * limit,
+                2 * limit + 1,
+                33u64 << 30,
+            ] {
+                let (mut raw, _) = sample(&[]);
+                let hash = blake3::hash(b"metadata only");
+                let caption = format!("#TFS1 {hash}\nWork/movie.mkv");
+                let parts: Vec<_> = (0..size.div_ceil(limit))
+                    .map(|i| (i + 1, limit.min(size - i * limit), hash.to_string()))
+                    .collect();
+                let data = serde_json::to_vec(&("movie.mkv", &caption, size, &parts))?;
+                raw.id = 100;
+                raw.size = data.len() as u64;
+                raw.name = format!("{}.tfsjoin", blake3::hash(&data));
+                raw.caption = format!("{MARK}{size}\nmovie.mkv\n{caption}");
+                let file = project(raw.clone()).unwrap();
+                assert_eq!(file.size, size);
+                assert_eq!(validate_catalog(&data, &raw, &file)?.len(), parts.len());
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn empty_catalog_is_bound_to_the_exact_name_and_digest() -> Result<()> {
+        let (mut raw, _) = sample(&[]);
+        let caption = format!("#TFS1 {}\nWork/zero.txt", blake3::hash(b""));
+        let data = serde_json::to_vec(&("zero.txt", &caption, 0, Vec::<u8>::new()))?;
+        raw.name = format!("{}.tfsjoin", blake3::hash(&data));
+        raw.size = data.len() as u64;
+        raw.caption = format!("{MARK}0\nzero.txt\n{caption}");
+        let mut logical = project(raw.clone()).unwrap();
+        assert_eq!(logical.size, 0);
+        assert!(validate_catalog(&data, &raw, &logical)?.is_empty());
+        logical.name = "wrong.txt".into();
+        assert!(validate_catalog(&data, &raw, &logical).is_err());
+        raw.caption = format!(
+            "{MARK}0\nzero.txt\n#TFS1 {}\nWork/zero.txt",
+            blake3::hash(b"wrong")
+        );
+        assert!(project(raw).is_none());
+        Ok(())
+    }
+
     #[test]
     fn one_logical_file_with_checked_order_and_size() {
         let (raw, mut data) = sample(&[1, 2]);

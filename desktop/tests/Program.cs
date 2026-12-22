@@ -8,6 +8,7 @@ if(args is ["--read-fixture",var fixture])
 }
 
 #if WINDOWS
+if(args is ["--explorer"]) { ExplorerTest.Run(); return; }
 if(args is ["--recovery-native"]) { await TreeTest.Run(); return; }
 if(args is ["--proxy-loopback"]) { await ProxyTest.Loopback(); return; }
 if(args is ["--proxy-live"]) { await AutoProxyTest.Live(); return; }
@@ -54,6 +55,12 @@ if(args is ["--vss-test"] || args is ["--copy-tree"])
             await ShadowSnapshot.CopyTree(source,full,default);
             Check(File.Exists(Path.Combine(full,"test.db")));
             await ShadowSnapshot.CopySelection(source,source,dest,paths,limit,default);
+            var zero=test.CreateSubdirectory("zero").FullName;
+            File.WriteAllBytes(Path.Combine(source,"draft.txt"),[]);
+            await ShadowSnapshot.CopySelection(source,source,zero,["draft.txt"],0,default);
+            Check(new FileInfo(Path.Combine(zero,"draft.txt")).Length==0);
+            try { await ShadowSnapshot.CopySelection(source,source,zero,["locked.bin"],0,default); throw new Exception("zero budget exceeded"); }
+            catch(InvalidDataException){}
             foreach(string name in new[]{"../bad","bad.lnk","secret.tfskey","live.sqlite","script.ps1",".env","test.db-wal","disk.vhdx"})
             {
                 try { ShadowSnapshot.ValidateSelection([name],limit); throw new Exception("unsafe VSS request"); }
@@ -81,6 +88,7 @@ if(args is ["--vss-test"] || args is ["--copy-tree"])
 if(args.Contains("--cloud-native")) { await NativeTest.Run(); await TreeTest.Run(); await ProviderTest.Run(); return; }
 await UpdateTest.Run();
 ScheduleTest.Calendar();
+await FolderChangesTest.Run();
 await ProxyTest.Routes();
 await AutoProxyTest.Routes();
 
@@ -126,7 +134,10 @@ if(OperatingSystem.IsWindows())
         var db=Path.Combine(nested,"busy.db");
         using(var locked=File.Open(db,FileMode.CreateNew,FileAccess.ReadWrite,FileShare.None))
         {
-            CloudFolder.RequireLocalSource(chosen.FullName);
+            Check(CloudFolder.RequireLocalSource(chosen.FullName)==(1,0));
+            locked.Write([1,2,3]);
+            locked.Flush(true);
+            Check(CloudFolder.RequireLocalSource(chosen.FullName)==(1,3));
             Check(CloudNative.InUse(db,false) && CloudNative.InUse(db,true));
         }
         Check(!CloudNative.InUse(db,false) && !CloudNative.InUse(db,true));
@@ -502,6 +513,7 @@ using(var retryClient=new DriveClient(new StringReader("""
     Check(request.GetProperty("retry")[0].GetString()=="docs/book.xlsx" && !request.GetProperty("repair").GetBoolean());
 }
 Check(syncEvents.SequenceEqual(new SyncUpdate[]{new("док/一.txt","sending"),new("док/一.txt","sent")}));
+Check(new SyncIssue("large.bin","size").Valid && new SyncIssue("nested.txt","path").Valid);
 using var compareOut=new StringWriter();
 using var comparer=new DriveClient(new StringReader("""
     {"ok":true,"entries":[{"relative":"док/一.txt","size":12,"date":123,"message":22,"state":"synced"}],"skipped":1}
@@ -511,7 +523,7 @@ Check(comparison.Skipped==1 && comparison.Entries.Single()==new LocalEntry("до
 Check(JsonSerializer.Deserialize<JsonElement>(compareOut.ToString()).GetProperty("op").GetString()=="comparefolder");
 using(var subsetOut=new StringWriter())
 using(var subsetClient=new DriveClient(new StringReader("""
-    {"ok":true,"entries":[{"relative":"док/一.txt","size":14,"date":124,"message":27,"state":"synced"}],"skipped":1}
+    {"ok":true,"entries":[{"relative":"док/一.txt","size":14,"date":124,"message":27,"state":"synced"}],"skipped":1,"lastAudit":1797959842}
     """),subsetOut))
 {
     var extra=new LocalEntry("keep.txt",24,212,90,"indexed");
@@ -519,6 +531,8 @@ using(var subsetClient=new DriveClient(new StringReader("""
     string[] paths=["ДОК/一.txt","removed.bin"];
     var subset=await subsetClient.CompareAsync(@"C:\Тест",group.Id,paths:paths);
     var updated=comparison.Refresh(paths,subset);
+    Check(comparison.AuditTime==null && updated.AuditTime?.ToUnixTimeSeconds()==1797959842);
+    Check((updated with {LastAudit=long.MaxValue}).AuditTime==null);
     Check(updated.Entries.Count==2 && updated.Entries.Contains(extra) && updated.Entries.Single(e=>e.Message==27).Size==14);
     Check(JsonSerializer.Deserialize<JsonElement>(subsetOut.ToString()).GetProperty("paths").GetArrayLength()==2);
     try { comparison.Refresh(paths,new([extra],0)); throw new Exception("unrelated file accepted"); }
@@ -770,6 +784,10 @@ Check(JsonSerializer.Deserialize<JsonElement>(readLog.ToString()).GetProperty("a
 Check(JsonSerializer.Deserialize<JsonElement>(readLog.ToString()).GetProperty("folder").GetString()==treeDestination);
 Console.WriteLine("Passed: recover across empty history pages with an independent destination.");
 await RecoveryTest.Run();
+await TopicRemovalTest.Run();
+#if WINDOWS
+ExplorerTest.Run();
+#endif
 
 
 await QueueTests.Run();

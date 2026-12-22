@@ -268,6 +268,7 @@ internal sealed partial class CloudFolder : IDisposable
     // missed events and files copied while the application was closed.
     private readonly Dictionary<string,(long Size,long Write,long Retry)> attempts=new(StringComparer.OrdinalIgnoreCase);
     internal static bool Candidate(string name) => DriveLink.SafeDocument(name) &&
+        !name.Equals(DriveFile.DirectoryMarker,StringComparison.OrdinalIgnoreCase) &&
         !name.StartsWith('~') && !name.StartsWith('$') && !name.EndsWith('~') &&
         name.ToLowerInvariant() is not ("pg_version" or "ibdata1" or "aria_log_control" or "id_rsa" or "id_dsa" or "id_ed25519" or "id_ecdsa"
             or "credentials" or "credentials.json" or "secrets.json" or "logins.json" or "login data" or "cookies" or "web data") &&
@@ -302,7 +303,7 @@ internal sealed partial class CloudFolder : IDisposable
             {
                 using var parents=new Parents(Root,relative);
                 var info=new FileInfo(path);
-                if(!info.Exists || (info.Attributes & options.AttributesToSkip)!=0 || info.Length<1 || info.Length>limit) continue;
+                if(!info.Exists || (info.Attributes & options.AttributesToSkip)!=0 || info.Length>limit) continue;
                 long write=info.LastWriteTimeUtc.Ticks;
                 if(attempts.TryGetValue(relative,out var last) && last.Size==info.Length && last.Write==write && last.Retry>now) continue;
                 using var local=CloudNative.Exclusive(path);
@@ -404,7 +405,7 @@ internal sealed partial class CloudFolder : IDisposable
         Save(entry with {Snapshot=expected});
         CloudNative.Mark(local.SafeFileHandle,Key(doc));
         TransferJob.Current.Value?.Token.ThrowIfCancellationRequested();
-        CloudNative.Evict(local.SafeFileHandle,Key(doc));
+        if(doc.Size>0) CloudNative.Evict(local.SafeFileHandle,Key(doc));
     }
 
     internal async Task Refresh(bool more=false,IReadOnlyList<DriveFile>? pageFiles=null)
@@ -613,7 +614,7 @@ internal sealed partial class CloudFolder : IDisposable
                 var path=Path.Combine(Root,entry.Name);
                 if(!File.Exists(path)) continue;
                 var state=CloudNative.Inspect(path);
-                if(state.InSync && !state.Pinned && !state.Offline && state.Size==entry.Doc.Size && state.Identity==Key(entry.Doc))
+                if(state.InSync && !state.Pinned && !state.Offline && state.Size>0 && state.Size==entry.Doc.Size && state.Identity==Key(entry.Doc))
                     candidates.Add(entry);
             }
             return candidates.ToArray();
@@ -683,7 +684,7 @@ internal sealed partial class CloudFolder : IDisposable
                         }
                         if(state.Offline && state.Identity==Key(entry.Doc) && entry.Pending==null && state.Size==entry.Doc.Size)
                             await ReadMovedFile(path,state.Identity);
-                        else if(state.Offline || state.Size<1 || state.Size>limit)
+                        else if(state.Offline || state.Size>limit)
                             throw new InvalidOperationException("Правки остались на диске. Проверьте размер и доступность файла.");
                         if(CloudNative.InUse(path,true))
                         {
@@ -694,7 +695,7 @@ internal sealed partial class CloudFolder : IDisposable
                         await Upload(entry,path);
                         if(!free) completed++;
                     }
-                    else if(free && !state.Offline && !state.Pinned && state.Size==entry.Doc.Size && state.Identity==Key(entry.Doc))
+                    else if(free && !state.Offline && !state.Pinned && state.Size>0 && state.Size==entry.Doc.Size && state.Identity==Key(entry.Doc))
                     {
                         Transferring?.Invoke(entry.Name,false);
                         if(await Evict(entry,path,schedule)) completed++;
@@ -755,7 +756,7 @@ internal sealed partial class CloudFolder : IDisposable
             {
                 using var source=CloudNative.Exclusive(path);
                 var state=CloudNative.Inspect(source.SafeFileHandle);
-                if(state.InSync || state.Size<1 || state.Size>limit || state.Identity!=null && state.Identity!=Key(entry.Doc))
+                if(state.InSync || state.Size>limit || state.Identity!=null && state.Identity!=Key(entry.Doc))
                     throw new IOException();
                 await using var target=new FileStream(stage,FileMode.CreateNew,FileAccess.ReadWrite,FileShare.None,65536,true);
                 await source.CopyToAsync(target,stop.Token);

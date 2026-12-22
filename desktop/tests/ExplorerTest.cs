@@ -1,0 +1,255 @@
+#if WINDOWS
+using Microsoft.Win32;
+using TfsDesktop;
+
+internal static class ExplorerTest
+{
+    private static void Check(bool success,string context)
+    {
+        if(!success) throw new InvalidDataException("Explorer: "+context);
+    }
+
+    private static void Commands()
+    {
+        const string app=@"C:\Program Files\NoTFS\TfsDesktop.exe";
+        const string path=@"D:\Моя папка\A & B (1)";
+        foreach(var action in new[]{ExplorerRequest.Sync,ExplorerRequest.Backup,ExplorerRequest.Upload,ExplorerRequest.Legacy,ExplorerRequest.Folder})
+        {
+            var request=ExplorerRequest.FromArgs([app,action,path]);
+            Check(request.Action==action && request.Path==path && ExplorerRequest.Decode(request.Encode())==request,
+                "command or IPC lost the action");
+        }
+        Check(ExplorerRequest.Decode(path)==new ExplorerRequest(ExplorerRequest.Legacy,path),"old registrations");
+        Check(ExplorerRequest.FromArgs([app,ExplorerRequest.Choose])==ExplorerRequest.Decode(ExplorerRequest.Choose),"desktop picker");
+        Check(ExplorerRequest.FromArgs([app,ExplorerRequest.Browse,path])==ExplorerRequest.Show,"browse only existing link type");
+        Check(ExplorerRequest.FromArgs([app,ExplorerRequest.Browse,path+".tfslink"]).Action==ExplorerRequest.Browse,"legacy document");
+        Check(ExplorerRequest.FromArgs([app,ExplorerRequest.Backup,path,"extra"])==ExplorerRequest.Show,"extra arguments");
+        foreach(var value in new[]{@"C:\",@"\\host\share",@".\data",@"C:\data:ads",@"C:\x\..\folder",@"C:\x|bad",
+            @"C:\foo.",@"C:\bad\ ",path+"\nmore",path+"\0data",path+"\""})
+        {
+            Check(ExplorerRequest.FromArgs([app,ExplorerRequest.Backup,value])==ExplorerRequest.Show &&
+                ExplorerRequest.Decode(ExplorerRequest.Sync+"|"+value)==null,"unsafe path "+value);
+        }
+        Check(ExplorerRequest.Decode("--delete|"+path)==null,"arbitrary shell command");
+        Check(ExplorerIntegration.Command(app,"Directory")==$"\"{app}\" --sync-folder \"%1\"" &&
+              ExplorerIntegration.Command(app,@"Directory\Background")==$"\"{app}\" --folder-actions \"%V\"" &&
+              ExplorerIntegration.Command(app,"*")==$"\"{app}\" --send-file \"%1\"" &&
+              ExplorerIntegration.Command(app,"DesktopBackground")==$"\"{app}\" --choose-folder","verb quoting");
+        Console.WriteLine("Passed: Explorer verbs, unambiguous backup activation, legacy IPC and invalid paths.");
+    }
+
+    private static void Forwarding()
+    {
+        // Never address the user's running application. Keep mutex ownership
+        // on this thread while a second instance connects from a new thread.
+        var channel=Guid.NewGuid();
+        var inbox=System.Threading.Channels.Channel.CreateUnbounded<ExplorerRequest>();
+        Task listener;
+        using(var primary=new Activation(channel))
+        {
+            Check(!primary.Forward(ExplorerRequest.Show),"isolated first instance");
+            listener=primary.Listen(request=>inbox.Writer.TryWrite(request));
+            Task.Factory.StartNew(()=>
+            {
+                const string folder=@"D:\2026\Проект 你好";
+                foreach(var request in new ExplorerRequest[]{ExplorerRequest.Show,new(ExplorerRequest.Choose,""),
+                    new(ExplorerRequest.Backup,folder),new(ExplorerRequest.Upload,folder+@"\данные.txt"),
+                    new(ExplorerRequest.Folder,folder),new(ExplorerRequest.Sync,folder),
+                    new(ExplorerRequest.Browse,folder+@"\old.tfslink"),new(ExplorerRequest.Legacy,folder)})
+                {
+                    using var next=new Activation(channel);
+                    Check(next.Forward(request),"second instance did not forward");
+                    var received=inbox.Reader.ReadAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(5)).GetAwaiter().GetResult();
+                    Check(received==request,"wrong action delivered to running window");
+                }
+            },CancellationToken.None,TaskCreationOptions.LongRunning,TaskScheduler.Default).GetAwaiter().GetResult();
+        }
+        listener.WaitAsync(TimeSpan.FromSeconds(5)).GetAwaiter().GetResult();
+        Console.WriteLine("Passed: eight single-instance Explorer activations on an isolated local pipe.");
+    }
+
+    private static void Registration(string temp)
+    {
+        // Only a private volatile test tree, never the real Classes or Explorer keys.
+        string sandbox=@"Software\NoTFS-OfflineTest-"+Guid.NewGuid().ToString("N");
+        using var taken=Registry.CurrentUser.OpenSubKey(sandbox);
+        Check(taken==null,"temporary registry collision");
+        try
+        {
+            using var user=Registry.CurrentUser.CreateSubKey(sandbox,true,RegistryOptions.Volatile);
+            object? Read(string key,string? name=null)
+            {
+                using var item=user.OpenSubKey(key);
+                return item?.GetValue(name,null,RegistryValueOptions.DoNotExpandEnvironmentNames);
+            }
+            void Put(string key,string? name,object value)
+            {
+                using var item=user.CreateSubKey(key,true,RegistryOptions.Volatile);
+                item.SetValue(name,value);
+            }
+            string home=Path.Combine(temp,"NoTFS root");
+            string exe=Path.Combine(temp,"TfsDesktop.exe"),icon=Path.Combine(temp,"app.ico");
+            File.WriteAllText(exe,"fixture");
+            File.WriteAllText(icon,"fixture");
+            var editor=new ExplorerRegistration(user,exe,icon,home,temp,x=>x,RegistryOptions.Volatile);
+            string dir=ExplorerRegistration.Verb("Directory"),file=ExplorerRegistration.Verb("*");
+            string cls=ExplorerRegistration.ClassKey,ns=ExplorerRegistration.NamespaceKey;
+            string bag=cls+@"\Instance\InitPropertyBag";
+            Check(editor.ReadOptions()==null && !editor.Pinned,"fresh profile");
+            Put(dir,"TfsOwner",ExplorerRegistration.ClassId);
+            Put(dir,null,"Синхронизировать с NoTFS");
+            Put(dir+@"\command",null,$"\"{exe}\" --sync \"%1\"");
+            Check(editor.ReadOptions()==ExplorerOptions.Legacy && !editor.IsOtherCopy(),"legacy migration");
+            Check(editor.Apply(ExplorerOptions.Legacy) && editor.Pinned,"first repair");
+            Check(Directory.Exists(home) && Read(bag,"TargetFolderPath") as string==home &&
+                Read(cls,"System.IsPinnedToNameSpaceTree") is 1 && Read(ns) as string=="NoTFS","namespace was not pinned");
+            Check(Read(dir)==null && Read(dir+@"\command")==null && Read(dir,"MUIVerb") as string=="NoTFS" &&
+                Read(dir,"SubCommands") as string=="" && Read(dir+@"\shell\02Backup\command") as string==
+                ExplorerIntegration.Command(exe,"Directory",true),"directory cascade");
+            Check(Read(file+@"\shell\02Backup\command")==null && Read(file+@"\shell\01Action\command") as string==
+                ExplorerIntegration.Command(exe,"*"),"no folder backup on a single file");
+            Check(!editor.Apply(ExplorerOptions.Legacy),"idempotent registration");
+            ShellMenuTest.Verify(user,"Directory",home,"Синхронизация папки…","Создать резервную копию…","Открыть NoTFS");
+            ShellMenuTest.Verify(user,"*",icon,"Отправить в чат…","Открыть NoTFS");
+            ShellMenuTest.Verify(user,@"Directory\Background",home,"Действия с папкой в NoTFS…");
+            ShellMenuTest.Verify(user,"DesktopBackground",home,"Выбрать папку для NoTFS…");
+            Directory.Delete(home);
+            Check(editor.Apply(ExplorerOptions.Legacy) && Directory.Exists(home) && !editor.Apply(ExplorerOptions.Legacy),
+                "missing physical root must notify Explorer exactly once");
+            Put(ExplorerRegistration.HideKey,ExplorerRegistration.ClassId,0);
+            Put(dir+@"\shell\02Backup\command",null,"missing");
+            Check(editor.Apply(ExplorerOptions.Legacy) &&
+                Read(ExplorerRegistration.HideKey,ExplorerRegistration.ClassId) is 1 &&
+                Read(dir+@"\shell\02Backup\command") as string==ExplorerIntegration.Command(exe,"Directory",true),
+                "repair incomplete child verbs or duplicate desktop icons");
+            user.DeleteSubKeyTree(ns);
+            user.DeleteSubKeyTree(dir);
+            Put(bag,"TargetFolderPath",temp);
+            Put(cls,"System.IsPinnedToNameSpaceTree",0);
+            Check(editor.ReadOptions()==ExplorerOptions.Legacy && !editor.Pinned && editor.Apply(ExplorerOptions.Legacy) && editor.Pinned &&
+                Read(ns) as string=="NoTFS" && Read(bag,"TargetFolderPath") as string==home &&
+                Read(cls,"System.IsPinnedToNameSpaceTree") is 1 && Read(dir,"MUIVerb") as string=="NoTFS",
+                "missing namespace, wrong path, pin and missing verb");
+            var portable=Path.Combine(Directory.CreateDirectory(Path.Combine(temp,"portable")).FullName,"TfsDesktop.exe");
+            File.WriteAllText(portable,"fixture");
+            var other=new ExplorerRegistration(user,portable,icon,home,temp,x=>"test "+x,RegistryOptions.Volatile);
+            Check(other.IsOtherCopy(),"portable build displaced installed registration");
+            other.Apply(ExplorerOptions.Legacy);
+            Check(editor.IsOtherCopy() && !other.IsOtherCopy() &&
+                Read(dir+@"\shell\01Action","MUIVerb") as string=="test Синхронизация папки…",
+                "explicit build or menu language choice was lost");
+            File.Delete(portable);
+            Check(!editor.IsOtherCopy(),"installed build cannot repair a missing portable executable");
+            var local=Path.Combine(home,"Important");
+            File.WriteAllText(local,"keep");
+            editor.Apply(ExplorerOptions.FoldersOnly);
+            Check(Read(dir,"TfsOwner")==null && Read(cls,"System.IsPinnedToNameSpaceTree") is 1,"sidebar only");
+            editor.Apply(new(false,true,false));
+            Check(!editor.Pinned && Read(cls)==null && Read(ns)==null && Read(dir,"MUIVerb") as string=="NoTFS","commands only");
+            editor.Apply(default);
+            Check(editor.ReadOptions()==new ExplorerOptions() && !editor.Apply(default) && File.ReadAllText(local)=="keep",
+                "opt-out lost or data removed");
+            Put(file,"TfsOwner","foreign");
+            bool refused=false;
+            try { editor.Apply(ExplorerOptions.Legacy); } catch(InvalidOperationException) {refused=true;}
+            Check(refused && Read(cls)==null && Read(file,"TfsOwner") as string=="foreign" &&
+                editor.ReadOptions()==new ExplorerOptions(),"foreign verb must not be overwritten");
+        }
+        finally { Registry.CurrentUser.DeleteSubKeyTree(sandbox,false); }
+        Console.WriteLine("Passed: private registry, missing namespace recovery, partial registration, independent switches and ownership.");
+    }
+
+    private static void Folders(string temp)
+    {
+        string root=Directory.CreateDirectory(Path.Combine(temp,"Library")).FullName;
+        string folder=Directory.CreateDirectory(Path.Combine(temp,"personal","Фото 2026")).FullName;
+        string twin=Directory.CreateDirectory(Path.Combine(temp,"other","Фото 2026")).FullName;
+        string real=Directory.CreateDirectory(Path.Combine(root,"Фото 2026")).FullName;
+        string nested=Directory.CreateDirectory(Path.Combine(root,"Recovery","Snapshot")).FullName;
+        File.WriteAllText(Path.Combine(real,"existing"),"keep");
+        File.WriteAllText(Path.Combine(folder,"sentinel.txt"),"original");
+        File.WriteAllText(Path.Combine(twin,"other.txt"),"other");
+        using var source=CloudNative.LockRoot(folder);
+        var target=new ExplorerSource(folder,CloudNative.RootIdentity(source));
+        var selection=new ExplorerSource[]{target,target,new(twin),new(nested),new(root),new(temp)};
+        Check(ExplorerFolders.Update(root,selection),"no shortcuts created");
+        string first=Path.Combine(root,"Фото 2026 (NoTFS)"),second=Path.Combine(root,"Фото 2026 (NoTFS 2)");
+        Check(Directory.Exists(first) && Directory.Exists(second) && Directory.GetDirectories(root).Length==4 &&
+            !File.GetAttributes(first).HasFlag(FileAttributes.ReparsePoint),"duplicate, existing or nested folders");
+        Check(File.Exists(Path.Combine(first,"target.lnk")) && !File.Exists(Path.Combine(first,"sentinel.txt")),
+            "shortcut must not be a junction, copy or hard link");
+        Check(ExplorerFolders.Resolve(root,first,selection)==folder && ExplorerFolders.Resolve(root,second,selection)==twin &&
+            ExplorerFolders.Resolve(root,real,selection)==real && ExplorerFolders.Resolve(root,folder,selection)==folder,
+            "wrong source selected for shell command");
+        bool stale=false;
+        try { ExplorerFolders.Resolve(root,first,[target with {Identity="replaced"},new(twin)]); }
+        catch(InvalidDataException) { stale=true; }
+        Check(stale,"disconnected alias was resolved");
+        File.Delete(Path.Combine(first,"target.lnk"));
+        Check(ExplorerFolders.Update(root,selection) && File.Exists(Path.Combine(first,"target.lnk")) &&
+            Directory.GetDirectories(root).Length==4 && ExplorerFolders.Resolve(root,first,selection)==folder,
+            "lost shortcut was not restored in place");
+        File.SetAttributes(second,FileAttributes.Normal);
+        File.Delete(Path.Combine(second,"target.lnk"));
+        File.Delete(Path.Combine(second,"desktop.ini"));
+        Directory.Delete(second);
+        Check(ExplorerFolders.Update(root,selection) && ExplorerFolders.Resolve(root,second,selection)==twin,
+            "removed shortcut folder did not reappear");
+        File.SetAttributes(first,FileAttributes.Normal);
+        Check(ExplorerFolders.Update(root,selection) && File.GetAttributes(first).HasFlag(FileAttributes.ReadOnly) &&
+            Directory.GetDirectories(root).Length==4,"missing shell customization attribute created a duplicate");
+        // Verify the actual Windows shell recognizes the directory as a folder
+        // shortcut and enumerates its source, without opening a visible window.
+        var type=Type.GetTypeFromProgID("Shell.Application",true)!;
+        dynamic shell=Activator.CreateInstance(type)!;
+        dynamic items=shell.NameSpace(root);
+        dynamic item=items.ParseName(Path.GetFileName(first));
+        Check((bool)item.IsFolder && (bool)item.IsLink,"unrecognized folder shortcut");
+        dynamic view=item.GetFolder;
+        Check(view.ParseName("sentinel.txt")!=null && view.ParseName("other.txt")==null,
+            "shell shortcut points at the wrong folder");
+        Check(!ExplorerFolders.Update(root,selection),"unchanged links churn");
+        Check(ExplorerFolders.Update(root,[target]) && Directory.Exists(first) && !Directory.Exists(second),
+            "disconnect touched the wrong folder");
+        Check(ExplorerFolders.Update(root,[target with {Identity="replaced"}]) && !Directory.Exists(first),
+            "stale folder identity");
+        Check(ExplorerFolders.Update(root,[target]),"reconnect");
+        File.WriteAllText(Path.Combine(first,"user.txt"),"preserve");
+        ExplorerFolders.Update(root,[]);
+        Check(File.ReadAllText(Path.Combine(first,"user.txt"))=="preserve" &&
+            File.ReadAllText(Path.Combine(real,"existing"))=="keep" &&
+            File.ReadAllText(Path.Combine(folder,"sentinel.txt"))=="original" &&
+            File.ReadAllText(Path.Combine(twin,"other.txt"))=="other","repurposed directory or original removed");
+        Check(ExplorerFolders.Update(root,[new(twin)]),"second creation");
+        File.AppendAllText(Path.Combine(second,"target.lnk"),"changed");
+        bool rejected=false;
+        try { ExplorerFolders.Resolve(root,second,[target,new(twin)]); } catch(InvalidDataException) { rejected=true; }
+        Check(rejected,"trusted a modified shortcut");
+        ExplorerFolders.Update(root,[]);
+        Check(File.Exists(Path.Combine(second,"target.lnk")),"modified shortcut was removed");
+        Console.WriteLine("Passed: native Shell folder shortcuts, matching contents, collisions, deduplication, detach, changed identity and originals.");
+    }
+
+    internal static void Run()
+    {
+        Commands();
+        Forwarding();
+        var temp=Directory.CreateTempSubdirectory("NoTFS-Explorer-");
+        try
+        {
+            Registration(temp.FullName);
+            Folders(temp.FullName);
+        }
+        finally
+        {
+            if(temp.Parent?.FullName==Path.TrimEndingDirectorySeparator(Path.GetFullPath(Path.GetTempPath())) &&
+                temp.Name.StartsWith("NoTFS-Explorer-",StringComparison.Ordinal) && temp.LinkTarget==null)
+            {
+                foreach(var dir in temp.EnumerateDirectories("*",SearchOption.AllDirectories))
+                    dir.Attributes&=~FileAttributes.ReadOnly;
+                temp.Delete(recursive:true);
+            }
+        }
+    }
+}
+#endif

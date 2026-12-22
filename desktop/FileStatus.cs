@@ -87,14 +87,13 @@ public sealed partial class MainWindow
         _comparisonBase=folder;
         _rowStages.Clear();
         UpdateAccount();
-        Filter();
+        Filter(keepPosition:true);
     }
 
     private void ShowFileProgress(SyncUpdate update)
     {
         _rowStages[update.Relative]=update.Stage;
-
-        Filter();
+        Filter(keepPosition:true);
     }
 
     private void MarkTransfer(string path,string state)
@@ -103,7 +102,9 @@ public sealed partial class MainWindow
             ShowFileProgress(new(Path.GetRelativePath(_comparisonBase,path).Replace('\\','/'),state));
     }
 
-    private async void ChooseLocalFolder(object sender,RoutedEventArgs args)
+    private async void ChooseLocalFolder(object sender,RoutedEventArgs args)=>await ShowLocalMenu();
+
+    private async Task ShowLocalMenu()
     {
         if(_session==null || _busy) return;
         if(_comparisonFolder is not {} path)
@@ -115,10 +116,10 @@ public sealed partial class MainWindow
         menu.Items.Add(new MenuFlyoutItem{Text=DriveClient.Display(path,56),IsEnabled=false});
         AddMenu(menu,"Открыть папку",()=>Run("Открыть папку",async ()=>
             await Launcher.LaunchFolderAsync(await StorageFolder.GetFolderFromPathAsync(path))));
-        AddMenu(menu,"Сравнить ещё раз",()=>Run("Сравнить с ПК",UpdateComparison),
-            hint:T("Сравнить с папкой на ПК без отправки файлов"));
         if(_folder==null)
         {
+            AddMenu(menu,"Сравнить ещё раз",()=>Run("Сравнить с ПК",UpdateComparison),!_destination.WholeForum,
+                hint:T("Сравнить с папкой на ПК без отправки файлов"));
             AddMenu(menu,"Начать синхронизацию",()=>Run("Синхронизация папки",()=>ConfirmFolder(path,direct:true)));
             AddMenu(menu,"Выбрать папку…",()=>Run("Сравнить с ПК",PickComparison));
             AddMenu(menu,"Скрыть папку ПК",()=>{ ResetComparison(); UpdateAccount(); Filter(); return Task.CompletedTask; });
@@ -126,24 +127,15 @@ public sealed partial class MainWindow
         else
         {
             menu.Items.Add(new MenuFlyoutSeparator());
-            var rule=_syncRules.GetValueOrDefault(_destination.Id);
-            menu.Items.Add(new MenuFlyoutItem{Text=SyncDirection(_connections.GetValueOrDefault(_destination.Id).ReceiveSaved),IsEnabled=false});
-            menu.Items.Add(new MenuFlyoutItem{Text=rule==null ? SyncFrequency() : CalendarLabel(rule.Calendar),IsEnabled=false});
-            AddMenu(menu,"Синхронизировать сейчас",()=>Run("Проверить изменения",()=>Reconcile(_destination,path)));
-            AddMenu(menu,ReviewFilesTitle,()=>Run(ReviewFilesTitle,()=>Reconcile(_destination,path,edit:true)),!_transfers.Active);
-            AddMenu(menu,ScheduleTitle,()=>Run(ScheduleTitle,()=>EditSchedule(new(_destination,path,rule))),
-                _syncStore!=null && !_transfers.Active);
-            if(_pendingFiles.Any(p=>p.Key.Target.Id==_destination.Id && p.Value.CanSnapshot))
-                AddMenu(menu,"Сохранить из снимка Windows…",()=>Run(ShadowTitle,()=>OfferShadow(_destination,path)));
-            AddMenu(menu,"Работа с файлами…",OpenFileSettings);
-            AddMenu(menu,"Остановить синхронизацию",()=>
-            {
-                if(rule!=null) return Run(ScheduleTitle,()=>DeleteSchedule(new(rule.Target,path,rule)));
-                StopSync();
-                Filter();
-                Notify("Синхронизация остановлена.");
-                return Task.CompletedTask;
-            });
+            var item=new ScheduleItem(_destination,path,_syncRules.GetValueOrDefault(_destination.Id));
+            foreach(string line in FolderStatus(item).Split('\n'))
+                menu.Items.Add(new MenuFlyoutItem{Text=line,IsEnabled=false});
+            AddMenu(menu,FolderSettingsTitle,()=>Run(FolderSettingsTitle,()=>EditSchedule(item)),!_transfers.Active);
+            AddMenu(menu,"Проверить и синхронизировать",()=>Run("Проверить изменения",()=>Reconcile(item.Target,path)),item.Target.CanWrite,
+                hint:T("Проверить содержимое всех файлов и отправить изменения"));
+            if(item.Target.CanWrite && _pendingFiles.Any(p=>p.Key.Target.Id==item.Target.Id && p.Value.CanSnapshot))
+                AddMenu(menu,"Сохранить из снимка Windows…",()=>Run(ShadowTitle,()=>OfferShadow(item.Target,path)));
+            AddMenu(menu,"Остановить синхронизацию",()=>Run(FolderSettingsTitle,()=>DeleteSchedule(item)),!_transfers.Active);
         }
         menu.ShowAt(LocalFolderButton);
     }
@@ -174,12 +166,15 @@ public sealed partial class MainWindow
         if(!await Launcher.LaunchFolderAsync(folder,options)) throw new IOException();
     });
 
-    private void AddMenu(MenuFlyout menu,string title,Func<Task> action,bool enabled=true,string? hint=null)
+    private void AddMenu(MenuFlyout menu,string title,Func<Task> action,bool enabled=true,string? hint=null)=>
+        menu.Items.Add(MenuCommand(title,action,enabled,hint));
+
+    private MenuFlyoutItem MenuCommand(string title,Func<Task> action,bool enabled=true,string? hint=null)
     {
         var item=new MenuFlyoutItem{Text=T(title),FlowDirection=Manager.FlowDirection,IsEnabled=enabled};
         if(hint!=null) ToolTipService.SetToolTip(item,hint);
         item.Click+=async (_,_)=>{ if(!_busy) await action(); };
-        menu.Items.Add(item);
+        return item;
     }
 
     private void FileContextRequested(UIElement sender,ContextRequestedEventArgs e)
@@ -210,6 +205,12 @@ public sealed partial class MainWindow
         }
         else if(!file.IsBackup)
             AddMenu(menu,"Сравнить с ПК",()=>Run("Сравнить с ПК",_comparisonFolder==null?PickComparison:UpdateComparison));
+        if(_destination.CanWrite && file.Mine && !file.IsBackup && file.Tree?.Split('/') is [var root,_,..])
+        {
+            var target=_destination;
+            menu.Items.Add(new MenuFlyoutSeparator());
+            AddMenu(menu,RemoveTitle,()=>StartRemoval(target,root),!_removing.Contains(target.Id));
+        }
         if(e.TryGetPosition(row,out var point)) menu.ShowAt(row,new FlyoutShowOptions{Position=point});
         else menu.ShowAt(row);
     }

@@ -6,7 +6,7 @@
 
 [Download NoTFS 0.7.5](https://github.com/AkumaHacai/NoTelegram-file-sync/releases/tag/v0.7.5) for Windows 11. [Restore selected folders](README.md#restore-folders-on-a-new-pc) as regular files or open them on demand. Pick a destination for both the files and temporary downloads. [Automatic connections](README.md#connect-through-a-proxy) can use direct access, the Windows proxy or a local TG WS Proxy.
 
-Windows 11 users can [schedule sync and encrypted backups](README.md#schedule-sync-and-backups) separately and [test a Telegram proxy](README.md#connect-through-a-proxy) before sign-in. A [live x64 run](docs/status.md#live-telegram-test) verified that the two jobs share a queue, a missed sync runs once after restart and the restored bytes match. The maintainer also [checked recovery](docs/recovery-test.md#results) on a clean Windows profile with all three key locations.
+Windows 11 users can [save file versions and schedule encrypted backups](README.md#file-versions-and-full-backups) and [test a Telegram proxy](README.md#connect-through-a-proxy) before sign-in. A [live x64 run](docs/status.md#live-telegram-test) verified that the two jobs share a queue, a missed sync runs once after restart and the restored bytes match. The maintainer also [checked recovery](docs/recovery-test.md#results) on a clean Windows profile with all three key locations.
 
 [Windows and Telegram tests](docs/status.md) cover interrupted transfers, large backups, recovery and folder download settings. Switching between two independent live proxies and abrupt power loss are still open checks.
 

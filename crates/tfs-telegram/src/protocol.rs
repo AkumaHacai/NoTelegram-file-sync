@@ -88,7 +88,13 @@ fn operation(request: &Value) -> &'static str {
         "searchChatMessages" if request["query"] == "" => "Не удалось получить список документов",
         "searchChatMessages" if request["filter"].is_null() => "Не удалось проверить версии файла",
         "searchChatMessages" => "Не удалось выполнить поиск документов",
-        "getChatHistory" => "Не удалось получить историю чата",
+        "getChatHistory" | "getForumTopicHistory" => "Не удалось получить историю чата",
+        "getForumTopics" | "getForumTopic" => {
+            "Не удалось проверить тему. Обновите список тем и выберите её заново."
+        }
+        "getMessageProperties" | "deleteMessages" => {
+            "Не удалось подтвердить удаление. Проверьте права и обновите список."
+        }
         "getChat" | "getSupergroup" | "getBasicGroup" => "Не удалось проверить доступ к чату",
         "getMessage" => "Не удалось открыть сообщение",
         "downloadFile" => "Не удалось загрузить документ",
@@ -157,6 +163,13 @@ fn send_error(event: &Value) -> anyhow::Error {
 }
 
 impl SyncStop {
+    pub(crate) fn destination(message: &str) -> Self {
+        Self {
+            message: message.into(),
+            transient: false,
+            throttled: false,
+        }
+    }
     pub fn timeout() -> Self {
         Self {
             message: "истекло время ожидания TDLib".into(),
@@ -226,6 +239,13 @@ fn sanitized_error(event: &Value, operation: &'static str) -> anyhow::Error {
             if message.starts_with("Too Many Requests") || message.starts_with("FLOOD_WAIT") =>
         {
             anyhow::anyhow!("Telegram временно ограничил запросы. Подождите и повторите позже.")
+        }
+        (400 | 403, "TOPIC_CLOSED" | "TOPIC_HIDDEN") => {
+            SyncStop::destination(crate::topics::CLOSED).into()
+        }
+        (400 | 403 | 404, "TOPIC_DELETED" | "TOPIC_ID_INVALID" | "MESSAGE_THREAD_INVALID") => {
+            anyhow::Error::new(Unavailable::Chat)
+                .context(SyncStop::destination(crate::topics::INVALID))
         }
         (400, "PASSWORD_HASH_INVALID") => PasswordRejected.into(),
         (400, "API_ID_INVALID" | "API_ID_PUBLISHED_FLOOD") => {

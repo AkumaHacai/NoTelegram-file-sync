@@ -12,21 +12,15 @@ public sealed partial class MainWindow
     private readonly CancellationTokenSource _updateLifetime = new();
     private bool _checkingUpdates, _manualUpdate;
 
-    private Grid UpdateSettingsControl(Flyout? flyout)
+    private Button UpdateSettingsControl(Flyout? flyout)
     {
-        var row = new Grid { ColumnSpacing=8 };
-        row.ColumnDefinitions.Add(new ColumnDefinition());
-        row.ColumnDefinitions.Add(new ColumnDefinition { Width=GridLength.Auto });
-        row.Children.Add(new TextBlock { Text=$"NoTFS {Updates.Current}", VerticalAlignment=VerticalAlignment.Center });
-        var check = new Button { Content=T("Проверить обновления") };
+        var check = new Button { Content=T("Проверить обновления"),HorizontalAlignment=HorizontalAlignment.Stretch };
         check.Click += async (_,_) =>
         {
             flyout?.Hide();
             await CheckUpdates(manual:true);
         };
-        Grid.SetColumn(check,1);
-        row.Children.Add(check);
-        return row;
+        return check;
     }
 
     private ContentDialog UpdateDialog(AppRelease? release)

@@ -7,8 +7,9 @@ internal sealed partial class CloudFolder
 
     // Metadata only. Check nested and disconnected sync roots too. Never open
     // file contents or traverse a junction while deciding whether to pack.
-    internal static void RequireLocalSource(string source)
+    internal static (long Files,long Bytes) RequireLocalSource(string source)
     {
+        long count=0,bytes=0;
         if(CloudNative.IsCloudPath(source)) throw new InvalidOperationException(LocalOnly);
         FolderSafety.RequireSource(source);
         var pending=new Stack<string>();
@@ -22,8 +23,10 @@ internal sealed partial class CloudFolder
                 if((info.Attributes & (FileAttributes.Offline|FileAttributes.ReparsePoint))!=0)
                     throw new InvalidOperationException(LocalOnly);
                 if(info is DirectoryInfo) pending.Push(info.FullName);
+                else if(info is FileInfo file) { count++; bytes=checked(bytes+file.Length); }
             }
         }
+        return (count,bytes);
     }
 
     internal sealed record ReturnPlan(Entry[] Remote)

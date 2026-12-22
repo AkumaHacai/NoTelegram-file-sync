@@ -3,6 +3,7 @@ mod backup;
 mod cloud;
 mod files;
 mod recovery;
+mod removal;
 mod sync;
 #[cfg(test)]
 mod tests;
@@ -78,9 +79,33 @@ enum Request {
         verify: bool,
     },
     Targets,
+    ForumTopics {
+        chat: i64,
+        read_only: bool,
+    },
     CreateChat {
         title: String,
         channel: bool,
+    },
+    RemoveFolders {
+        chat: i64,
+    },
+    RemovePlan {
+        chat: i64,
+        root: String,
+    },
+    RemoveCommit {
+        chat: i64,
+        root: String,
+        token: String,
+    },
+    RemoveKeep {
+        chat: i64,
+        root: String,
+    },
+    ReconnectFolder {
+        chat: i64,
+        folder: SourceFolder,
     },
     FolderStatus {
         chat: i64,
@@ -369,8 +394,24 @@ fn display(file: &DriveFile) -> Value {
         "mine":file.mine,"tree":sync::tree_path(file),"key_mode":backup::key::displayed_mode(file)})
 }
 
+// A legacy forum view may contain equal paths in different topics. Do not
+// collapse them as revisions or expose cross-topic version actions.
+fn listed_file(session: &Session, file: &DriveFile) -> Value {
+    if session.whole_forum() {
+        display(file)
+    } else {
+        cloud::catalog_entry(file, session.drive_target_id())
+    }
+}
+
+fn target_row(target: &tfs_telegram::DriveTarget) -> Value {
+    json!({"id":target.id,"title":target.title,"kind":target.kind,
+        "forum":target.forum,"groupId":target.group_id,"topicId":target.topic_id,"closed":target.closed})
+}
+
 #[derive(Default)]
 struct Library {
+    remover: removal::Remover,
     shadow: Option<sync::Shadow>,
     cloud: cloud::Workspace,
     recovery: cloud::Workspace,
@@ -393,6 +434,11 @@ impl Request {
             | Self::Backup { chat, .. }
             | Self::RestoreBackup { chat, .. }
             | Self::CompareFolder { chat, .. }
+            | Self::RemoveFolders { chat }
+            | Self::RemovePlan { chat, .. }
+            | Self::RemoveCommit { chat, .. }
+            | Self::RemoveKeep { chat, .. }
+            | Self::ReconnectFolder { chat, .. }
             | Self::FolderStatus { chat, .. }
             | Self::ReviewFolder { chat, .. }
             | Self::CloudImport { chat, .. }
@@ -411,35 +457,51 @@ impl Request {
         }
     }
 
+    fn check_operation(&self, target: &tfs_telegram::DriveTarget) -> Result<()> {
+        if matches!(
+            self,
+            Self::List { .. }
+                | Self::Locate { .. }
+                | Self::Open { .. }
+                | Self::Save { .. }
+                | Self::CloudRelease { .. }
+                | Self::ShadowRelease { .. }
+        ) {
+            return Ok(());
+        }
+        // An unscoped forum can only show the legacy view. Closed topics can
+        // still be read, including for restoration and version history.
+        if target.forum && target.topic_id == 0
+            || matches!(
+                self,
+                Self::Upload { .. }
+                    | Self::Sync(_)
+                    | Self::BackupPlan { .. }
+                    | Self::Backup { .. }
+                    | Self::RestoreVersion { .. }
+                    | Self::CloudStage { .. }
+                    | Self::CloudPut { .. }
+                    | Self::CloudImport { .. }
+                    | Self::ShadowUpload { .. }
+                    | Self::ShadowPlan { .. }
+                    | Self::ReconnectFolder { .. }
+                    | Self::FolderStatus { .. }
+                    | Self::RemoveFolders { .. }
+                    | Self::RemovePlan { .. }
+                    | Self::RemoveCommit { .. }
+            )
+        {
+            target.require_write()?;
+        }
+        Ok(())
+    }
+
     fn check_destination(&self, active: i64) -> Result<()> {
-        match self {
-            Self::Select { chat } => ensure!(*chat <= 0, "Личные чаты недоступны"),
-            Self::List { chat, .. }
-            | Self::CloudImport { chat, .. }
-            | Self::CloudList { chat, .. }
-            | Self::History { chat, .. }
-            | Self::RestoreVersion { chat, .. }
-            | Self::CloudGet { chat, .. }
-            | Self::CloudStage { chat, .. }
-            | Self::CloudPut { chat, .. }
-            | Self::CloudRelease { chat, .. }
-            | Self::Locate { chat, .. }
-            | Self::Open { chat, .. }
-            | Self::Save { chat, .. }
-            | Self::Upload { chat, .. }
-            | Self::BackupPlan { chat, .. }
-            | Self::Backup { chat, .. }
-            | Self::RestoreBackup { chat, .. }
-            | Self::CompareFolder { chat, .. }
-            | Self::FolderStatus { chat, .. }
-            | Self::ReviewFolder { chat, .. }
-            | Self::ShadowPlan { chat, .. }
-            | Self::ShadowUpload { chat, .. }
-            | Self::ShadowRelease { chat, .. }
-            | Self::Sync(sync::Request { chat, .. }) => {
-                ensure!(*chat <= 0 && *chat == active, "Выберите чат заново");
-            }
-            _ => {}
+        if let Self::Select { chat } = self {
+            ensure!(*chat <= 0, "Личные чаты недоступны");
+        }
+        if let Some(chat) = self.worker_chat() {
+            ensure!(chat <= 0 && chat == active, "Выберите чат заново");
         }
         Ok(())
     }
@@ -472,6 +534,10 @@ impl Library {
     ) -> Result<Value> {
         request.check_destination(session.drive_target_id())?;
         match request {
+            Request::ForumTopics { chat, read_only } => {
+                let topics = session.drive_topics(chat, read_only)?;
+                Ok(json!({"ok":true,"topics":topics.iter().map(target_row).collect::<Vec<_>>()}))
+            }
             Request::CloudList { before, .. } => cloud::list(session, before),
             Request::History { id, version, .. } => cloud::history(session, id, &version),
             Request::RestoreVersion {
@@ -491,7 +557,7 @@ impl Library {
                     folder.as_deref(),
                     allow_restricted,
                 )?;
-                let response = json!({"ok":true,"file":cloud::catalog_entry(&file, session.drive_target_id())});
+                let response = json!({"ok":true,"file":listed_file(session,&file)});
                 self.seen.insert(file.id, file);
                 Ok(response)
             }
@@ -514,7 +580,7 @@ impl Library {
             Request::Locate { id, .. } => {
                 let file = session.drive_info(id)?;
                 files::validate_name(&file.name)?;
-                let response = json!({"ok":true,"file":cloud::catalog_entry(&file, session.drive_target_id())});
+                let response = json!({"ok":true,"file":listed_file(session,&file)});
                 self.seen.insert(file.id, file);
                 Ok(response)
             }
@@ -529,8 +595,7 @@ impl Library {
                         .map(display)
                         .collect();
                     if !visible.is_empty() {
-                        targets
-                            .push(json!({"id":target.id,"title":target.title,"kind":target.kind}));
+                        targets.push(target_row(&target));
                         recent.push(json!({"chat":target.id,"files":visible}));
                     }
                 }
@@ -561,7 +626,7 @@ impl Library {
                 let mut targets = Vec::new();
                 let mut groups = Vec::new();
                 for (target, writable) in session.drive_directory()? {
-                    let row = json!({"id":target.id,"title":target.title,"kind":target.kind});
+                    let row = target_row(&target);
                     if recovery || writable {
                         targets.push(row.clone());
                     }
@@ -573,7 +638,9 @@ impl Library {
             }
             Request::CreateChat { title, channel } => {
                 let target = session.drive_create_private(&title, channel)?;
-                Ok(json!({"ok":true,"id":target.id,"title":target.title,"kind":target.kind}))
+                let mut row = target_row(&target);
+                row["ok"] = json!(true);
+                Ok(row)
             }
             Request::Select { chat } => {
                 let target = session.drive_select(chat)?;
@@ -581,7 +648,9 @@ impl Library {
                     recovery: std::mem::take(&mut self.recovery),
                     ..Self::default()
                 };
-                Ok(json!({"ok":true,"id":target.id,"title":target.title,"kind":target.kind}))
+                let mut row = target_row(&target);
+                row["ok"] = json!(true);
+                Ok(row)
             }
             Request::BackupPlan {
                 rules,
@@ -589,7 +658,6 @@ impl Library {
                 folder,
                 live_sqlite,
             } => {
-                session.drive_validate_target()?;
                 let job = backup::Job {
                     rules: rules.unwrap_or(sync::Rules::BACKUP),
                     live_sqlite,
@@ -622,7 +690,6 @@ impl Library {
                 token,
             } => {
                 let key = key_mode.select(key, passphrase)?;
-                session.drive_validate_target()?;
                 let job = backup::Job {
                     rules: rules.unwrap_or(sync::Rules::BACKUP),
                     live_sqlite,
@@ -677,6 +744,19 @@ impl Library {
                 };
                 job.restore(session, &root, key, &dest, decision, report)
             }
+            Request::RemoveFolders { .. } => removal::folders(session, profile.path()),
+            Request::RemovePlan { root, .. } => {
+                self.remover.preview(session, profile.path(), &root)
+            }
+            Request::RemoveCommit { root, token, .. } => {
+                self.seen.clear();
+                self.remover
+                    .commit(session, profile.path(), &root, &token, report)
+            }
+            Request::RemoveKeep { root, .. } => self.remover.keep(session, profile.path(), &root),
+            Request::ReconnectFolder { chat, folder } => {
+                sync::reconnect(profile.path(), session.user_id(), chat, &folder.resolve()?)
+            }
             Request::FolderStatus { chat, folder } => sync::folder_status(
                 session,
                 profile.path(),
@@ -701,41 +781,34 @@ impl Library {
                 folder,
                 rules,
                 paths,
-            } => {
-                session.drive_validate_target()?;
-                sync::compare(
-                    (&rules.unwrap_or_default(), paths.as_deref()),
-                    profile.path(),
-                    session.user_id(),
-                    chat,
-                    &folder.resolve()?,
-                    self.seen.values(),
-                    |f| session.drive_receipt(f),
-                )
-            }
+            } => sync::compare(
+                (&rules.unwrap_or_default(), paths.as_deref()),
+                profile.path(),
+                session.user_id(),
+                chat,
+                &folder.resolve()?,
+                self.seen.values(),
+                |f| session.drive_receipt(f),
+            ),
             Request::CloudImport {
                 chat,
                 folder,
                 paths,
-            } => {
-                session.drive_validate_target()?;
-                sync::import(
-                    session,
-                    profile.path(),
-                    chat,
-                    &folder,
-                    paths,
-                    &mut self.seen,
-                    report,
-                )
-            }
+            } => sync::import(
+                session,
+                profile.path(),
+                chat,
+                &folder,
+                paths,
+                &mut self.seen,
+                report,
+            ),
             Request::ShadowPlan {
                 chat,
                 folder,
                 rules,
                 paths,
             } => {
-                session.drive_validate_target()?;
                 let batch = sync::Shadow::prepare(
                     profile.path(),
                     session.user_id(),
@@ -754,7 +827,6 @@ impl Library {
                     "Проверьте папку и список занятых файлов."
                 );
                 let batch = self.shadow.take().context("Снимок недоступен")?;
-                session.drive_validate_target()?;
                 let account = session.user_id();
                 let limit = session.drive_limit()?.saturating_mul(4096);
                 let result = batch.publish(session, profile.path(), account, chat, limit, report);
@@ -762,10 +834,7 @@ impl Library {
                 result
             }
             Request::ShadowRelease { token, .. } => self.release_shadow(&token),
-            Request::Sync(request) => {
-                session.drive_validate_target()?;
-                sync::reconcile(session, profile.path(), request, report)
-            }
+            Request::Sync(request) => sync::reconcile(session, profile.path(), request, report),
             Request::List { before, query, .. } => {
                 let query = query.trim();
                 ensure!(
@@ -781,7 +850,7 @@ impl Library {
                 let mut files = Vec::with_capacity(page.files.len());
                 for file in page.files {
                     if files::validate_name(&file.name).is_ok() {
-                        files.push(cloud::catalog_entry(&file, session.drive_target_id()));
+                        files.push(listed_file(session, &file));
                         self.seen.insert(file.id, file);
                     }
                 }
@@ -792,9 +861,20 @@ impl Library {
                 confirmed_secret,
                 ..
             } => {
-                let (path, _guard) = files::manual_source(&path, confirmed_secret.as_deref())?;
-                let file = session.drive_send(&path)?;
-                let response = json!({"ok":true,"file":cloud::catalog_entry(&file, session.drive_target_id())});
+                let (path, guard) = files::manual_source(&path, confirmed_secret.as_deref())?;
+                let file = if guard.metadata()?.len() == 0 {
+                    let caption = format!(
+                        "#TFS1 {}\n{}",
+                        blake3::hash(b""),
+                        path.file_name()
+                            .and_then(|v| v.to_str())
+                            .context("Неверное имя документа")?
+                    );
+                    session.drive_send_sync(&path, &caption, &mut || Ok(()))?
+                } else {
+                    session.drive_send(&path)?
+                };
+                let response = json!({"ok":true,"file":listed_file(session,&file)});
                 self.seen.insert(file.id, file);
                 Ok(response)
             }
@@ -896,7 +976,8 @@ fn serve(test: bool, pipe: &mut Pipe<impl BufRead, impl Write>) -> Result<()> {
             other => desktop.session().and_then(|session| {
                 let mut report = |event| pipe.report(event);
                 if let Some(chat) = other.worker_chat() {
-                    session.with_drive_target(chat, |target| {
+                    session.with_drive_target_info(chat, |target, selected| {
+                        other.check_operation(selected)?;
                         workers.entry(chat).or_default().command(
                             target,
                             &profile,

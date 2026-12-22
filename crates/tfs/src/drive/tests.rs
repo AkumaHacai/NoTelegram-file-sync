@@ -334,19 +334,23 @@ fn save_checks_length_keeps_zone_and_never_replaces() -> Result<()> {
 }
 
 #[test]
-fn reject_keys_and_empty_files_before_transfer() -> Result<()> {
+fn reject_keys_and_allow_empty_files_before_transfer() -> Result<()> {
     let root = tempfile::tempdir()?;
     for (name, data) in [
         ("key.tfskey", "abc"),
         ("key.TFSWRAPPED", "abc"),
         ("doc.tfslink", "abc"),
+        ("doc.TFSJOIN", ""),
+        ("doc.tfschunk", ""),
         ("renamed.jpg", "TFSKEY01abc"),
-        ("empty", ""),
     ] {
         let path = root.path().join(name);
         fs::write(&path, data)?;
         assert!(files::source(&path).is_err());
     }
+    let empty = root.path().join("empty.txt");
+    fs::write(&empty, [])?;
+    assert_eq!(files::source(&empty)?.1.metadata()?.len(), 0);
     let path = root.path().join("мой файл.txt");
     fs::write(&path, b"ok")?;
     let (selected, _reader) = files::source(&path)?;
@@ -399,5 +403,60 @@ fn backup_request_key_modes_are_exclusive_and_count_unicode_scalars() -> Result<
     file.mine = false;
     assert_eq!(display(&file)["key_mode"], "local");
     assert_eq!(display(&file)["mine"], false);
+    Ok(())
+}
+
+#[test]
+fn legacy_forum_selection_is_read_only_and_closed_topics_keep_read_access() -> Result<()> {
+    let group = tfs_telegram::DriveTarget {
+        id: -5,
+        title: "Work".into(),
+        kind: "group".into(),
+        forum: true,
+        ..Default::default()
+    };
+    let selected = tfs_telegram::DriveTarget {
+        id: -6_000_000_000_000_000_002,
+        group_id: -5,
+        topic_id: 2,
+        ..group.clone()
+    };
+    let closed = tfs_telegram::DriveTarget {
+        closed: true,
+        ..selected.clone()
+    };
+    let ordinary = tfs_telegram::DriveTarget {
+        forum: false,
+        ..group.clone()
+    };
+    let list: Request = serde_json::from_value(json!({"op":"list","chat":-5,"before":null}))?;
+    list.check_operation(&group)?;
+    list.check_operation(&closed)?;
+    let history: Request =
+        serde_json::from_value(json!({"op":"history","chat":-5,"id":2,"version":"v"}))?;
+    assert!(history.check_operation(&group).is_err());
+    history.check_operation(&closed)?;
+    for value in [
+        json!({"op":"upload","path":"abc","chat":-5}),
+        json!({"op":"sync","folder":"abc","chat":-5}),
+        json!({"op":"removecommit","root":"Work","token":"t","chat":-5}),
+        json!({"op":"reconnectfolder","folder":"abc","chat":-5}),
+    ] {
+        let request: Request = serde_json::from_value(value)?;
+        assert!(tfs_telegram::stops_sync(
+            &request.check_operation(&group).unwrap_err()
+        ));
+        assert!(tfs_telegram::stops_sync(
+            &request.check_operation(&closed).unwrap_err()
+        ));
+        request.check_operation(&ordinary)?;
+        request.check_operation(&selected)?;
+    }
+    let row = target_row(&selected);
+    assert_eq!(row["groupId"], group.id);
+    assert_eq!(row["topicId"], 2);
+    assert_eq!(row["id"], selected.id);
+    assert_eq!(row["closed"], false);
+    assert!(serde_json::from_value::<Request>(json!({"op":"forumtopics","chat":-5})).is_err());
     Ok(())
 }

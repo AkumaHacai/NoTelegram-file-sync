@@ -255,7 +255,12 @@ fn saved_requires_opt_in_even_for_repair_and_can_receive_older_pages_later() -> 
             &mut |_| Ok(()),
         )
     };
+    // A truly empty root is now a publishable directory. An excluded-only
+    // folder still must not start a search or send a marker.
+    fs::write(root.join("desktop.ini"), b"private")?;
     let empty = check(&mut drive, request.receive, request.repair, None)?;
+    assert_eq!(empty["uploaded"], 0);
+    fs::remove_file(root.join("desktop.ini"))?;
     assert_eq!(
         (drive.pages, drive.recent_reads, drive.downloads),
         (0, 0, 0)
@@ -621,8 +626,8 @@ fn ignores_untagged_and_unsafe_input_and_validates_bytes_before_publication() ->
     drive.messages.last_mut().unwrap().0.caption =
         caption("Другая", "other-folder.txt", &"a".repeat(64));
     let stats = run(&mut drive, &profile, 41, 0, &root, 100)?;
-    assert_eq!(stats["skipped"], 9);
-    assert_eq!(stats["uploaded"], 0);
+    assert_eq!(stats["skipped"], 8);
+    assert_eq!(stats["uploaded"], 1);
     assert_eq!(stats["downloaded"], 0);
     drive.add("bad.txt", b"abc");
     drive.messages.last_mut().unwrap().1 = b"xyz".to_vec();
@@ -918,6 +923,10 @@ fn file_over_logical_ceiling_is_skipped() -> Result<()> {
     let result = run(&mut fake, &profile, 41, -7, &root, 100)?;
     assert_eq!(result["uploaded"], 1);
     assert_eq!(result["skipped"], 1);
+    assert_eq!(
+        result["issues"][0],
+        json!({"relative":"large.bin","reason":"size"})
+    );
     assert_eq!(fake.messages[0].0.name, "exact.bin");
     assert_eq!(fs::metadata(root.join("large.bin"))?.len(), 101);
     assert_eq!(run(&mut fake, &profile, 41, -7, &root, 101)?["uploaded"], 1);
@@ -942,6 +951,9 @@ fn comparison_distinguishes_prior_sync_from_a_verified_message() -> Result<()> {
         std::iter::empty(),
         |_| None,
     )?;
+    let index = Index::load(&index_path(&profile, 41, -7, &paths::resolve(&root)?)?)?;
+    assert!(index.last_audit > 0);
+    assert_eq!(result["lastAudit"], index.last_audit);
     assert_eq!(result["entries"][0]["state"], "indexed");
     assert_eq!(result["entries"][0]["message"], 0);
     Ok(())
@@ -1502,6 +1514,7 @@ fn prior_journal_with_pending_media_and_torn_tail_recovers_without_resending() -
     log.save(
         &key(name),
         &Record {
+            stamp: None,
             id: 0,
             local: blake3::hash(b"abc").to_string(),
             remote: String::new(),
@@ -1646,6 +1659,111 @@ fn editor_can_save_during_transfer_and_the_new_bytes_are_revisited() -> Result<(
         );
         assert_eq!(drive.messages.len(), 2);
         assert!(fs::read_dir(&profile)?.all(|e| !e.unwrap().path().is_dir()));
+    }
+    Ok(())
+}
+
+// Feed the exact documents posted by sync to the same history reader used by
+// the desktop. Reading history must not fetch file bodies or send anything.
+struct SavedVersions<'a>(&'a mut Fake);
+
+impl super::super::cloud::Drive for SavedVersions<'_> {
+    fn account(&self) -> i64 {
+        41
+    }
+    fn chat(&self) -> i64 {
+        self.0.chat
+    }
+    fn page(&mut self, before: Option<i64>, query: &str) -> Result<DrivePage> {
+        assert!(query.is_empty());
+        self.0.group_page(before)
+    }
+    fn recent(&mut self) -> Result<Vec<DriveFile>> {
+        self.0.recent()
+    }
+    fn info(&mut self, id: i64) -> Result<DriveFile> {
+        Ok(self.0.messages[(id - 1) as usize].0.clone())
+    }
+    fn fetch(&mut self, _: &DriveFile, _: &Path, _: bool) -> Result<blake3::Hash> {
+        unreachable!("history downloaded a file")
+    }
+    fn send(&mut self, _: &Path, _: &str) -> Result<DriveFile> {
+        unreachable!("history sent a file")
+    }
+}
+
+#[test]
+fn saved_edits_only_publish_changed_paths_and_keep_each_version() -> Result<()> {
+    for chat in [0, -7] {
+        let (_temp, profile, root) = folder()?;
+        let mut drive = Fake {
+            chat,
+            ..Default::default()
+        };
+        let report = root.join("docs/report.txt");
+        fs::create_dir(root.join("docs"))?;
+        fs::write(&report, b"saved A")?;
+        fs::write(root.join("report.txt"), b"unrelated file")?;
+        let stamp = report.metadata()?.modified()?;
+        assert_eq!(
+            run(&mut drive, &profile, 41, chat, &root, 100)?["uploaded"],
+            2
+        );
+        // Only the path named by a save event is eligible for this pass.
+        fs::write(root.join("report.txt"), b"still editing")?;
+        let saved = ["docs/report.txt".to_owned()];
+        let change = |drive: &mut Fake| {
+            run_progress(
+                drive,
+                &profile,
+                41,
+                chat,
+                &root,
+                Policy {
+                    receive: false,
+                    retry: Some(&saved),
+                    rules: &Rules::SYNC,
+                    repair: false,
+                    approval: None,
+                    snapshot: None,
+                    imports: None,
+                    limit: 100,
+                },
+                &mut |_| Ok(()),
+            )
+        };
+        for bytes in [b"saved B", b"saved C", b"saved A"] {
+            fs::write(&report, bytes)?;
+            File::options()
+                .write(true)
+                .open(&report)?
+                .set_modified(stamp)?;
+            assert_eq!(change(&mut drive)?["uploaded"], 1);
+            assert_eq!(change(&mut drive)?["uploaded"], 0);
+            assert_eq!(&drive.messages.last().unwrap().1, bytes);
+        }
+        assert_eq!(drive.messages.len(), 5);
+        let last = drive.messages.last().unwrap().0.clone();
+        let reply =
+            super::super::cloud::history(&mut SavedVersions(&mut drive), last.id, &last.unique_id)?;
+        let versions: Vec<_> = reply["files"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| {
+                drive.messages[(v["id"].as_u64().unwrap() - 1) as usize]
+                    .1
+                    .as_slice()
+            })
+            .collect();
+        assert_eq!(versions, [b"saved A", b"saved C", b"saved B", b"saved A"]);
+        assert_eq!(drive.downloads, 0);
+        // The safety sweep catches a missed event without repeating the saves.
+        assert_eq!(
+            run(&mut drive, &profile, 41, chat, &root, 100)?["uploaded"],
+            1
+        );
+        assert_eq!(drive.messages.last().unwrap().1, b"still editing");
     }
     Ok(())
 }
@@ -1862,6 +1980,43 @@ fn sync_exclusion_preview_is_bounded_and_rules_are_validated_once() -> Result<()
             .is_err()
         );
     }
+    Ok(())
+}
+
+#[test]
+#[cfg(windows)]
+fn confirmed_empty_snapshot_requires_an_empty_locked_source() -> Result<()> {
+    let (_temp, profile, root) = folder()?;
+    let name = "draft.txt";
+    let path = root.join(name);
+    let mut drive = Fake::default();
+    fs::write(&path, b"old version")?;
+    run(&mut drive, &profile, 41, 0, &root, 100)?;
+    for empty in [false, true] {
+        if empty {
+            fs::write(&path, [])?;
+        }
+        let lock = File::options().write(true).open(&path)?;
+        let batch = Shadow::prepare(&profile, 41, 0, &root, Rules::SYNC, vec![name.into()])?;
+        let proof = batch.description();
+        let stage = Path::new(proof["marker"].as_str().unwrap())
+            .parent()
+            .unwrap();
+        fs::write(stage.join(name), [])?;
+        let result = batch.publish(&mut drive, &profile, 41, 0, 100, &mut |_| Ok(()));
+        if empty {
+            assert_eq!(proof["bytes"], 0);
+            assert_eq!(result?["uploaded"], 1);
+            assert!(drive.messages.last().unwrap().1.is_empty());
+        } else {
+            assert!(result.is_err());
+            assert_eq!(drive.messages.len(), 1);
+        }
+        batch.close()?;
+        drop(lock);
+    }
+    assert_eq!(run(&mut drive, &profile, 41, 0, &root, 100)?["uploaded"], 0);
+    assert_eq!(drive.messages.len(), 2);
     Ok(())
 }
 
@@ -2333,4 +2488,289 @@ fn sync_rejects_executable_directory_paths_even_with_opt_in() {
     assert!(rules.sync_path("program.exe"));
     assert!(rules.sync_path(&["dir"; 64].join("/")));
     assert!(!rules.sync_path(&["dir"; 65].join("/")));
+}
+
+#[test]
+fn audit_formats_and_pages() -> Result<()> {
+    let (_temp, profile, root) = folder()?;
+    let (_second, fresh, restored) = folder()?;
+    let mut drive = Fake::default();
+    let extensions = [
+        "txt", "json", "xml", "csv", "log", "jpg", "png", "webp", "heic", "raw", "mp4", "mkv",
+        "avi", "mov", "mp3", "flac", "wav", "zip", "7z", "rar", "tar", "zst", "iso", "bin", "pdf",
+        "docx", "xlsx", "psd", "md", "bmp", "gif", "webm", "ogg", "rtf", "tiff", "epub", "css",
+        "html", "svg", "yaml", "toml", "rs", "py", "jpg", "txt", "mp4", "bin", "zip",
+    ];
+    fs::create_dir(root.join("Фото 🪐"))?;
+    let mut expected = Vec::new();
+    for (i, ext) in extensions.iter().enumerate() {
+        let path = format!("Фото 🪐/файл {i}.{ext}");
+        let bytes = vec![i as u8; i * 31 + 1];
+        fs::write(root.join(&path), &bytes)?;
+        expected.push((path, bytes));
+    }
+    let sent = run(&mut drive, &profile, 41, 0, &root, 4096)?;
+    assert_eq!(sent["uploaded"], 48, "{sent}");
+    drive.pages = 0;
+    let loaded = run(&mut drive, &fresh, 41, 0, &restored, 4096)?;
+    assert_eq!(loaded["downloaded"], 48, "{loaded}");
+    for (path, bytes) in expected {
+        assert_eq!(fs::read(restored.join(&path))?, bytes, "{path}");
+    }
+    Ok(())
+}
+
+#[test]
+fn audit_three_roots_in_one_group() -> Result<()> {
+    let (temp, profile, _) = folder()?;
+    let mut drive = Fake {
+        chat: -7,
+        ..Default::default()
+    };
+    let roots = ["Movies", "Work", "Home"].map(|s| temp.path().join(s));
+    for (i, root) in roots.iter().enumerate() {
+        fs::create_dir(root)?;
+        for n in 0..48u8 {
+            fs::write(root.join(format!("file-{n}.txt")), [i as u8, n])?;
+        }
+        assert_eq!(
+            run(&mut drive, &profile, 41, -7, root, 100)?["uploaded"],
+            48
+        );
+    }
+    fs::write(roots[1].join("file-23.txt"), b"new work file")?;
+    for (i, root) in roots.iter().enumerate() {
+        let result = run(&mut drive, &profile, 41, -7, root, 100)?;
+        assert_eq!(result["uploaded"], u64::from(i == 1));
+        assert_eq!(result["conflicts"], 0);
+    }
+    assert_eq!(drive.messages.len(), 145);
+    assert_eq!(drive.downloads, 0);
+    let latest: BTreeMap<_, _> = drive
+        .messages
+        .iter()
+        .map(|(f, bytes)| (tree_path(f).unwrap(), bytes))
+        .collect();
+    assert_eq!(latest.len(), 144);
+    for root in &roots {
+        for n in 0..48u8 {
+            let name = format!("file-{n}.txt");
+            let path = format!("{}/{name}", root.file_name().unwrap().to_str().unwrap());
+            assert_eq!(*latest[path.as_str()], fs::read(root.join(name))?);
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn empty_entries_round_trip_and_truncation_becomes_latest() -> Result<()> {
+    let (_temp, profile, root) = folder()?;
+    let (_fresh, new_profile, restored) = folder()?;
+    let mut drive = Fake::default();
+    fs::create_dir_all(root.join("a/b"))?;
+    fs::write(root.join("zero.txt"), [])?;
+    let file = root.join("plan.txt");
+    fs::write(&file, b"ABC")?;
+    assert_eq!(run(&mut drive, &profile, 41, 0, &root, 100)?["uploaded"], 3);
+    fs::write(&file, [])?;
+    assert_eq!(run(&mut drive, &profile, 41, 0, &root, 100)?["uploaded"], 1);
+    assert_eq!(run(&mut drive, &profile, 41, 0, &root, 100)?["uploaded"], 0);
+    run(&mut drive, &new_profile, 41, 0, &restored, 100)?;
+    for name in ["plan.txt", "zero.txt"] {
+        assert_eq!(fs::metadata(restored.join(name))?.len(), 0);
+    }
+    assert_eq!(fs::read_dir(restored.join("a/b"))?.count(), 0);
+    fs::write(&file, b"again")?;
+    assert_eq!(run(&mut drive, &profile, 41, 0, &root, 100)?["uploaded"], 1);
+    assert_eq!(drive.messages.last().unwrap().1, b"again");
+    Ok(())
+}
+
+#[test]
+fn automatic_audit_catches_preserved_timestamps_and_legacy_index() -> Result<()> {
+    let (_temp, profile, root) = folder()?;
+    let mut drive = Fake {
+        chat: -7,
+        ..Default::default()
+    };
+    let file = root.join("plan.txt");
+    fs::write(&file, b"ABC")?;
+    let original = fs::metadata(&file)?.modified()?;
+    run(&mut drive, &profile, 41, -7, &root, 100)?;
+    let path = index_path(&profile, 41, -7, &paths::resolve(&root)?)?;
+    for bytes in [b"XYZ", b"123", b"456"] {
+        if bytes == b"456" {
+            // A clock rollback must not defer verification into the future.
+            let mut index = Index::load(&path)?;
+            index.last_audit += 86_400;
+            for record in index.records.values_mut() {
+                record.stamp = None;
+            }
+            index.store(&path)?;
+        } else if bytes == b"123" || !cfg!(windows) {
+            let mut data: Value = serde_json::from_slice(&fs::read(&path)?)?;
+            data.as_object_mut().unwrap().remove("last_audit");
+            for record in data["records"].as_object_mut().unwrap().values_mut() {
+                record.as_object_mut().unwrap().remove("stamp");
+            }
+            fs::write(&path, serde_json::to_vec(&data)?)?;
+        }
+        fs::write(&file, bytes)?;
+        File::options()
+            .write(true)
+            .open(&file)?
+            .set_modified(original)?;
+        assert_eq!(
+            run(&mut drive, &profile, 41, -7, &root, 100)?["uploaded"],
+            1
+        );
+        assert_eq!(drive.messages.last().unwrap().1, bytes);
+        assert_eq!(
+            run(&mut drive, &profile, 41, -7, &root, 100)?["uploaded"],
+            0
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn empty_root_and_reserved_marker_do_not_leak_or_repeat() -> Result<()> {
+    for chat in [0, -7] {
+        let (_temp, profile, root) = folder()?;
+        let mut drive = Fake {
+            chat,
+            ..Default::default()
+        };
+        assert_eq!(
+            run(&mut drive, &profile, 41, chat, &root, 100)?["uploaded"],
+            1
+        );
+        assert_eq!(
+            run(&mut drive, &profile, 41, chat, &root, 100)?["uploaded"],
+            0
+        );
+        assert_eq!(drive.messages.len(), 1);
+        assert_eq!(fs::read_dir(&root)?.count(), 0);
+        fs::write(root.join(EMPTY_DIR), b"not a marker")?;
+        let result = run(&mut drive, &profile, 41, chat, &root, 100)?;
+        assert_eq!(result["skipped"], 1);
+        assert_eq!(result["exclusions"][0]["reason"], "service");
+        assert_eq!(result["exclusions"][0]["path"], EMPTY_DIR);
+        assert_eq!(fs::read(root.join(EMPTY_DIR))?, b"not a marker");
+    }
+    Ok(())
+}
+
+#[test]
+fn overdue_audit_keeps_mass_edit_protection_even_when_timestamps_match() -> Result<()> {
+    let (_temp, profile, root) = folder()?;
+    let mut drive = Fake {
+        chat: -7,
+        ..Default::default()
+    };
+    let names: Vec<_> = (0..20).map(|id| root.join(format!("{id}.txt"))).collect();
+    for path in &names {
+        fs::write(path, b"before")?;
+    }
+    assert_eq!(
+        run(&mut drive, &profile, 41, -7, &root, 100)?["uploaded"],
+        20
+    );
+    let path = index_path(&profile, 41, -7, &paths::resolve(&root)?)?;
+    let mut index = Index::load(&path)?;
+    index.last_audit = 1;
+    for record in index.records.values_mut() {
+        record.stamp = None;
+    }
+    index.store(&path)?;
+    for path in &names {
+        let stamp = path.metadata()?.modified()?;
+        fs::write(path, b"edited")?;
+        File::options()
+            .write(true)
+            .open(path)?
+            .set_modified(stamp)?;
+    }
+    let failure = run(&mut drive, &profile, 41, -7, &root, 100).unwrap_err();
+    assert!(failure.to_string().contains("20"));
+    assert_eq!(drive.messages.len(), 20);
+    assert_eq!(Index::load(&path)?.last_audit, 1);
+    Ok(())
+}
+
+#[test]
+fn lost_directory_receipt_is_verified_without_reposting() -> Result<()> {
+    let (_temp, profile, root) = folder()?;
+    fs::create_dir(root.join("sub"))?;
+    let mut drive = Fake {
+        lost: true,
+        ..Default::default()
+    };
+    run(&mut drive, &profile, 41, 0, &root, 100)?;
+    drive.lost = false;
+    let checked = run(&mut drive, &profile, 41, 0, &root, 100)?;
+    assert_eq!(checked["uploaded"], 0);
+    assert_eq!(checked["skipped"], 0);
+    assert_eq!(drive.messages.len(), 1);
+    assert_eq!(drive.verifications, 1);
+    assert_eq!(fs::read_dir(root.join("sub"))?.count(), 0);
+    Ok(())
+}
+
+#[test]
+fn removal_retires_only_one_topic_and_requires_explicit_reconnection() -> Result<()> {
+    let (_temp, profile, root) = folder()?;
+    let profile = paths::resolve(&profile)?;
+    let root = paths::resolve(&root)?;
+    let general = -6_000_000_000_000_000_001;
+    let work = general - 1;
+    let mut drive = Fake {
+        chat: general,
+        ..Default::default()
+    };
+    fs::write(root.join("plan.txt"), b"first")?;
+    run(&mut drive, &profile, 41, general, &root, 100)?;
+    drive.chat = work;
+    run(&mut drive, &profile, 41, work, &root, 100)?;
+    assert_eq!(drive.messages.len(), 2);
+    let previous = index_path(&profile, 41, work, &root)?;
+    assert_ne!(previous, index_path(&profile, 41, general, &root)?);
+    drive.messages.retain(|(file, _)| file.chat_id != work);
+    retire(
+        &profile,
+        41,
+        work,
+        "Работа",
+        &blake3::hash(b"operation").to_string(),
+    )?;
+    assert!(previous.exists());
+    assert_ne!(previous, index_path(&profile, 41, work, &root)?);
+    assert_eq!(
+        folder_status(&mut drive, &profile, 41, work, &root)?["state"],
+        "removed"
+    );
+    assert!(run(&mut drive, &profile, 41, work, &root, 100).is_err());
+    assert_eq!(drive.messages.len(), 1);
+    assert_eq!(fs::read(root.join("plan.txt"))?, b"first");
+    drive.chat = general;
+    assert_eq!(
+        folder_status(&mut drive, &profile, 41, general, &root)?["state"],
+        "known"
+    );
+    assert_eq!(
+        run(&mut drive, &profile, 41, general, &root, 100)?["uploaded"],
+        0
+    );
+    drive.chat = work;
+    reconnect(&profile, 41, work, &root)?;
+    assert_eq!(
+        folder_status(&mut drive, &profile, 41, work, &root)?["state"],
+        "known"
+    );
+    assert_eq!(
+        run(&mut drive, &profile, 41, work, &root, 100)?["uploaded"],
+        1
+    );
+    assert_eq!(drive.messages.len(), 2);
+    Ok(())
 }

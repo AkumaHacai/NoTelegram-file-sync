@@ -98,7 +98,7 @@ internal static class ShadowSnapshot
 
     internal static void ValidateSelection(string[] paths,long budget)
     {
-        if(budget is <=0 or >MaxBytes || paths.Length is 0 or >64 ||
+        if(budget is <0 or >MaxBytes || paths.Length is 0 or >64 ||
             paths.Distinct(StringComparer.OrdinalIgnoreCase).Count()!=paths.Length || paths.Any(path=>!Candidate(path)))
             throw new InvalidDataException(Failed);
     }
@@ -119,7 +119,7 @@ internal static class ShadowSnapshot
             var expected=CloudNative.OrdinaryIdentity(path);
             await using var read=new FileStream(Path.Combine(snapshot,relative),FileMode.Open,FileAccess.Read,FileShare.Read,
                 4096,FileOptions.Asynchronous|FileOptions.SequentialScan);
-            if(CloudNative.OrdinaryIdentity(read.SafeFileHandle)!=expected || read.Length<=0 || read.Length>budget)
+            if(CloudNative.OrdinaryIdentity(read.SafeFileHandle)!=expected || read.Length>budget)
                 throw new InvalidDataException(Failed);
             string dest=Path.Combine(output,relative);
             string dir=output;

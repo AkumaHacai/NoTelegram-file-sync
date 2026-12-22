@@ -16,7 +16,7 @@ public sealed partial class MainWindow
     private Target _destination = Saved;
     private bool DestinationActive => _targets.Any(t => t.Id == _destination.Id);
     private const string AccessChanged = "Доступ к чату изменился. Выберите другой чат или Избранное.";
-    private string? _pendingPath;
+    private ExplorerRequest? _pendingPath;
     private readonly Dictionary<long,string> _folders=[];
     private string? _folder=>_folders.GetValueOrDefault(_destination.Id);
     private DispatcherQueueTimer? _syncTimer;
@@ -25,38 +25,8 @@ public sealed partial class MainWindow
     private void SetupFolders()
     {
         RebuildPicker();
-        if (!App.Smoke && !App.Preview) RepairExplorer();
-        ExplorerButton.Click += async (_,_) =>
-        {
-            try
-            {
-                bool enable = !ExplorerIntegration.Installed;
-                ExplorerIntegration.Set(enable,T("Синхронизировать с NoTFS"),T("Синхронизировать с NoTFS"));
-                if(!enable)
-                {
-                    var catalogs=_catalogs.Values.ToArray();
-                    _catalogs.Clear();
-                    await Task.WhenAll(catalogs.Select(StopCatalog));
-                }
-                UpdateSettings();
-                Notify(enable ? "NoTFS добавлен в меню и боковую панель Проводника." : "Команды убраны. Файлы сохранены.");
-            }
-            catch { Notify("Не удалось изменить меню Проводника.",InfoBarSeverity.Error); }
-        };
-        SyncFolderButton.Click += async (_,_) =>
-        {
-            if (_busy || _session==null) return;
-            await Run("Синхронизация папки",async ()=>
-            {
-                if(await PickFolderAsync(source:true) is {} path) await ConfirmFolder(path,direct:true);
-            });
-        };
-    }
-
-    private void RepairExplorer()
-    {
-        try { ExplorerIntegration.Repair(T("Синхронизировать с NoTFS"),T("Синхронизировать с NoTFS")); }
-        catch { Notify("Не удалось изменить меню Проводника.",InfoBarSeverity.Warning); }
+        WatchExplorer();
+        ExplorerButton.Click += async (_,_)=>await OpenExplorerSettings();
     }
 
     private async Task<string?> PickFolderAsync(bool source=false)
@@ -115,31 +85,36 @@ public sealed partial class MainWindow
         return true;
     }
 
-    private async Task ChooseFolderAsync(bool backup=false)
-    {
-        if (await PickFolderAsync(source:true) is not { } path) return;
-        if (backup) await CreateBackup(path);
-        else await ConfirmFolder(path);
-    }
-
     private string TargetLabel(Target target)
     {
         if (target.Id==0) return T("Избранное");
-        return WithName(target.Kind=="private_channel"?"Канал":"Группа", DriveClient.Display(target.Title,110));
+        return WithName(target.Kind=="private_channel"?"Канал":"Группа", target.DisplayName(110));
     }
-    private string ChatIdentity(Target target)=>TargetLabel(target)+(target.Id==0?"":FormattableString.Invariant($" (ID {target.Id})"));
+    private string ChatIdentity(Target target)=>target.TopicId>0 ?
+        WithName("Группа",DriveClient.Display(target.Title,256))+target.Identity : TargetLabel(target)+target.Identity;
     private string Destination(Target target) => (Test ? Network+"\n" : "")+$"ID {_session?.Account}\n{ChatIdentity(target)}";
 
     private void UpdateAccount()
     {
         UpdateSpaceLabel();
+        UpdateFolderHint();
         LocalFolderLabel.Text=T(_folder!=null ? "Синхронизация" : _comparisonFolder!=null ? "Сравнение" : "Сравнить с ПК");
         SyncChevron.Visibility=VisibleIf(_comparisonFolder!=null);
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(LocalFolderButton,LocalFolderLabel.Text);
-        ToolTipService.SetToolTip(LocalFolderButton,_comparisonFolder ?? T("Сравнить с папкой на ПК без отправки файлов"));
-        if (_session==null) return;
-        var plan = _session.Premium ? "Telegram Premium" : "Telegram";
+        ToolTipService.SetToolTip(LocalFolderButton,_folder is {} path ?
+            path+"\n"+FolderStatus(new(_destination,path,_syncRules.GetValueOrDefault(_destination.Id))) :
+            _comparisonFolder ?? T("Сравнить с папкой на ПК без отправки файлов"));
         var folder=_space?.Root ?? _folder ?? _comparisonFolder;
+        if(_space!=null) SyncStatus.Text=CloudSummary(_space);
+        else if(_folder==null) SyncStatus.Text="";
+        else if(SyncStatus.Text.Length==0) SyncStatus.Text=IsLive(_destination.Id)?SyncFrequency():T("По расписанию");
+        StatusBadge.Visibility=VisibleIf(_space!=null || _folder!=null);
+        ToolTipService.SetToolTip(StatusBadge,_space==null && _folder!=null && _comparisonBase==_folder && _comparison?.AuditTime is {} audit
+            ? folder+"\n"+T("Полная проверка — {0}",audit.ToString("g")) : folder);
+        StatusIcon.Glyph=_space!=null ? "\uE753" : "\uE895";
+        if (_session==null) return;
+        _=RefreshExplorerFolders();
+        var plan = _session.Premium ? "Telegram Premium" : "Telegram";
         var user=_session.Profile;
         var name=string.IsNullOrWhiteSpace(user?.Name) ? plan : DriveClient.Display(user.Name,120);
         var handle=string.IsNullOrWhiteSpace(user?.Username) ? "" : "@"+DriveClient.Display(user.Username,64);
@@ -147,12 +122,6 @@ public sealed partial class MainWindow
         Handle.Text=handle.Length==0 ? T("до {0} на часть",DriveFile.Bytes(_session.Limit)) : handle;
         PremiumBadge.Visibility=VisibleIf(_session.Premium);
         ToolTipService.SetToolTip(AccountPanel,$"{name} {handle}\n{plan}\n"+T("до {0} на часть",DriveFile.Bytes(_session.Limit)));
-        if(_space!=null) SyncStatus.Text=CloudSummary(_space);
-        else if(_folder==null) SyncStatus.Text="";
-        else if(SyncStatus.Text.Length==0) SyncStatus.Text=T("Синхронизация включена");
-        StatusBadge.Visibility=VisibleIf(_space!=null || _folder!=null);
-        ToolTipService.SetToolTip(StatusBadge,folder);
-        StatusIcon.Glyph=_space!=null ? "\uE753" : "\uE895";
         RebuildSidebar();
     }
     private void RebuildPicker()
@@ -165,6 +134,7 @@ public sealed partial class MainWindow
         ResetComparison();
         _destination=Saved;
         _used.Clear();
+        _readTopics.Clear();
         _recentPages.Clear();
         _listingVersion++;
         _readingPage=false;
@@ -228,41 +198,83 @@ public sealed partial class MainWindow
     private async Task ChangeTargetAsync(Target target)
     {
         if (!target.Allowed || !_targets.Contains(target)) return;
+        if (target.WholeForum) {await BrowseTopics(target);return;}
         if (target.Id==_destination.Id) return;
         if (App.Preview) { ShowPreview(target); return; }
         if (_busy || _session==null) { RebuildPicker(); return; }
+        if(target.TopicId>0)
+        {
+            await Run(ChooseTopic,async ()=>UseStorage(await Client.VerifyTopic(target,writing:false)));
+            return;
+        }
         BrowseChat(target);
-        await Task.CompletedTask;
     }
 
-    internal void ReceivePath(string path)
+    internal void ReceivePath(ExplorerRequest request)
     {
-        if (AppWindow.Presenter is OverlappedPresenter { State: OverlappedPresenterState.Minimized } p) p.Restore();
+        if(AppWindow.Presenter is OverlappedPresenter { State: OverlappedPresenterState.Minimized } p) p.Restore();
         Activate();
-        if (path.Length==0) return;
-        if (!DestinationActive && path!=ExplorerIntegration.ChooseFolder && !Directory.Exists(path))
-        { Notify(AccessChanged,InfoBarSeverity.Warning); return; }
-        if (_pendingPath!=null || _busy) { Notify("Дождитесь окончания операции.",InfoBarSeverity.Warning); return; }
-        _pendingPath=path;
-        if (_session==null) Notify(DriveLink.IsLink(path) ? "Войдите, чтобы перейти к файлам." : "Войдите в Telegram и подтвердите выбор из Проводника.",InfoBarSeverity.Informational);
+        if(request==ExplorerRequest.Show) return;
+        if(_pendingPath!=null || _busy) { Notify("Дождитесь окончания операции.",InfoBarSeverity.Warning); return; }
+        _pendingPath=request;
+        if(_session==null) Notify(DriveLink.IsLink(request.Path) ? "Войдите, чтобы перейти к файлам." : "Войдите в Telegram и подтвердите выбор из Проводника.",InfoBarSeverity.Informational);
         else _=ProcessPending();
     }
 
     private async Task ProcessPending()
     {
-        if (_session==null || _pendingPath==null || _busy) return;
-        var path=_pendingPath;
+        if(_session==null || _pendingPath is not {} request || _busy) return;
         _pendingPath=null;
+        long? manage=null;
         await Run("Проверяем выбранные файлы…",async ()=>
         {
-            if (DriveLink.IsLink(path)) await FollowLink(path);
-            else if (path == ExplorerIntegration.ChooseFolder) await ChooseFolderAsync();
-            else if (Directory.Exists(path)) await ConfirmFolder(path);
-            else await ConfirmUpload([await StorageFile.GetFileFromPathAsync(path)]);
+            string path=request.Path;
+            if(request.Action==ExplorerRequest.Choose)
+            {
+                if(await PickFolderAsync(source:true) is not {} picked) return;
+                path=picked;
+            }
+            if(request.Action==ExplorerRequest.Browse || request.Action==ExplorerRequest.Legacy && DriveLink.IsLink(path))
+            { await FollowLink(path); return; }
+            if(request.Action==ExplorerRequest.Upload || request.Action==ExplorerRequest.Legacy && !Directory.Exists(path))
+            {
+                await ConfirmUpload([await StorageFile.GetFileFromPathAsync(path)],chooseChat:true);
+                return;
+            }
+
+            if(!Directory.Exists(path)) throw new DirectoryNotFoundException();
+            path=ExplorerFolders.Resolve(ExplorerIntegration.Root,path,ConnectedSources());
+            if(request.Action==ExplorerRequest.Backup)
+            {
+                if(Overlap(SpaceRoot,path)) throw new InvalidOperationException("Выберите папку вне TFS Cloud.");
+                await CreateBackup(path);
+                return;
+            }
+            // An existing binding routes to its own controls, never to the
+            // unrelated chat that happened to be open when Explorer called.
+            long? chat=ExplorerConnection(path);
+            if(chat is {} id)
+            {
+                var target=_targets.FirstOrDefault(t=>t.Id==id)??throw new InvalidOperationException(AccessChanged);
+                UseStorage(target);
+                if(_folder!=null) _comparisonFolder=_folder;
+                UpdateAccount();
+                manage=id;
+                return;
+            }
+            await ConfirmFolder(path,direct:request.Action==ExplorerRequest.Sync);
         });
+        if(manage!=_destination.Id || _busy || _session==null) return;
+        if(_space!=null) await ShowSpaceMenu();
+        else if(_folder!=null) await ShowLocalMenu();
     }
 
-    private static string SyncDirection(bool receive)=>T(receive?"Отправка и скачивание":"Только отправка");
+    private long? ExplorerConnection(string path)
+    {
+        foreach(var (id,source) in _folders) if(Inside(source,path)) return id;
+        foreach(var (id,cloud) in _spaces) if(Inside(cloud.Root,path)) return id;
+        return null;
+    }
 
     private static CheckBox? ReceiveOption(StackPanel panel,long chat,bool enabled=false,string? source=null)
     {
@@ -285,7 +297,7 @@ public sealed partial class MainWindow
         return option;
     }
 
-    private async Task ConfirmFolder(string path,bool direct=false,bool startScheduled=false)
+    private async Task ConfirmFolder(string path,bool direct=false)
     {
         if (_session==null) throw new IOException();
         path=FolderSafety.RequireSource(path);
@@ -307,33 +319,15 @@ public sealed partial class MainWindow
         var panel=new StackPanel{Spacing=12};
         panel.Children.Add(new TextBlock{Text=Destination(target),TextWrapping=TextWrapping.Wrap,FontWeight=Microsoft.UI.Text.FontWeights.SemiBold});
         panel.Children.Add(new TextBlock{Text=path,TextWrapping=TextWrapping.Wrap,FlowDirection=FlowDirection.LeftToRight,IsTextSelectionEnabled=true});
-        var receive=ReceiveOption(panel,target.Id,source:path);
+        panel.Children.Add(Note(T("NoTFS сохранит файлы в чате и будет добавлять версии при изменениях.")));
         if(target.Id!=0)
-        {
-            panel.Children.Add(Note(T("NoTFS отправит файлы из этой папки и подпапок. Участники чата увидят их содержимое и пути.")));
-            panel.Children.Add(Note(T("В этом чате работает только отправка. Файлы других участников не скачиваются.")));
-        }
+            panel.Children.Add(Note(T("Участники чата увидят содержимое файлов и пути к ним.")));
+        var receive=ReceiveOption(panel,target.Id,source:path);
         ShowSelection(panel,review.Rules);
-        var editor=new ScheduleEditor(false,startScheduled:startScheduled && _syncStore!=null);
-        if(_syncStore!=null) panel.Children.Add(editor.Panel);
-        var frequency=Note(SyncFrequency(),true);
-        panel.Children.Add(frequency);
-        var resume=Note(T(SyncResumeNote));
-        panel.Children.Add(resume);
-        panel.Children.Add(Note(T(HistoryHint)));
-        if(target.Id!=0) panel.Children.Add(Note(T("При запуске NoTFS проверит журнал и отправит заново файлы, которых больше нет в чате.")));
-        panel.Children.Add(Note(T("Файлы больше {0} NoTFS разделит на части и соберёт при скачивании.",DriveFile.Bytes(_session.Limit))));
-        var dialog=FolderDialog("Синхронизация папки",panel,"Начать");
-        void Refresh()
-        {
-            dialog.IsPrimaryButtonEnabled=editor.Ready;
-            dialog.PrimaryButtonText=T(editor.Timed?PlanAction:"Начать");
-            frequency.Text=editor.Timed ? T(CalendarNote) : SyncFrequency();
-            resume.Visibility=VisibleIf(editor.Timed);
-        }
-        editor.Changed+=Refresh;
-        Refresh();
-        if (await dialog.ShowAsync()!=ContentDialogResult.Primary || !editor.Ready) return;
+        var resume=new CheckBox{Content=Note(T(ResumeFolder))};
+        if(_syncStore!=null) panel.Children.Add(resume);
+        var dialog=FolderDialog(AddFolderTitle,panel,"Подключить");
+        if(await dialog.ShowAsync()!=ContentDialogResult.Primary) return;
         Progress.Visibility=Visibility.Visible;
         if (!Directory.Exists(path)) throw new DirectoryNotFoundException();
         if(Connected(target.Id)) throw new InvalidOperationException("К этому чату уже подключена папка.");
@@ -342,52 +336,89 @@ public sealed partial class MainWindow
         var identity=CloudNative.RootIdentity(rootPin);
         bool receiveSaved=receive?.IsChecked==true;
         await CommitSelection(review);
-        if(editor.Calendar is {} calendar)
+        if(approvedState=="removed")
         {
-            var rule=new SyncRule(target,path,identity,review.Rules,calendar,calendar.Next(DateTimeOffset.UtcNow),approvedState)
-                {ReceiveSaved=receiveSaved};
-            await SaveSyncRule(target.Id,rule);
-            Notify(NextLabel(rule.DueAt),InfoBarSeverity.Success,TargetLabel(target));
+            await Client.ReconnectFolder(path,target.Id);
+            approvedState="known";
         }
+        if(resume.IsChecked==true)
+            await SaveSyncRule(target.Id,SyncRule.Live(target,path,identity,review.Rules,approvedState,receiveSaved));
         _connections[target.Id]=(identity,review.Rules,receiveSaved);
         _folders.Add(target.Id,path);
-        if(!editor.Timed) AttachWaits(target,path,null);
+        AttachWaits(target,path,null);
         if(_comparisonFolder!=path) ResetComparison();
         _comparisonFolder=path;
         _backupsOnly=false;
         Filter();
         UpdateAccount();
-        if(!editor.Timed) QueueSync(target,path,true);
         UpdateSyncTimer();
+        QueueSync(target,path,true);
     }
 
-    private string SyncFrequency()=>_automation.SyncMinutes==0 ? T("Проверять только вручную") :
-        T("Проверять каждые {0} мин, пока открыто приложение",_automation.SyncMinutes);
+    private static string SyncFrequency()=>T("Версии при изменениях");
 
-    private void UpdateSyncTimer()
+    private readonly Dictionary<long,TransferJob> _syncJobs=[];
+    private readonly Dictionary<long,FolderWatch> _watches=[];
+    private bool IsLive(long id)=>!_syncRules.TryGetValue(id,out var rule) || rule.OnChange;
+
+    private void StopWatches()
     {
-        _syncTimer?.Stop();
-        _syncTimer=null;
-        if(_folders.Keys.All(_syncRules.ContainsKey) || _automation.SyncMinutes==0) return;
+        if(_syncTimer!=null) { _syncTimer.Stop(); _syncTimer.Tick-=SyncTick; _syncTimer=null; }
+        foreach(var watch in _watches.Values) watch.Dispose();
+        _watches.Clear();
+    }
+
+    private void UpdateSyncTimer(bool catchUp=false)
+    {
+        if(_stopping || _folders.Count==0 || App.Smoke || App.Preview) { StopWatches(); return; }
+        foreach(var (id,watch) in _watches.ToArray())
+        {
+            if(IsLive(id) && _folders.GetValueOrDefault(id)==watch.Root) continue;
+            watch.Dispose();
+            _watches.Remove(id);
+        }
+        foreach(var (id,path) in _folders)
+        {
+            if(!IsLive(id) || _watches.ContainsKey(id) || _targets.Find(t=>t.Id==id) is not {} target) continue;
+            var watch=_watches[id]=new(target,path);
+            if(catchUp) watch.Changes.Record(null,Environment.TickCount64);
+        }
+        if(_watches.Count==0) { StopWatches(); return; }
+        _nextSyncCheck=DateTimeOffset.UtcNow.AddMinutes(_automation.SyncMinutes);
+        if(_syncTimer!=null) return;
         _syncTimer=DispatcherQueue.CreateTimer();
-        _syncTimer.Interval=TimeSpan.FromMinutes(_automation.SyncMinutes);
-        _nextSyncCheck=DateTimeOffset.UtcNow+_syncTimer.Interval;
+        _syncTimer.Interval=TimeSpan.FromMilliseconds(500);
         _syncTimer.Tick+=SyncTick;
         _syncTimer.Start();
     }
 
-    private readonly Dictionary<long,TransferJob> _syncJobs=[];
-
     private void SyncTick(DispatcherQueueTimer timer,object args)
     {
-        if(timer!=_syncTimer) return;
-        _nextSyncCheck=DateTimeOffset.UtcNow+timer.Interval;
-        if(_busy || _stopping || _session==null || _history is {Ready:false}) return;
-        foreach(var (id,path) in _folders.ToArray())
+        if(timer!=_syncTimer || _stopping || _session==null) return;
+        DispatchChanges(Environment.TickCount64,DateTimeOffset.UtcNow);
+    }
+
+    private void DispatchChanges(long tick,DateTimeOffset now)
+    {
+        bool sweep=_automation.SyncMinutes>0 && now>=_nextSyncCheck;
+        if(sweep) _nextSyncCheck=now.AddMinutes(_automation.SyncMinutes);
+        foreach(var (id,watch) in _watches.ToArray())
         {
-            if(_syncRules.ContainsKey(id) || _targets.FirstOrDefault(t=>t.Id==id) is not {} target) continue;
-            if(Binding(new(target,path)) is {} binding && _history?.Last(binding.Key)?.RetryAt!=null) continue;
-            QueueSync(target,path,false);
+            watch.EnsureListening(tick);
+            if(sweep) watch.Changes.Record(null,tick);
+            if(_busy || !watch.Changes.Pending || _history is {Ready:false} || _removing.Contains(id) || !IsLive(id) ||
+                _folders.GetValueOrDefault(id)!=watch.Root || _syncJobs.GetValueOrDefault(id) is {Active:true}) continue;
+            if(Binding(new(watch.Target,watch.Root)) is {} binding && _history?.Last(binding.Key)?.RetryAt!=null) continue;
+            if(watch.Changes.Take(tick) is not {} batch) continue;
+            if(_targets.Find(t=>t.CanWrite && t.SameDestination(watch.Target)) is not {} target)
+            {
+                if(_syncRules.ContainsKey(id)) _pausedSyncReasons[id]=JobReason.Access;
+                DisconnectSync(id);
+                UpdateAccount();
+                Notify(AccessChanged,InfoBarSeverity.Warning);
+                continue;
+            }
+            QueueSync(target,watch.Root,false,changes:batch);
         }
     }
 
@@ -421,6 +452,8 @@ public sealed partial class MainWindow
         "missing"=>"Файл перемещён или удалён. Проверьте путь.",
         "denied"=>"Нет доступа к файлу. Проверьте разрешения Windows.",
         "rules"=>"Файл исключён правилами синхронизации.",
+        "size"=>"Размер файла превышает предел синхронизации.",
+        "path"=>"Путь слишком длинный для подписи Telegram. Сократите имена папок или файла.",
         "databaseType"=>"Для базы данных выберите зашифрованную копию",
         "server"=>"Для папки серверной базы используйте экспорт базы данных.",
         "read"=>"Не удалось прочитать файл на компьютере.",
@@ -445,9 +478,9 @@ public sealed partial class MainWindow
     }
 
     private TransferJob QueueSync(Target target,string path,bool manual,WaitingFile[]? resumed=null,SyncRule? scheduled=null,
-        JobRun? previous=null)
+        JobRun? previous=null,string[]? changes=null)
     {
-        var retry=resumed?.Select(file=>file.Name).ToArray();
+        var retry=resumed?.Select(file=>file.Name).ToArray() ?? (changes is {Length:>0} ? changes : null);
         var id=target.Id;
         if(_syncJobs.GetValueOrDefault(id) is {Active:true} current) return current;
         void Pause()
@@ -457,7 +490,7 @@ public sealed partial class MainWindow
             _connections.Remove(id);
             _reviewedSync.Remove(id);
             ForgetBusy(id);
-            if(_folders.Count==0) { _syncTimer?.Stop(); _syncTimer=null; }
+            UpdateSyncTimer();
             if(_destination.Id==id) { _rowStages.Clear(); Filter(); }
             UpdateAccount();
             Notify("Синхронизация остановлена.",InfoBarSeverity.Warning,TargetLabel(target));
@@ -466,17 +499,17 @@ public sealed partial class MainWindow
         {
             if(_folders.GetValueOrDefault(id)!=path) throw new OperationCanceledException();
             if(scheduled!=null && _syncRules.GetValueOrDefault(id)!=scheduled) return;
-            if(scheduled==null && previous==null && !manual && retry==null && (_automation.SyncMinutes==0 || _syncRules.ContainsKey(id))) return;
+            if(changes!=null && !IsLive(id)) return;
             // An individual busy-file probe is a continuation of its existing
             // queue, not a new whole-folder run that could supersede a retry.
-            if(retry!=null) await Execute(job,null);
+            if(resumed!=null) await Execute(job,null);
             else
             {
                 var binding=Binding(new(target,path,scheduled))??throw new InvalidOperationException(ReviewSchedule);
                 var start=scheduled!=null?JobStart.Calendar:manual?JobStart.Manual:JobStart.Interval;
                 await TrackJob(job,binding,start,scheduled?.DueAt,true,previous,trace=>Execute(job,trace));
             }
-        },()=>{ if(!_syncRules.ContainsKey(id)) Pause(); });
+        },()=>{ if(IsLive(id)) Pause(); });
 
         async Task Execute(TransferJob job,JobAttempt? trace)
         {
@@ -503,7 +536,7 @@ public sealed partial class MainWindow
                 if(!_connections.TryGetValue(id,out var active) || active.Identity!=identity)
                     throw new InvalidOperationException("Папка была заменена. Подключите её заново.");
                 bool receive=id==0 && active.ReceiveSaved && retry==null;
-                if(retry==null && _syncRules.TryGetValue(id,out var saved))
+                if(resumed==null && _syncRules.TryGetValue(id,out var saved))
                 {
                     if(receive) FolderSafety.Require(path);
                     else FolderSafety.RequireSource(path);
@@ -511,7 +544,7 @@ public sealed partial class MainWindow
                         CloudRoots().Any(root=>Overlap(root,path)) ||
                         !saved.Matches(target,identity,await Client.FolderStatusAsync(path,id)))
                         throw new InvalidOperationException(ReviewSchedule);
-                    await Task.Run(()=>CloudFolder.RequireLocalSource(path),job.Token);
+                    if(retry==null) await Task.Run(()=>CloudFolder.RequireLocalSource(path),job.Token);
                     job.Token.ThrowIfCancellationRequested();
                     AttachWaits(target,path,null);
                 }
@@ -570,6 +603,7 @@ public sealed partial class MainWindow
             foreach(var name in result.Deferred??[]) ReportBusy(target,path,name,null,null,edited:true,deferred:true);
             foreach(var name in result.Revisit??[]) ReportBusy(target,path,name,null,null,edited:true);
             foreach(var name in result.Busy??[]) ReportBusy(target,path,name,null,null);
+            if(result.Uploaded>0) _recentPages.Remove(id);
             if(_destination.Id==id)
             {
                 _rowStages.Clear();
@@ -577,7 +611,7 @@ public sealed partial class MainWindow
                 if(manual || result.Uploaded>0 || result.Downloaded>0) RequestReload(id,retry);
                 else await UpdateComparison(retry);
             }
-            if(manual || result is not { Uploaded:0, Downloaded:0, Conflicts:0, Skipped:0 })
+            if(manual || result.Conflicts+result.Skipped>0 || changes==null && result.Uploaded+result.Downloaded>0)
                 Notify(T("Отправлено {0}, скачано {1}, конфликтов {2}, пропущено {3}.",result.Uploaded,result.Downloaded,result.Conflicts,result.Skipped),
                     result.Conflicts+result.Skipped>0 ? InfoBarSeverity.Warning : InfoBarSeverity.Success,TargetLabel(target));
             if(result.Exclusions is {Length:>0} excluded)
@@ -601,7 +635,7 @@ public sealed partial class MainWindow
     {
         if(all) { _folders.Clear(); _connections.Clear(); _reviewedSync.Clear(); _syncJobs.Clear(); _pendingFiles.Clear(); _pendingTimer?.Stop(); }
         else DisconnectSync(_destination.Id);
-        if (_folders.Count==0 && _syncTimer!=null) { _syncTimer.Stop(); _syncTimer.Tick-=SyncTick; _syncTimer=null; }
+        if(all) StopWatches();
 
         UpdateAccount();
     }

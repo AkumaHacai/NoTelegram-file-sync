@@ -61,14 +61,14 @@ impl Drive for Session {
     }
 }
 
-struct Revision {
-    root: i64,
-    parent: i64,
-    previous: Option<blake3::Hash>,
+pub(super) struct Revision {
+    pub(super) root: i64,
+    pub(super) parent: i64,
+    pub(super) previous: Option<blake3::Hash>,
     digest: Option<blake3::Hash>,
 }
 
-fn revision(file: &DriveFile, chat: i64) -> Option<Revision> {
+pub(super) fn revision(file: &DriveFile, chat: i64) -> Option<Revision> {
     if !file.mine {
         return None;
     }
@@ -78,7 +78,7 @@ fn revision(file: &DriveFile, chat: i64) -> Option<Revision> {
 fn parse_revision(file: &DriveFile, chat: i64) -> Option<Revision> {
     if file.chat_id != chat
         || file.id <= 0
-        || file.size == 0
+        || file.size == 0 && !file.unique_id.starts_with("tfsjoin1:")
         || file.unique_id.is_empty()
         || file.unique_id.len() > 512
         || !sync::Rules::history_path(&file.name)
@@ -134,7 +134,7 @@ pub(super) fn version_digest(file: &DriveFile, chat: i64) -> Option<blake3::Hash
     revision(file, chat)?.digest
 }
 
-fn declared(file: &DriveFile, rev: &Revision) -> Option<blake3::Hash> {
+pub(super) fn declared(file: &DriveFile, rev: &Revision) -> Option<blake3::Hash> {
     rev.digest.or_else(|| {
         sync::tree_path(file)?;
         blake3::Hash::from_hex(file.caption.strip_prefix("#TFS1 ")?.split_once('\n')?.0).ok()

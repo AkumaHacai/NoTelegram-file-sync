@@ -4,6 +4,12 @@
 
 **Сначала резервная копия, затем файлы по запросу.** В первом выпуске команда в Проводнике добавляет файл или папку в резервное копирование. Исходники остаются на месте, место на диске не освобождается. Позднее отдельный узел в Проводнике сможет показывать содержимое хранилища и загружать данные при открытии. Это разные функции с разными гарантиями.
 
+## Реализация в текущей сборке
+
+Дальше приведён исходный проект. Действующие команды описаны в разделе [Проводник и папки](desktop.md#проводник-и-папки). Приложение регистрирует [классическое подменю Windows](https://learn.microsoft.com/en-us/windows/win32/shell/how-to-create-cascading-menus-with-the-extendedsubcommandskey-registry-entry) и закрепляет раздел в профиле текущего пользователя. В этой реализации нет отдельной DLL расширения оболочки.
+
+Для внешних папок NoTFS создаёт [ярлыки Windows](https://learn.microsoft.com/en-us/windows/win32/shell/links) через [IShellLinkW](https://learn.microsoft.com/en-us/windows/win32/api/shobjidl_core/nn-shobjidl_core-ishelllinkw). Для отображения папки используется [Desktop.ini](https://learn.microsoft.com/en-us/windows/win32/shell/how-to-customize-folders-with-desktop-ini). После изменения регистрации приложение сообщает об этом оболочке через [SHChangeNotify](https://learn.microsoft.com/en-us/windows/win32/api/shlobj_core/nf-shlobj_core-shchangenotify). Локальный тест `dotnet run --project desktop/tests/AdapterSmoke.csproj -c Release -- --explorer` передаёт тестовые ключи реестра в [SHCreateDefaultContextMenu](https://learn.microsoft.com/en-us/windows/win32/api/shlobj_core/nf-shlobj_core-shcreatedefaultcontextmenu), сверяет названия команд Windows Shell и открывает тестовые ярлыки. Команды не выполняются.
+
 ## Компоненты и стоимость решений
 
 | Компонент | Решение | Затраты и ограничения |

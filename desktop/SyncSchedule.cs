@@ -4,8 +4,8 @@ namespace TfsDesktop;
 
 public sealed partial class MainWindow
 {
-    private const string SyncRuleError="Не удалось прочитать или сохранить расписание синхронизации.";
-    private const string ReviewSchedule="Проверьте папку и чат в настройках расписания.";
+    private const string SyncRuleError="Не удалось прочитать или сохранить подключения папок.";
+    private const string ReviewSchedule="Проверьте папку и чат в разделе «Мои папки».";
     private readonly Dictionary<long,SyncRule> _syncRules=[];
     private readonly Dictionary<long,JobReason> _pausedSyncReasons=[];
     private WorkJournal<SyncRule>? _syncStore;
@@ -36,6 +36,7 @@ public sealed partial class MainWindow
             }
         }
         UpdateAccount();
+        UpdateSyncTimer(catchUp:true);
         UpdateScheduleClock();
         if(paused) Notify(ReviewSchedule,InfoBarSeverity.Warning);
     }
@@ -44,7 +45,8 @@ public sealed partial class MainWindow
     {
         long id=rule.Target.Id;
         string path=rule.Source;
-        var target=_targets.FirstOrDefault(t=>t.Id==id && t.Kind==rule.Target.Kind && t.Allowed);
+        if(rule.Target.TopicId>0) UpdateTarget(await Client.VerifyTopic(rule.Target,writing:true));
+        var target=_targets.FirstOrDefault(t=>t.CanWrite && t.SameDestination(rule.Target));
         if(target==null || _spaces.ContainsKey(id) || _pendingSpaces.ContainsKey(id) || _folders.ContainsKey(id))
             throw new InvalidOperationException(AccessChanged);
         if(!ExplorerIntegration.LocalPath(path) || Overlap(SpaceRoot,path) ||
@@ -64,7 +66,8 @@ public sealed partial class MainWindow
         _folders.Add(id,path);
         _pausedSyncReasons.Remove(id);
         if(_destination.Id==id) _comparisonFolder=path;
-        // Do not resume a busy-file retry or run a scan before the chosen time.
+        // A legacy schedule must wait for its original time slot.
+        if(rule.OnChange) AttachWaits(target,path,null);
     }
 
     private async Task SaveSyncRule(long chat,SyncRule? replacement)
@@ -72,7 +75,7 @@ public sealed partial class MainWindow
         if(_syncStore==null || replacement!=null && (!replacement.Valid || replacement.Target.Id!=chat))
             throw new InvalidOperationException(SyncRuleError);
         var old=_syncRules.GetValueOrDefault(chat);
-        var changed=old?.Calendar!=replacement?.Calendar || old?.ReceiveSaved!=replacement?.ReceiveSaved ||
+        var changed=old?.OnChange!=replacement?.OnChange || old?.Calendar!=replacement?.Calendar || old?.ReceiveSaved!=replacement?.ReceiveSaved ||
             old?.Rules!=replacement?.Rules;
         if(replacement!=null)
             replacement=replacement with {Revision=changed?Guid.NewGuid():old?.Revision};

@@ -11,6 +11,8 @@ use super::{REQUEST, Session, kind, name_ok, number, text, transfer};
 
 mod multipart;
 mod recovery;
+mod removal;
+pub use removal::{RemovalDocument, RemovalHistory, RemovalPart};
 mod wrapped;
 pub use wrapped::UsedChats;
 
@@ -227,7 +229,7 @@ impl Session {
         let size = file["size"].as_u64()?;
         let unique_id = file["remote"]["unique_id"].as_str()?;
         if kind(message) != "message"
-            || message["chat_id"] != chat
+            || !self.matches_scope(chat, message)
             || message["can_be_saved"] != true
             || !message["sending_state"].is_null()
             || !message["scheduling_state"].is_null()
@@ -370,13 +372,7 @@ impl Session {
 
     fn recent_physical(&mut self) -> Result<Vec<DriveFile>> {
         self.drive_validate_target()?;
-        let history = self.client.call(
-            json!({
-                "@type":"getChatHistory","chat_id":self.drive_chat,
-                "from_message_id":0,"offset":0,"limit":50,"only_local":false
-            }),
-            REQUEST,
-        )?;
+        let history = self.history_page(self.drive_chat, None, 50)?;
         ensure!(kind(&history) == "messages", "Неверный ответ истории");
         let messages = history["messages"]
             .as_array()
@@ -421,7 +417,7 @@ impl Session {
             .then(|| json!({"@type":"searchMessagesFilterDocument"}));
         let page = self.client.call(
             json!({
-                "@type":"searchChatMessages", "chat_id":chat, "query":query, "sender_id":sender,
+                "@type":"searchChatMessages", "chat_id":self.wire(chat)?, "topic_id":self.topic_param(chat)?, "query":query, "sender_id":sender,
                 "from_message_id":before.unwrap_or(0), "offset":0, "limit":PAGE_SIZE,
                 "filter":filter
             }),
@@ -479,7 +475,7 @@ impl Session {
         ensure!(id > 0, "Неверный ID документа");
         self.check_read(chat, mode)?;
         let message = self.client.call(
-            json!({"@type":"getMessage","chat_id":chat,"message_id":id}),
+            json!({"@type":"getMessage","chat_id":self.wire(chat)?,"message_id":id}),
             REQUEST,
         )?;
         let info = match mode {
@@ -509,7 +505,7 @@ impl Session {
         for batch in ids.chunks(50) {
             ensure!(batch.iter().all(|id| *id > 0), "Неверный ID документа");
             let reply = self.client.call(
-                json!({"@type":"getMessages","chat_id":chat,"message_ids":batch}),
+                json!({"@type":"getMessages","chat_id":self.wire(chat)?,"message_ids":batch}),
                 REQUEST,
             )?;
             let items = reply["messages"]
@@ -522,13 +518,15 @@ impl Session {
             for (&id, item) in batch.iter().zip(items) {
                 if !item.is_null() {
                     ensure!(
-                        kind(item) == "message" && item["chat_id"] == chat && item["id"] == id,
+                        kind(item) == "message"
+                            && self.matches_scope(chat, item)
+                            && item["id"] == id,
                         "Неверное сообщение"
                     );
                     continue;
                 }
                 match self.client.call(
-                    json!({"@type":"getMessage","chat_id":chat,"message_id":id}),
+                    json!({"@type":"getMessage","chat_id":self.wire(chat)?,"message_id":id}),
                     REQUEST,
                 ) {
                     Err(e)
@@ -692,28 +690,30 @@ impl Session {
                 "Защищённый ключ изменился"
             );
         }
-        self.check_target(chat)?;
+        self.writable_target(chat)?;
         let input = self.client.prepare_document(
             json!({"@type":"inputFileLocal", "path":text(&path)?}),
             meta.len(),
         )?;
         if transfer::enabled() {
-            self.check_target(chat)?;
+            self.writable_target(chat)?;
         }
+        let wire = self.wire(chat)?;
+        let topic = self.topic_param(chat)?;
         // After the sync uncertainty record is written, wait for the definitive
         // send outcome. Never delete or retry a potentially accepted message.
         transfer::check()?;
         checkpoint(digest)?;
         let sent = self.client.send_document(
             json!({
-                "@type":"sendMessage", "chat_id":chat,
+                "@type":"sendMessage", "chat_id":wire, "topic_id":topic,
                 "options":{"@type":"messageSendOptions", "disable_notification":true},
                 "input_message_content":{"@type":"inputMessageDocument",
                     "caption":{"@type":"formattedText","text":caption,"entities":[]},
                     "document":{"@type":"inputDocument", "disable_content_type_detection":true,
                         "document":input}}
             }),
-            chat,
+            wire,
         )?;
         let info = self
             .drive_document(chat, &sent)
@@ -999,6 +999,7 @@ mod tests {
                 user: ME,
                 saved: ME,
                 drive_chat: ME,
+                topics: Default::default(),
                 cache: PathBuf::new(),
                 recovery_cache: None,
                 sent_files: Default::default(),
@@ -1380,6 +1381,45 @@ mod tests {
                 .iter()
                 .all(|q| q["name"] == "is_premium_available")
         );
+    }
+
+    #[test]
+    fn sends_empty_content_as_one_nonempty_verified_catalog() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let path = temp.path().join(NAME);
+        fs::write(&path, [])?;
+        let caption = format!("#TFS1 {}\nWork/{NAME}", blake3::hash(b""));
+        let data = serde_json::to_vec(&(NAME, &caption, 0, Vec::<u8>::new()))?;
+        let mut posted = message(77);
+        posted["content"]["document"]["file_name"] =
+            json!(format!("{}.tfsjoin", blake3::hash(&data)));
+        posted["content"]["document"]["document"]["size"] = json!(data.len());
+        posted["content"]["caption"]["text"] = json!(format!("#TFSJoin1 0\n{NAME}\n{caption}"));
+        let (mut client, sent) = fake(vec![
+            json!({"@type":"optionValueBoolean","value":false}),
+            json!({"@type":"optionValueBoolean","value":false}),
+            saved(),
+            json!({"@type":"message","chat_id":ME,"id":2}),
+            json!({"@type":"updateMessageSendSucceeded","old_message_id":2,"message":posted}),
+        ]);
+        client.cache = temp.path().to_path_buf();
+        let mut intents = 0;
+        let result = client.drive_send_sync(&path, &caption, &mut || {
+            intents += 1;
+            Ok(())
+        })?;
+        assert_eq!(intents, 1);
+        assert_eq!(result.size, 0);
+        assert_eq!(result.name, NAME);
+        client.drive_verify_sync(&result)?;
+        assert_eq!(
+            sent.borrow()
+                .iter()
+                .filter(|v| kind(v) == "sendMessage")
+                .count(),
+            1
+        );
+        Ok(())
     }
 
     #[test]

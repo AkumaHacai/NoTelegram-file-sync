@@ -15,6 +15,9 @@ public sealed partial class MainWindow
     private async Task StopProviders()
     {
         _stopping=true;
+        StopWatches();
+        _explorerReady=false;
+        await _shortcutWork;
         _scheduleClock?.Stop();
         _history=null;
         _syncStore=null;
@@ -39,7 +42,7 @@ public sealed partial class MainWindow
     private ContentDialog RestrictedFilesDialog(long chat,long? author,string[] paths,bool download=false)
     {
         var body=new StackPanel{Spacing=10};
-        body.Children.Add(Note($"ID {chat}"+(author is {} id?"\n"+T("Автор {0}",id):"")));
+        body.Children.Add(Note(CurrentChatLabel(chat)+(author is {} id?"\n"+T("Автор {0}",id):"")));
         body.Children.Add(Note(download ? T("Файл можно сохранить. NoTFS не будет его запускать.") :
             T("Программы, скрипты или файлы настроек ({0}). Они могут изменить работу Windows или других приложений.",paths.Length),true));
         var list=new ListView {ItemsSource=paths,MaxHeight=150,SelectionMode=ListViewSelectionMode.None,FlowDirection=FlowDirection.LeftToRight};
@@ -99,6 +102,7 @@ public sealed partial class MainWindow
                 return existing;
             }
             _trees.Remove(scope);
+            _=RefreshExplorerFolders();
             await existing.StopAsync();
             resume=true;
         }
@@ -128,6 +132,7 @@ public sealed partial class MainWindow
             }
             File.WriteAllText(TreeAutoStart,"1");
             _trees.Add(scope,tree);
+            _=RefreshExplorerFolders();
             return tree;
         }
         catch {await tree.StopAsync();throw;}
@@ -169,15 +174,33 @@ public sealed partial class MainWindow
         if(!await Launcher.LaunchFolderAsync(await StorageFolder.GetFolderFromPathAsync(tree.Root))) throw new IOException();
     }
 
-    private void ShowTrees(object sender,RoutedEventArgs args)
+    private const string AddFolderTitle="Добавить папку";
+    private const string DownloadFolderTitle="Скачать папку из Telegram";
+
+    private void ShowFolderMenu(object sender,RoutedEventArgs args)
     {
         if(_busy || _session==null || App.Smoke || App.Preview) return;
+        FolderMenu(_destination).ShowAt(AddFolderButton);
+    }
+
+    private MenuFlyout FolderMenu(Target target)
+    {
         var menu=new MenuFlyout();
-        var target=_destination;
-        var title=target.Id==0 ? T("Избранное") : DriveClient.Display(target.Title,32);
-        AddMenu(menu,T("Найти папки в «{0}»…",title),
+        var add=MenuCommand(AddFolderTitle,()=>Run(AddFolderTitle,async ()=>
+        {
+            if(await PickFolderAsync(source:true) is {} path) await ConfirmFolder(path,direct:true);
+        }));
+        add.Icon=new FontIcon{Glyph="\uE8B7"};
+        menu.Items.Add(add);
+        var download=new MenuFlyoutSubItem{Text=T(DownloadFolderTitle),FlowDirection=Manager.FlowDirection,
+            Icon=new FontIcon{Glyph="\uE896"}};
+        menu.Items.Add(download);
+        void Choice(string label,Func<Task> action,string? hint=null)=>
+            download.Items.Add(MenuCommand(label,action,hint:hint));
+        var title=target.Id==0 ? T("Избранное") : target.DisplayName(32);
+        Choice(T("Найти папки в «{0}»…",title),
             ()=>Run(TreeTitle,()=>DiscoverTrees(target)),hint:T("Посмотреть доступные папки перед восстановлением"));
-        AddMenu(menu,"Выбрать другой чат…",()=>Run(TreeTitle,async ()=>
+        Choice("Выбрать другой чат…",()=>Run(TreeTitle,async ()=>
         {
             var groups=(await Client.RecoveryGroups()).Where(t=>t.Allowed && t.Id<0).ToArray();
             if(groups.Length==0) throw new InvalidOperationException("Чаты не найдены");
@@ -196,12 +219,12 @@ public sealed partial class MainWindow
             {
                 string query=search.Text.Trim();
                 matches=groups.Where(t=>t.Title.Contains(query,StringComparison.OrdinalIgnoreCase) ||
-                    t.Id.ToString(System.Globalization.CultureInfo.InvariantCulture).Contains(query,StringComparison.Ordinal)).ToArray();
+                    t.PhysicalId.ToString(System.Globalization.CultureInfo.InvariantCulture).Contains(query,StringComparison.Ordinal)).ToArray();
                 picker.SelectedIndex=-1;
                 dialog.IsPrimaryButtonEnabled=false;
                 var duplicates=matches.GroupBy(t=>t.Title,StringComparer.OrdinalIgnoreCase)
                     .Where(g=>g.Count()>1).Select(g=>g.Key).ToHashSet(StringComparer.OrdinalIgnoreCase);
-                picker.ItemsSource=matches.Select(t=>DriveClient.Display(t.Title,48)+(duplicates.Contains(t.Title)?$" (ID {t.Id})":"")).ToArray();
+                picker.ItemsSource=matches.Select(t=>DriveClient.Display(t.Title,48)+(duplicates.Contains(t.Title) || t.TopicId>0 ? t.Identity:"")).ToArray();
                 empty.Visibility=VisibleIf(matches.Length==0);
                 picker.Visibility=VisibleIf(matches.Length>0);
             }
@@ -213,23 +236,28 @@ public sealed partial class MainWindow
             Progress.Visibility=Visibility.Visible;
             await DiscoverTrees(selected);
         }),hint:T("Выберите чат для чтения. Отправка файлов не включится."));
-        if(_trees.Count!=0) menu.Items.Add(new MenuFlyoutSeparator());
+        if(_trees.Count!=0) download.Items.Add(new MenuFlyoutSeparator());
         foreach(var tree in _trees.Values)
         {
             var name=tree.Plan.Files[0].Tree!.Split('/')[0];
             var date=DateTimeOffset.FromUnixTimeSeconds(tree.Plan.Files.Max(f=>f.Date)).ToLocalTime().ToString("dd.MM HH:mm");
             var roots=tree.Plan.Files.Select(f=>f.Tree!.Split('/')[0]).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
             var action=roots.Length==1 ? T("Открыть «{0}»",DriveClient.Display(name,26)) : T("Открыть копию");
-            AddMenu(menu,$"{action} ({date})",()=>Run(TreeTitle,()=>BrowseTree(tree)),
+            Choice($"{action} ({date})",()=>Run(TreeTitle,()=>BrowseTree(tree)),
                 hint:DriveClient.Display(string.Join(", ",roots.Take(4)),90)+"\n"+T("Автор {0}",tree.Plan.Author)+"\n"+T(TreeHint));
         }
-        menu.ShowAt(TreeButton);
+        return menu;
     }
 
-    private Task DiscoverTrees(Target target)
+    private async Task DiscoverTrees(Target target)
     {
+        if(target.WholeForum)
+        {
+            if(await PickTopic(target,readOnly:true) is not {} selected) return;
+            target=selected;
+        }
+        if(target.TopicId>0) _readTopics[target.Id]=target;
         Schedule(target,T(TreeTitle),job=>RecoverTree(target,job));
-        return Task.CompletedTask;
     }
 
     private async Task RecoverTree(Target target,TransferJob job)

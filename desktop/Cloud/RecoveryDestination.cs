@@ -12,7 +12,7 @@ public sealed record RecoveryFolder(string Name,long Bytes,int Count,long Larges
 
     internal static RecoveryFolder[] List(TreePlan plan) => plan.Files
         .GroupBy(f=>Root(f),StringComparer.OrdinalIgnoreCase)
-        .Select(g=>new RecoveryFolder(g.Key,g.Sum(f=>f.Size),g.Count(),g.Max(f=>f.Size)))
+        .Select(g=>new RecoveryFolder(g.Key,g.Sum(f=>f.Size),g.Count(f=>!f.DirectoryEntry),g.Max(f=>f.Size)))
         .OrderBy(f=>f.Name,StringComparer.OrdinalIgnoreCase).ToArray();
 
     // The Rust preflight subtracts files that are already present, and

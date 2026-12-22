@@ -10,8 +10,6 @@ public sealed partial class MainWindow
 {
     private const string ScheduleTitle="Расписание";
     private const string CalendarNote="Задания выполняются после входа в Telegram, пока открыт NoTFS. Если вы пропустили несколько запусков, NoTFS выполнит задание один раз.";
-    private const string CalendarSyncNote="Папка подключится при следующем входе. Участники чата увидят файлы и пути.";
-    private const string SyncResumeNote="При следующем входе NoTFS подключит эту папку автоматически.";
     private const string DayNames="Пн Вт Ср Чт Пт Сб Вс";
     private const string PlanAction="Запланировать";
 

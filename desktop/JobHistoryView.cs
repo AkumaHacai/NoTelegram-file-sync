@@ -81,6 +81,7 @@ public sealed partial class MainWindow
         string trigger=T(run.Start switch
         {
             JobStart.Manual=>"Вручную",JobStart.BusyFiles=>"Повтор для занятых файлов",
+            JobStart.Interval when run.Binding.Kind==JobKind.Sync=>"Автоматически",
             JobStart.Interval=>"По интервалу",_=>"По расписанию"
         });
         panel.Children.Add(Note(trigger+(run.Retries>0?"   "+T("Повторов — {0}",run.Retries):"")));
@@ -127,7 +128,7 @@ public sealed partial class MainWindow
             {
                 if(run.RetryAt is {} retry && (current.Due==null || retry<current.Due))
                     panel.Children.Add(Note(RetryLabel(retry),true));
-                if(NextCheck(current) is {} next) panel.Children.Add(Note(DueText(next)));
+                if(current.Due is {} next) panel.Children.Add(Note(DueText(next)));
                 else if(current.Backup==null) panel.Children.Add(Note(SyncFrequency()));
             }
         }
@@ -137,7 +138,7 @@ public sealed partial class MainWindow
         return panel;
     }
 
-    private async Task ShowJobHistory(string? filter)
+    private async Task ShowJobHistory(HashSet<string>? filter)
     {
         var history=_history;
         if(history==null) return;
@@ -173,7 +174,7 @@ public sealed partial class MainWindow
                 HorizontalContentAlignment=HorizontalAlignment.Stretch};
             mode.Items.Add(T("Все задания"));
             mode.Items.Add(T("Требует внимания"));
-            if(filter!=null) mode.Items.Add(T("Выбранное задание"));
+            if(filter!=null) mode.Items.Add(T("Выбранная папка"));
             mode.SelectedIndex=filter==null?0:2;
             AutomationProperties.SetName(mode,T("Показать задания"));
             var clear=new Button{Content=T("Очистить"),IsEnabled=!_transfers.Active && history.Items.Count>0};
@@ -212,7 +213,7 @@ public sealed partial class MainWindow
                 foreach(var run in history.Items)
                 {
                     if(mode.SelectedIndex==1 && run.Status is JobStatus.Completed or JobStatus.Running ||
-                        mode.SelectedIndex==2 && run.Binding.Key!=filter) continue;
+                        mode.SelectedIndex==2 && filter?.Contains(run.Binding.Key)!=true) continue;
                     var row=HistoryRow(run);
                     row.Tag=run;
                     list.Items.Add(row);

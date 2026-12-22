@@ -58,7 +58,18 @@ public sealed partial class MainWindow
         // Both commands share one fixed-width slot. Hide the old command first.
         (_backupsOnly ? UploadButton : BackupButton).Visibility = Visibility.Collapsed;
         (_backupsOnly ? BackupButton : UploadButton).Visibility = Visibility.Visible;
+        UpdateFolderHint();
+    }
+
+    private void UpdateFolderHint()
+    {
         SectionHint.Visibility=VisibleIf(_showTips);
+        if(_folder is {} path && !_backupsOnly)
+        {
+            var item=new ScheduleItem(_destination,path,_syncRules.GetValueOrDefault(_destination.Id));
+            SectionHint.Text=AttachedBackup(item) is {} full ? BackupStatus(full) : DriveClient.Display(path);
+            return;
+        }
         SectionHint.Text=T(_backupsOnly ? "Выберите копию и нажмите «Восстановить»." :
             _comparisonFolder!=null && _folder==null ? "Сравнение с открытым чатом. Файлы не отправляются." :
             _space!=null ? "Файлы скачиваются при открытии." : "Синхронизация оставляет файлы на ПК.");
@@ -101,7 +112,7 @@ public sealed partial class MainWindow
 
     private async void SidebarClicked(object sender, ItemClickEventArgs args)
     {
-        if (_busy || args.ClickedItem is not TargetOption option || option.Target.Id == _destination.Id) return;
+        if (_busy || args.ClickedItem is not TargetOption option || option.Target.Id == _destination.Id && !option.Target.WholeForum) return;
         // A saved shortcut never grants access. Resolve the current allowed
         // target again just as the group picker does.
         if (_targets.FirstOrDefault(t => t.Allowed && option.Target.Id == t.Id) is { } target)

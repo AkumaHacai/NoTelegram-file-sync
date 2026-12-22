@@ -19,7 +19,8 @@ pub(crate) struct Shadow {
 
 fn eligible(rules: &Rules, relative: &str) -> bool {
     let lower = relative.to_ascii_lowercase();
-    Rules::SYNC.sync_path(relative)
+    !reserved_leaf(relative)
+        && Rules::SYNC.sync_path(relative)
         && rules.sync_path(relative)
         && !super::super::cloud::restricted_path(relative)
         && !lower.ends_with('~')
@@ -60,7 +61,7 @@ fn locked_size(root: &Path, relative: &str) -> Result<Option<u64>> {
         return Ok(None);
     }
     let meta = fs::symlink_metadata(&path)?;
-    if !meta.is_file() || unsafe_meta(&meta) || meta.len() == 0 {
+    if !meta.is_file() || unsafe_meta(&meta) {
         return Ok(None);
     }
     Ok(files::available(files::source(&path))?
@@ -150,15 +151,19 @@ impl Shadow {
         let mut left = self.bytes;
         for name in &self.paths {
             tfs_telegram::transfer::check()?;
-            if !matches!(locked_size(&self.root, name), Ok(Some(_))) {
+            let Ok(Some(live_size)) = locked_size(&self.root, name) else {
                 continue;
-            }
+            };
             let (_dir, _pins) = destination(self.dir.path(), name, false)?;
             let Ok(meta) = fs::symlink_metadata(self.dir.path().join(name)) else {
                 continue;
             };
+            // An interrupted staging copy must not truncate an existing document.
             ensure!(
-                meta.is_file() && !unsafe_meta(&meta) && meta.len() <= left,
+                meta.is_file()
+                    && !unsafe_meta(&meta)
+                    && meta.len() <= left
+                    && (meta.len() == 0) == (live_size == 0),
                 "{INVALID}"
             );
             left -= meta.len();

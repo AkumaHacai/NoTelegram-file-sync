@@ -85,22 +85,30 @@ public sealed partial class MainWindow
     {
         // Detach UI refreshes from the finishing job's cancellation scope.
         using(ExecutionContext.SuppressFlow())
-            DispatcherQueue.TryEnqueue(()=>{ if(_session!=null && _destination.Id==id) _=BrowsePage(false,_query,paths:paths); });
+            DispatcherQueue.TryEnqueue(()=>{ if(_session!=null && _destination.Id==id) _=BrowsePage(false,_query,paths:paths,preserve:true); });
     }
 
-    private async Task BrowsePage(bool append,string query,bool refresh=false,string[]? paths=null)
+    private async Task BrowsePage(bool append,string query,bool refresh=false,string[]? paths=null,bool preserve=false)
     {
         var client=Client;
         var target=_destination;
         var version=++_listingVersion;
         bool Current()=>version==_listingVersion && client==_client && _session!=null && target.Id==_destination.Id;
+        preserve=(preserve || refresh) && !append && query==_query && _visibleChat==target.Id && _files.Count>0;
+        var prior=preserve?_files.ToArray():Array.Empty<DriveFile>();
         _readingPage=true;
         if(_files.Count==0) Empty.Text=T("Загружаем список документов…");
         try
         {
             var page=await ReadPage(target.Id,append?_next:null,query);
             if(!Current()) return;
-            await PresentPage(page,append,query,paths:paths);
+            var first=page;
+            if(preserve)
+            {
+                page=await Listing.Reload(first,prior,cursor=>ReadPage(target.Id,cursor,query),Current);
+                if(!Current()) return;
+            }
+            await PresentPage(page,append,query,paths:paths,first:preserve?first:null);
             if(!Current()) return;
             if(refresh)
             {
@@ -111,13 +119,13 @@ public sealed partial class MainWindow
         catch(Exception ex)
         {
             if(!Current()) return;
-            if(!append && query.Length==0)
+            if(!append && query.Length==0 && !preserve)
             {
                 _recentPages.Remove(target.Id);
                 ClearListing();
                 Empty.Text=T("Не удалось загрузить список. Нажмите «Обновить».");
             }
-            Notify(ErrorMessage(ex),InfoBarSeverity.Warning);
+            Notify((preserve?T("Не удалось обновить список. Показаны предыдущие данные.")+" ":"")+ErrorMessage(ex),InfoBarSeverity.Warning);
             if(refresh) _=WarmDirectory(client);
         }
         finally

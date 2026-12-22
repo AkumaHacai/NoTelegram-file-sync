@@ -16,6 +16,7 @@ public sealed partial class MainWindow
         private readonly Button toggle=new(){Padding=new Thickness(10,4,10,4)};
         private readonly Button browse=new(){Content=T("Выбрать папку…")};
         private readonly TextBlock summary=Note("",true);
+        internal string Summary=>summary.Text;
         private readonly TextBlock path=PathText("");
         internal readonly TextBlock Space=Note("");
         private readonly TextBlock details=Note("");
@@ -135,7 +136,8 @@ public sealed partial class MainWindow
             var selected=Selected().ToArray();
             toggle.Content=T(selected.Length==entries.Length?"Снять выделение":"Выбрать все");
             summary.Text=selected.Length==0?T("Выберите папки"):
-                T("Файлов {0} ({1})",selected.Sum(f=>f.Count),DriveFile.Bytes(selected.Sum(f=>f.Bytes)));
+                T("Выбрано папок {0} из {1}, файлов {2} ({3})",selected.Length,entries.Length,
+                    selected.Sum(f=>f.Count),DriveFile.Bytes(selected.Sum(f=>f.Bytes)));
             bool online=Mode.SelectedIndex==1;
             details.Text=T(online?"На NTFS появится отдельная папка NoTFS. Чтобы скачивать файлы при открытии, оставьте NoTFS запущенным.":
                 "NoTFS сохранит ваши файлы без перезаписи. Временные данные тоже попадут в выбранную папку.");

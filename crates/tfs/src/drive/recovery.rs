@@ -65,6 +65,9 @@ impl Destination {
         let mut parents = vec![];
         let mut parts = item.tree.split('/').peekable();
         while let Some(part) = parts.next() {
+            if parts.peek().is_none() && item.directory() {
+                return Ok(Existing::Same);
+            }
             path.push(part);
             let meta = match fs::symlink_metadata(&path) {
                 Ok(meta) => meta,
@@ -119,10 +122,14 @@ struct Entry {
 }
 
 impl Entry {
+    fn directory(&self) -> bool {
+        self.size == 0 && self.tree.rsplit('/').next() == Some(sync::EMPTY_DIR)
+    }
+
     fn validate(&self, allow_restricted: bool) -> Result<()> {
         ensure!(
             self.id > 0
-                && self.size > 0
+                && (self.size > 0 || self.digest == blake3::hash(b"").to_string())
                 && self.tree.encode_utf16().count() <= 1024
                 && blake3::Hash::from_hex(&self.token).is_ok()
                 && blake3::Hash::from_hex(&self.digest).is_ok(),
@@ -249,6 +256,16 @@ impl Plan {
         let mut done = 0;
         for entry in std::mem::take(&mut self.pending) {
             checkpoint()?;
+            if entry.directory() {
+                fetch(&entry, part)?;
+                files::downloaded(part, 0)?;
+                fs::remove_file(part)?;
+                checkpoint()?;
+                sync::destination(dest.root(), &entry.tree, true)?;
+                done += 1;
+                progress(done)?;
+                continue;
+            }
             let (parent, _pins) = sync::destination(dest.root(), &entry.tree, true)?;
             let target = parent.join(entry.tree.rsplit('/').next().context(INVALID)?);
             if target.try_exists()? {

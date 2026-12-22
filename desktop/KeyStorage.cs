@@ -42,11 +42,18 @@ public sealed partial class MainWindow
     private Flyout SettingsFlyout()
     {
         var panel = new StackPanel { Spacing = 8,Width=368,FlowDirection=Manager.FlowDirection };
-        var title=new Grid();
+        var title=new Grid{ColumnSpacing=8};
+        title.ColumnDefinitions.Add(new ColumnDefinition());
+        title.ColumnDefinitions.Add(new ColumnDefinition{Width=GridLength.Auto});
         title.Children.Add(new TextBlock{Text=T("Настройки"),FontSize=20,FontWeight=Microsoft.UI.Text.FontWeights.SemiBold,
-            VerticalAlignment=VerticalAlignment.Center});
-        var proxy=new Button {Content=T("Прокси"),HorizontalAlignment=HorizontalAlignment.Right,IsEnabled=!_busy};
-        title.Children.Add(proxy);
+            TextWrapping=TextWrapping.Wrap,VerticalAlignment=VerticalAlignment.Center});
+        var proxy=new Button {Content=T("Прокси"),IsEnabled=!_busy};
+        var explorer=new Button {Content=T("Проводник…"),IsEnabled=!_busy};
+        var tools=new StackPanel{Spacing=6,Orientation=Orientation.Horizontal,HorizontalAlignment=HorizontalAlignment.Right};
+        tools.Children.Add(explorer);
+        tools.Children.Add(proxy);
+        Grid.SetColumn(tools,1);
+        title.Children.Add(tools);
         panel.Children.Add(title);
         var language=new ComboBox { ItemsSource=LanguagePicker.ItemsSource,SelectedIndex=Locale.Current,
             HorizontalAlignment=HorizontalAlignment.Stretch,HorizontalContentAlignment=HorizontalAlignment.Stretch };
@@ -77,7 +84,8 @@ public sealed partial class MainWindow
         ExplainKey();
         var popup=new Flyout{Content=panel};
         proxy.Click+=async (_,_)=>{ popup.Hide(); await ManageConnection(); };
-        var schedules=new Button {Content=T(ScheduleTitle),HorizontalAlignment=HorizontalAlignment.Stretch,IsEnabled=!_busy};
+        explorer.Click+=async (_,_)=>{ popup.Hide(); await OpenExplorerSettings(); };
+        var schedules=new Button {Content=T(FoldersTitle),HorizontalAlignment=HorizontalAlignment.Stretch,IsEnabled=!_busy};
         schedules.Click+=async (_,_)=>{ popup.Hide(); await ManageSchedules(); };
         panel.Children.Add(CommandPair(files,schedules));
         panel.Children.Add(UpdateSettingsControl(popup));

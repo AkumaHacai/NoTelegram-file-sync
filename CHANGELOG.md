@@ -79,7 +79,7 @@ This Windows 11 alpha includes the work from the 0.7.1 and 0.7.2 development bui
 
 Приложение теперь называется **NoTFS**. Профиль и прежние архивы сохраняются. Перед откатом к 0.7.0 или 0.7.1 переведите копии с точным временем на интервалы в часах или удалите эти задания. У более ранних версий нет настройки прокси, и они могут подключаться напрямую.
 
-[Schedule demo](README.md#schedule-sync-and-backups) · [Proxy demo](README.md#connect-through-a-proxy) · [Live Telegram test](docs/status.md#live-telegram-test) · [Инструкция для Windows](docs/desktop.md)
+[Folder settings](README.md#file-versions-and-full-backups) · [Proxy demo](README.md#connect-through-a-proxy) · [Live Telegram test](docs/status.md#live-telegram-test) · [Инструкция для Windows](docs/desktop.md)
 
 ## Earlier alpha builds
 

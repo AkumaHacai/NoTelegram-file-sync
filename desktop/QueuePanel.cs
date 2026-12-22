@@ -98,6 +98,8 @@ public sealed partial class MainWindow
         });
     }
 
+    private void ShowTransfers(object sender,RoutedEventArgs args) => QueuePopup.ShowAt(QueueButton);
+
     private void RenderQueue()
     {
         var jobs = _transfers.Jobs;
@@ -107,9 +109,30 @@ public sealed partial class MainWindow
             _queueCount = active;
             _queueLanguage = Locale.Current;
             QueueCount.Text = active.ToString();
+            QueueCount.Visibility=QueueAccent.Visibility=TransferSummary.Visibility=VisibleIf(active>0);
+            IdleCount.Visibility=VisibleIf(active==0);
+            SyncStatus.MaxWidth=active>0?136:302;
             var label = T("Активные передачи ({0})", active);
             AutomationProperties.SetItemStatus(QueueButton, label);
             ToolTipService.SetToolTip(QueueButton, label);
+        }
+        var current=jobs.FirstOrDefault(job=>job.State==TransferState.Running) ?? jobs.FirstOrDefault(job=>job.Active);
+        TransferProgress.IsIndeterminate=current is {State:TransferState.Running,Percent:null};
+        if(current!=null)
+        {
+            string stage=current.State switch
+            {
+                TransferState.Cancelling=>T("Отменяется"),
+                TransferState.Queued=>T("В очереди"),
+                _=>current.Detail.Length>0?current.Detail:T("Выполняется")
+            };
+            var percent=current.Percent is double p?$"{p:0}%  ":"";
+            string context=current.Chat!=_destination.Id?DriveClient.Display(current.ChatTitle,30)+" — ":"";
+            TransferLabel.Text=percent+context+DriveClient.Display(stage,100);
+            TransferProgress.Value=current.Percent??0;
+            var description=DriveClient.Display(current.ChatTitle,80)+" — "+DriveClient.Display(current.Title,120)+"\n"+TransferLabel.Text;
+            AutomationProperties.SetItemStatus(TransferSummary,description);
+            ToolTipService.SetToolTip(TransferSummary,description);
         }
         if (!_queueShowing) return;
 

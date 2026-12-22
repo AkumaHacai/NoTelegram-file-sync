@@ -35,14 +35,6 @@ public sealed partial class MainWindow
             await _history.Retire(binding.Key);
     }
 
-    private DateTimeOffset? NextCheck(ScheduleItem item)
-    {
-        if(item.Due!=null || _syncTimer is not {IsRunning:true}) return item.Due;
-        // The shared timer skips this folder until its own retry resolves.
-        if(Binding(item) is {} binding && _history?.Last(binding.Key)?.RetryAt!=null) return null;
-        return _nextSyncCheck;
-    }
-
     private string PauseReason(ScheduleItem item)
     {
         if(item.Backup!=null) return ReasonText(JobReason.Storage);

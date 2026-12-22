@@ -103,7 +103,7 @@ fn selected_source(
                 .and_then(|s| s.to_str())
                 .map(str::to_ascii_lowercase)
                 .as_deref(),
-            Some("tfslink" | "tfswrapped")
+            Some("tfslink" | "tfswrapped" | "tfsjoin" | "tfschunk")
         ),
         "Служебные файлы NoTFS нельзя отправлять вручную."
     );
@@ -131,7 +131,6 @@ fn open_checked(path: &Path, automatic: bool) -> Result<File> {
         .context("Выберите файл")?;
     let mut reader = guard(path)?;
     let size = reader.metadata()?.len();
-    ensure!(size > 0, "Нельзя отправить пустой файл");
     let mut magic = [0; 16];
     if size >= 8 {
         reader.read_exact(&mut magic[..size.min(16) as usize])?;

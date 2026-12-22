@@ -4,7 +4,7 @@ use std::collections::HashSet;
 use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
 
-use super::{Client, REQUEST, Session, kind, number, protocol};
+use super::{Client, REQUEST, Session, kind, number, protocol, transfer};
 
 impl Client {
     // getChats always starts at the beginning. Expand once for a large
@@ -20,12 +20,16 @@ impl Client {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct DriveTarget {
     /// Zero is the public alias for the current account's Saved Messages.
     pub id: i64,
     pub title: String,
     pub kind: String,
+    pub forum: bool,
+    pub group_id: i64,
+    pub topic_id: i32,
+    pub closed: bool,
 }
 
 fn saved_target() -> DriveTarget {
@@ -33,6 +37,7 @@ fn saved_target() -> DriveTarget {
         id: 0,
         title: "Избранное".into(),
         kind: "saved".into(),
+        ..Default::default()
     }
 }
 
@@ -178,7 +183,13 @@ impl Session {
         Ok(())
     }
 
-    fn target_for(&mut self, id: i64, read_only: bool) -> Result<Option<(DriveTarget, bool)>> {
+    pub(crate) fn target_for(
+        &mut self,
+        key: i64,
+        read_only: bool,
+    ) -> Result<Option<(DriveTarget, bool)>> {
+        let route = self.topics.resolve(key)?;
+        let id = route.chat;
         ensure!(id == self.saved || id < 0, "Недопустимый чат");
         let chat = self
             .client
@@ -217,6 +228,7 @@ impl Session {
         if channel && (sender.is_null() || !expected_sender) {
             return Ok(None);
         }
+        let mut forum = false;
         let managed = match kind(ty) {
             "chatTypeBasicGroup" => {
                 let gid = number(ty, "basic_group_id")?;
@@ -236,9 +248,11 @@ impl Session {
             "chatTypeSupergroup" if ty["is_channel"].is_boolean() => {
                 let gid = number(ty, "supergroup_id")?;
                 let group = self.supergroup_info(gid)?;
+                forum = !channel && group["is_forum"] == true;
                 if kind(&group) != "supergroup"
                     || group["id"] != gid
                     || group["is_channel"] != channel
+                    || !channel && !group["is_forum"].is_boolean()
                     || group["is_broadcast_group"] != false
                     || group["is_direct_messages_group"] != false
                     || group["paid_message_star_count"] != 0
@@ -257,20 +271,42 @@ impl Session {
             }
             _ => return Ok(None),
         };
-        Ok(Some((
-            DriveTarget {
-                id,
-                title: title.to_owned(),
-                kind: if channel { "private_channel" } else { "group" }.into(),
-            },
-            managed && expected_sender,
-        )))
+        self.topics.mark(id, forum);
+        let mut target = DriveTarget {
+            id,
+            title: title.to_owned(),
+            kind: if channel { "private_channel" } else { "group" }.into(),
+            forum,
+            ..Default::default()
+        };
+        if route.topic > 0 {
+            target = self.verify_topic(&target, route)?;
+            self.topics.remember(key)?;
+        }
+        Ok(Some((target, managed && expected_sender)))
     }
 
     /// Build both pickers in one pass. The second field is never a grant:
     /// drive_select and every read/write still validate the current role.
     pub fn drive_directory(&mut self) -> Result<Vec<(DriveTarget, bool)>> {
-        self.targets_for(true)
+        let mut targets = self.targets_for(true)?;
+        let mut known = Vec::new();
+        for (group, writable) in &targets {
+            if !group.forum {
+                continue;
+            }
+            for key in self.topics.known(group.id) {
+                transfer::check()?;
+                let route = self.topics.resolve(key)?;
+                match self.verify_topic(group, route) {
+                    Ok(target) => known.push((target, *writable)),
+                    Err(err) if err.is::<protocol::Unavailable>() => continue,
+                    Err(err) => return Err(err),
+                }
+            }
+        }
+        targets.extend(known);
+        Ok(targets)
     }
 
     /// A snapshot of the main and archived chat lists. No change of destination.
@@ -336,9 +372,19 @@ impl Session {
         chat: i64,
         run: impl FnOnce(&mut Self) -> Result<T>,
     ) -> Result<T> {
+        self.with_drive_target_info(chat, |session, _| run(session))
+    }
+
+    /// The current permissions and topic state are valid only for this command.
+    /// Each final send and destructive batch still obtains a fresh check.
+    pub fn with_drive_target_info<T>(
+        &mut self,
+        chat: i64,
+        run: impl FnOnce(&mut Self, &DriveTarget) -> Result<T>,
+    ) -> Result<T> {
         let previous = self.drive_chat;
-        self.drive_select(chat)?;
-        let result = run(self);
+        let target = self.drive_select(chat)?;
+        let result = run(self, &target);
         self.drive_chat = previous;
         result
     }

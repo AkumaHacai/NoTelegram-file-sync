@@ -25,13 +25,8 @@ impl Session {
         let chat = self.recovery_chat(chat)?;
         self.check_restore(chat)?;
         ensure!(before.is_none_or(|id| id > 0), "{FRESH}");
-        let reply = self.client.call(
-            json!({
-                "@type":"getChatHistory","chat_id":chat,"from_message_id":before.unwrap_or(0),
-                "offset":0,"limit":100,"only_local":false
-            }),
-            REQUEST,
-        )?;
+        ensure!(!self.topics.whole(chat), crate::topics::CHOOSE);
+        let reply = self.history_page(chat, before, 100)?;
         let messages = reply["messages"].as_array().context(FRESH)?;
         ensure!(
             kind(&reply) == "messages" && messages.len() <= 100,
@@ -41,7 +36,7 @@ impl Session {
         let mut files = vec![];
         for msg in messages {
             let id = number(msg, "id")?;
-            ensure!(id > 0 && msg["chat_id"] == chat, "{FRESH}");
+            ensure!(id > 0 && self.matches_scope(chat, msg), "{FRESH}");
             if before.is_some_and(|cursor| id >= cursor) {
                 continue;
             }
@@ -58,6 +53,7 @@ impl Session {
     pub fn restore_info(&mut self, chat: i64, author: i64, id: i64) -> Result<DriveFile> {
         let chat = self.recovery_chat(chat)?;
         let raw = self.message_for(chat, id, Download::Restore(author))?.0;
+        ensure!(!self.topics.whole(chat), crate::topics::CHOOSE);
         let mut file = multipart::project(raw).context(FRESH)?;
         file.mine = author == self.user;
         Ok(file)

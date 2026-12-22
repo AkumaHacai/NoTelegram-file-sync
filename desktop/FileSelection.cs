@@ -13,7 +13,7 @@ public sealed partial class MainWindow
         internal readonly StackPanel Panel=new(){Spacing=4};
         private readonly CheckBox scripts,programs,dots;
         private readonly CheckBox? databases;
-        private readonly TextBox masks;
+        internal readonly TextBox Masks;
 
         internal RuleEditor(FileRules rules,bool backup)
         {
@@ -31,14 +31,22 @@ public sealed partial class MainWindow
             if(backup)
                 databases=Option("Базы данных (.db, .sqlite, .accdb)",rules.Databases);
             Panel.Children.Add(Note(T("Файлы .env и ключи выбираются отдельно для каждой папки и чата.")));
-            masks=new TextBox {Header=T("Исключить файлы и папки по имени"),PlaceholderText="*.log, cache, temp*",
-                Text=rules.Masks,MaxLength=4160,FlowDirection=FlowDirection.LeftToRight};
-            Panel.Children.Add(masks);
+            var title=T("Исключить файлы и папки по имени");
+            Panel.Children.Add(Note(title));
+            Masks=new TextBox {PlaceholderText="*.log, cache, temp*",Text=rules.Masks,MaxLength=4160,
+                FlowDirection=FlowDirection.LeftToRight};
+            Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(Masks,title);
+            Masks.RegisterPropertyChangedCallback(TextBox.TextProperty,(_,_)=>{
+                if(Masks.Description==null || !Read().Valid(backup)) return;
+                Masks.Description=null;
+                Microsoft.UI.Xaml.Automation.AutomationProperties.SetHelpText(Masks,"");
+            });
+            Panel.Children.Add(Masks);
             Panel.Children.Add(Note(T("Разделяйте имена запятыми. Звёздочка заменяет любые символы.")));
         }
 
         internal FileRules Read()=>new(scripts.IsChecked==true,programs.IsChecked==true,dots.IsChecked==true,
-            databases?.IsChecked==true,false,masks.Text.Trim());
+            databases?.IsChecked==true,false,Masks.Text.Trim());
     }
 
     private static void ShowSelection(StackPanel panel,FileRules rules)

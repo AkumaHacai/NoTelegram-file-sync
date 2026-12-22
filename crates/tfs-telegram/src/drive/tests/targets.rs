@@ -1,5 +1,7 @@
 use super::*;
 
+mod forum;
+
 const GROUP: i64 = -1_000_000_000_011;
 const CAPTION: &str = "#TFS1 folder/file";
 const WRAPPED: &str = "Backup-1234567890abcdef1234567890abcdef.tfswrapped";
@@ -320,7 +322,7 @@ fn supergroup() -> Value {
 }
 
 fn admin() -> Value {
-    json!({"@type":"supergroup","id":11,"is_channel":false,"is_direct_messages_group":false,
+    json!({"@type":"supergroup","id":11,"is_channel":false,"is_forum":false,"is_direct_messages_group":false,
         "is_broadcast_group":false,"paid_message_star_count":0,
         "status":{"@type":"chatMemberStatusAdministrator",
             "rights":{"@type":"chatAdministratorRights","is_anonymous":false}}})
@@ -1167,13 +1169,18 @@ fn shared_join_requires_every_chunk_to_have_the_catalog_author() -> Result<()> {
     fs::create_dir(&profile)?;
     let cache = dir.path().join("cache");
     fs::create_dir(&cache)?;
-    let hash = blake3::hash(b"abcdef");
+    // Cross multiple read buffers, including a one-byte tail on the last piece.
+    let mut expected = vec![0x21; 8 * 1024 * 1024];
+    expected.extend(std::iter::repeat_n(0x42, 4 * 1024 * 1024 + 1));
+    let size = expected.len();
+    let (left, right) = expected.split_at(8 * 1024 * 1024);
+    let hash = blake3::hash(&expected);
     let caption = format!("#TFS1 {hash}\nTest/sub/{NAME}");
     let parts = [
-        (11, 3, blake3::hash(b"abc").to_string()),
-        (12, 3, blake3::hash(b"def").to_string()),
+        (11, left.len(), blake3::hash(left).to_string()),
+        (12, right.len(), blake3::hash(right).to_string()),
     ];
-    let data = serde_json::to_vec(&(NAME, &caption, 6, parts))?;
+    let data = serde_json::to_vec(&(NAME, &caption, size, parts))?;
     let artifact = |id: i64, name: String, text: String, bytes: &[u8]| -> Result<(Value, Value)> {
         let path = cache.join(&name);
         fs::write(&path, bytes)?;
@@ -1187,18 +1194,46 @@ fn shared_join_requires_every_chunk_to_have_the_catalog_author() -> Result<()> {
         downloaded["size"] = json!(bytes.len());
         Ok((m, downloaded))
     };
+    // A verified, zero-chunk catalog is sufficient for a real zero-byte file.
+    let empty_caption = format!("#TFS1 {}\nTest/{NAME}", blake3::hash(b""));
+    let empty_data = serde_json::to_vec(&(NAME, &empty_caption, 0, Vec::<u8>::new()))?;
+    let (msg, loaded) = artifact(
+        13,
+        format!("{}.tfsjoin", blake3::hash(&empty_data)),
+        format!("#TFSJoin1 0\n{NAME}\n{empty_caption}"),
+        &empty_data,
+    )?;
+    let mut replies = vec![];
+    for _ in 0..4 {
+        replies.extend([supergroup(), member(), msg.clone()]);
+    }
+    replies.extend([
+        supergroup(),
+        member(),
+        loaded,
+        supergroup(),
+        member(),
+        json!({"@type":"ok"}),
+    ]);
+    let (mut reader, _) = fake(replies);
+    reader.cache = profile.canonicalize()?;
+    reader.recovery_cache = Some(cache.canonicalize()?);
+    let zero = reader.restore_info(GROUP, 456, 13)?;
+    let output = dir.path().join("empty.txt");
+    assert_eq!(reader.restore_read(456, &zero, &output)?, blake3::hash(b""));
+    assert_eq!(fs::metadata(output)?.len(), 0);
     let (catalog, loaded) = artifact(
         13,
         format!("{}.tfsjoin", blake3::hash(&data)),
-        format!("#TFSJoin1 6\n{NAME}\n{caption}"),
+        format!("#TFSJoin1 {size}\n{NAME}\n{caption}"),
         &data,
     )?;
-    let (a, first) = artifact(11, format!("{hash}.tfschunk"), String::new(), b"abc")?;
+    let (a, first) = artifact(11, format!("{hash}.tfschunk"), String::new(), left)?;
     let (b, last) = artifact(
         12,
         format!("{}_0001.tfschunk", &hash.to_string()[..56]),
         String::new(),
-        b"def",
+        right,
     )?;
     for mixed in [false, true] {
         let mut replies = vec![];
@@ -1236,7 +1271,7 @@ fn shared_join_requires_every_chunk_to_have_the_catalog_author() -> Result<()> {
             assert!(result.is_err() && !dest.exists());
         } else {
             assert_eq!(result?, hash);
-            assert_eq!(fs::read(dest)?, b"abcdef");
+            assert!(fs::read(dest)? == expected);
         }
     }
     Ok(())
