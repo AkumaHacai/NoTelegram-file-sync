@@ -261,6 +261,7 @@ public sealed partial class MainWindow
 
     private async Task ConnectSpace(string? selected,CloudBindings.Binding? saved=null)
     {
+        if(selected!=null && FolderSafety.SourceOnly(selected)) throw new InvalidOperationException(FolderSafety.ReadOnly);
         if(!DestinationActive) throw new InvalidOperationException(AccessChanged);
         if(_syncRules.ContainsKey(_destination.Id))
             throw new InvalidOperationException("Сначала остановите синхронизацию по расписанию для этого чата.");

@@ -53,11 +53,13 @@ public sealed partial class MainWindow
         // Check the root on login. Walk its descendants only at the scheduled time.
         await Task.Run(()=>
         {
-            FolderSafety.Require(path);
+            if(rule.ReceiveSaved) FolderSafety.Require(path);
+            else FolderSafety.RequireSource(path);
             using var pin=CloudNative.LockRoot(path);
             if(CloudNative.RootIdentity(pin)!=rule.Identity || CloudNative.IsCloudPath(path))
                 throw new InvalidOperationException("Папка была заменена. Подключите её заново.");
         });
+        Client.ApproveSource(path,rule.Identity,id);
         _connections[id]=(rule.Identity,rule.Rules,rule.ReceiveSaved);
         _folders.Add(id,path);
         _pausedSyncReasons.Remove(id);
@@ -70,7 +72,8 @@ public sealed partial class MainWindow
         if(_syncStore==null || replacement!=null && (!replacement.Valid || replacement.Target.Id!=chat))
             throw new InvalidOperationException(SyncRuleError);
         var old=_syncRules.GetValueOrDefault(chat);
-        var changed=old?.Calendar!=replacement?.Calendar || old?.ReceiveSaved!=replacement?.ReceiveSaved;
+        var changed=old?.Calendar!=replacement?.Calendar || old?.ReceiveSaved!=replacement?.ReceiveSaved ||
+            old?.Rules!=replacement?.Rules;
         if(replacement!=null)
             replacement=replacement with {Revision=changed?Guid.NewGuid():old?.Revision};
         var updated=_syncRules.Values.Where(r=>r.Target.Id!=chat).ToList();
@@ -82,7 +85,7 @@ public sealed partial class MainWindow
         {
             _syncRules[chat]=replacement;
             if(_connections.TryGetValue(chat,out var active) && active.Identity==replacement.Identity)
-                _connections[chat]=(active.Identity,active.Rules,replacement.ReceiveSaved);
+                _connections[chat]=(active.Identity,replacement.Rules,replacement.ReceiveSaved);
         }
         UpdateScheduleClock();
         // Only a committed change supersedes the older retry. Advancing a

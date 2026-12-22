@@ -72,20 +72,31 @@ pub(super) fn guard(path: &Path) -> Result<File> {
 }
 
 pub(super) fn source(path: &Path) -> Result<(PathBuf, File)> {
-    selected_source(path, true)
+    selected_source(path, true, None)
 }
 
-pub(super) fn manual_source(path: &Path) -> Result<(PathBuf, File)> {
-    selected_source(path, false)
+pub(super) fn manual_source(
+    path: &Path,
+    confirmed_secret: Option<&str>,
+) -> Result<(PathBuf, File)> {
+    selected_source(path, false, confirmed_secret)
 }
 
-fn selected_source(path: &Path, automatic: bool) -> Result<(PathBuf, File)> {
+fn selected_source(
+    path: &Path,
+    automatic: bool,
+    confirmed_secret: Option<&str>,
+) -> Result<(PathBuf, File)> {
     let path = selection(path)?;
     let name = path
         .file_name()
         .and_then(|n| n.to_str())
         .context("Выберите файл")?;
     validate_name(name)?;
+    ensure!(
+        automatic || !super::sync::project_secret(name) || confirmed_secret == Some(name),
+        "Проверьте правила выбора файлов."
+    );
     ensure!(
         !matches!(
             path.extension()

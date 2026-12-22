@@ -81,7 +81,7 @@ fn parse_revision(file: &DriveFile, chat: i64) -> Option<Revision> {
         || file.size == 0
         || file.unique_id.is_empty()
         || file.unique_id.len() > 512
-        || !sync::Rules::READ_SYNC.sync_path(&file.name)
+        || !sync::Rules::history_path(&file.name)
     {
         return None;
     }
@@ -656,6 +656,7 @@ pub(super) fn restricted(file: &DriveFile) -> bool {
 pub(super) fn restricted_path(path: &str) -> bool {
     path.split('/').any(|part| {
         part.starts_with('.')
+            || sync::project_secret(part)
             || part.eq_ignore_ascii_case("_netrc")
             || part.eq_ignore_ascii_case("gcloud")
             || part.rsplit_once('.').is_some_and(|(_, ext)| {

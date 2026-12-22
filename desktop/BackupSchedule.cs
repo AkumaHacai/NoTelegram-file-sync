@@ -119,6 +119,7 @@ public sealed partial class MainWindow
                     await SendBackup(job,stage.Path,rule.Target,dump,key,rule.Mode,rule.Secret,false,rule,rule.Verify,trace);
                     return;
                 }
+                Client.ApproveSource(rule.Source,rule.Identity,rule.Target.Id,SelectionMode.Backup);
                 if(await Task.Run(rule.StillLocked))
                 {
                     trace?.Summary(new(Skipped:rule.Waiting?.Length??0),

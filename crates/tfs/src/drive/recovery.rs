@@ -131,7 +131,7 @@ impl Entry {
         let (root, relative) = self.tree.split_once('/').context(INVALID)?;
         ensure!(
             sync::allowed(root)
-                && sync::Rules::READ_SYNC.sync_path(relative)
+                && sync::Rules::history_path(relative)
                 && (allow_restricted || !cloud::restricted_path(&self.tree)),
             "{INVALID}"
         );

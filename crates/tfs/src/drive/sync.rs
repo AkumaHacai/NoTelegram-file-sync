@@ -16,7 +16,9 @@ mod rules;
 mod shadow;
 mod staging;
 use rules::{NamePolicy, journal_base};
-pub(super) use rules::{Rules, allowed, backup_allowed, script_extension, server_data};
+pub(super) use rules::{
+    Rules, allowed, backup_allowed, project_secret, script_extension, server_data,
+};
 pub(super) use shadow::Shadow;
 pub(super) use staging::{backup_scratch, cleanup as cleanup_staging};
 #[cfg(test)]
@@ -149,7 +151,7 @@ struct Policy<'a> {
 #[serde(deny_unknown_fields)]
 pub(super) struct Request {
     pub chat: i64,
-    folder: PathBuf,
+    folder: super::SourceFolder,
     #[serde(default)]
     receive: bool,
     #[serde(default)]
@@ -174,7 +176,7 @@ pub(super) fn reconcile(
     }: Request,
     report: &mut dyn FnMut(Value) -> Result<()>,
 ) -> Result<Value> {
-    let folder = files::selection(&folder)?;
+    let folder = folder.resolve()?;
     ensure!(
         folder.is_dir() && folder.parent().is_some(),
         "Выберите папку"
@@ -527,7 +529,7 @@ pub(super) fn recovery_path(file: &DriveFile) -> Option<&str> {
         || !path.contains('/')
         || path.rsplit('/').next()? != file.name
         || path.split('/').count() > 65
-        || !Rules::READ_SYNC.sync_path(path.split_once('/')?.1)
+        || !Rules::history_path(path.split_once('/')?.1)
         || !allowed(path.split_once('/')?.0)
     {
         return None;
@@ -554,7 +556,7 @@ fn parse_in(root: &str, chat: i64, file: DriveFile) -> Option<Remote> {
         || file.caption.encode_utf16().count() > MAX_CAPTION
         || folder != root
         || relative.rsplit('/').next()? != file.name
-        || !Rules::READ_SYNC.sync_path(relative)
+        || !Rules::history_path(relative)
         || relative.split('/').count() > 64
         || hash.len() != 64
         || !hash
@@ -623,7 +625,7 @@ pub(super) fn folder_status(
     chat: i64,
     folder: &Path,
 ) -> Result<Value> {
-    let root = checked_root(folder, profile, account)?;
+    let root = checked_source(folder, profile, account)?;
     let _pin = pin(&root)?;
     let profile = paths::resolve(profile)?;
     if let Some(same) = binding(&profile, account, chat, &root, false)? {
@@ -708,7 +710,8 @@ pub(super) fn restore_version(
     let Some(folder) = folder else {
         return publish();
     };
-    let root = checked_root(folder, profile, account)?;
+    ensure!(!project_secret(&current.name), "{LOCAL}");
+    let root = writable_root(folder, profile, account)?;
     let _root = pin(&root)?;
     ensure!(
         binding(
@@ -874,7 +877,39 @@ fn downloads_fit(root: &Path, profile: &Path, remote: &BTreeMap<String, Remote>)
 }
 
 #[derive(Default)]
+struct Review {
+    dots: Vec<String>,
+    secrets: Vec<String>,
+}
+
+// Reuse the scanner's path, link, attribute, database and mask checks.
+// This operation reads metadata only and never creates a chat binding.
+pub(super) fn review(
+    profile: &Path,
+    account: i64,
+    folder: &Path,
+    mut rules: Rules,
+    backup: bool,
+) -> Result<Value> {
+    rules.validate(backup)?;
+    let root = checked_source(folder, profile, account)?;
+    rules.dot_names = true;
+    rules.environment_files = false;
+    rules.approved_secrets.clear();
+    let mut stats = Stats {
+        review: Some(Review::default()),
+        ..Stats::default()
+    };
+    scan(&rules, &root, &mut stats, backup, |_| {})?;
+    let mut review = stats.review.context("Проверьте правила выбора файлов.")?;
+    review.dots.sort_unstable();
+    review.secrets.sort_unstable();
+    Ok(json!({"ok":true, "dots":review.dots, "secrets":review.secrets}))
+}
+
+#[derive(Default)]
 struct Stats {
+    review: Option<Review>,
     unconfirmed: bool,
     issues: Vec<Value>,
     retry_connection: bool,
@@ -1051,6 +1086,12 @@ fn scan(
                 dirs.truncate(siblings);
                 let prefix = format!("{parent}/");
                 found.retain(|_, f| !f.relative.starts_with(&prefix));
+                if let Some(review) = &mut stats.review {
+                    review.secrets.retain(|name| !name.starts_with(&prefix));
+                    review
+                        .dots
+                        .retain(|name| name != &parent && !name.starts_with(&prefix));
+                }
                 stats.unreadable.insert(key(&parent));
                 stats.skip(parent.clone(), &_dir.metadata()?, "server", backup);
                 break;
@@ -1077,7 +1118,7 @@ fn scan(
                 stats.unresolved_cloud |=
                     meta.file_attributes() & (0x400 | 0x1000 | 0x40000 | 0x400000) != 0;
             }
-            let reason = if leaf.to_str().is_none() {
+            let mut reason = if leaf.to_str().is_none() {
                 Some("name")
             } else if meta.is_file() && rules::sidecar(&path, &name) {
                 Some(if backup { "database" } else { "databaseType" })
@@ -1102,10 +1143,33 @@ fn scan(
             } else {
                 format!("{parent}/{name}")
             };
+            if relative.split('/').count() > 64 {
+                stats.skip(relative, &meta, "depth", backup);
+                continue;
+            }
+            if !matches!(
+                reason,
+                Some("attributes" | "name" | "database" | "databaseType")
+            ) {
+                let name = relative.rsplit('/').next().unwrap_or_default();
+                let secret = meta.is_file() && reason.is_some() && rules.can_review(name);
+                if let Some(review) = &mut stats.review {
+                    if secret {
+                        review.secrets.push(relative.clone());
+                    } else if reason.is_none() && name.starts_with('.') {
+                        review.dots.push(relative.clone());
+                    }
+                }
+                if secret {
+                    reason = (!rules.approved_secrets.contains(&relative)).then_some("sensitive");
+                }
+            }
+            // A preview never needs the full sync index or file timestamps.
+            if stats.review.is_some() && !meta.is_dir() {
+                continue;
+            }
             if let Some(reason) = reason {
                 stats.skip(relative, &meta, reason, backup);
-            } else if relative.split('/').count() > 64 {
-                stats.skip(relative, &meta, "depth", backup);
             } else if meta.is_dir() {
                 directory(&relative);
                 dirs.push((item.path(), relative));
@@ -1131,8 +1195,16 @@ fn scan(
     Ok(found)
 }
 
-pub(super) fn checked_root(folder: &Path, profile: &Path, account: i64) -> Result<PathBuf> {
-    check_root(files::selection(folder)?, profile, account)
+pub(super) fn checked_source(folder: &Path, profile: &Path, account: i64) -> Result<PathBuf> {
+    let root = files::selection(folder)?;
+    paths::check_source(&root)?;
+    check_root(root, profile, account)
+}
+
+fn writable_root(folder: &Path, profile: &Path, account: i64) -> Result<PathBuf> {
+    let root = files::selection(folder)?;
+    paths::check_folder(&root)?;
+    check_root(root, profile, account)
 }
 
 fn import_root(folder: &Path, profile: &Path, account: i64) -> Result<PathBuf> {
@@ -1143,11 +1215,11 @@ fn import_root(folder: &Path, profile: &Path, account: i64) -> Result<PathBuf> {
     let root = parent.join(folder.file_name().context("Выберите папку")?);
     let _guard = pin_directory(&root, true)?;
     ensure!(root.canonicalize()? == root, "Каталог изменился");
+    paths::check_folder(&root)?;
     check_root(files::validate_selection(root)?, profile, account)
 }
 
 fn check_root(root: PathBuf, profile: &Path, account: i64) -> Result<PathBuf> {
-    paths::check_folder(&root)?;
     let profile = paths::resolve(profile)?;
     root.file_name()
         .and_then(|s| s.to_str())
@@ -1300,7 +1372,7 @@ pub(super) fn compare<'a>(
     seen: impl Iterator<Item = &'a DriveFile>,
     receipt: impl Fn(&DriveFile) -> Option<String>,
 ) -> Result<Value> {
-    let root = checked_root(folder, profile, account)?;
+    let root = checked_source(folder, profile, account)?;
     let _pin = pin(&root)?;
     let label = root
         .file_name()
@@ -1317,8 +1389,12 @@ pub(super) fn compare<'a>(
         None => scan(rules, &root, &mut stats, false, |_| {})?,
     };
     let mut remote = BTreeMap::new();
-    for file in seen.filter(|f| f.mine && f.chat_id == chat && f.id > 0 && rules.sync_path(&f.name))
-    {
+    for file in seen.filter(|f| {
+        f.mine
+            && f.chat_id == chat
+            && f.id > 0
+            && (rules.sync_path(&f.name) || project_secret(&f.name))
+    }) {
         let mut hash = None;
         let mut path = file.name.as_str();
         if let Some(tag) = file.caption.strip_prefix(PREFIX) {
@@ -1577,8 +1653,10 @@ fn run_progress(
     let receive = receive && saved_folder;
     let root = if imports.is_some() {
         import_root(folder, profile, account)?
+    } else if receive {
+        writable_root(folder, profile, account)?
     } else {
-        checked_root(folder, profile, account)?
+        checked_source(folder, profile, account)?
     };
     let profile = paths::resolve(profile)?;
     let label = root
@@ -2068,6 +2146,10 @@ fn run_progress(
     // No implicit downloads from a manual repair, a delayed send or a stale approval.
     if !receive {
         remote.clear();
+    } else {
+        // Permission to publish an exact secret is never permission to
+        // install a file with that name on an unattended machine.
+        remote.retain(|_, item| !project_secret(&item.file.name));
     }
     let restricted: Vec<_> = remote
         .iter()

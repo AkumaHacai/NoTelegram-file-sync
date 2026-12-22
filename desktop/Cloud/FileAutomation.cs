@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.Json.Serialization;
 
 namespace TfsDesktop;
 
@@ -10,16 +11,26 @@ internal sealed record FileRules(bool Scripts=false,bool Programs=false,bool Dot
 {
     internal static readonly FileRules Sync=new();
     internal static readonly FileRules Backup=new(Scripts:true,Databases:true);
+    // A compact string keeps value equality for jobs, including across restarts.
+    // These paths only belong in account-bound journals, never in global defaults.
+    [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)]
+    public string? SecretPaths {get;init;}
+    internal string[] ApprovedSecrets=>SecretPaths?.Split('\n')??[];
+    internal bool RetryPath(string name)=>FileReview.IsSecret(Path.GetFileName(name))?
+        ApprovedSecrets.Contains(name,StringComparer.Ordinal):name.Split('/').All(DriveLink.HistoryName);
     internal bool Expanded=>Scripts || Programs || DotNames;
     internal string[] Exclude=>Masks.Split([',','\r','\n'],StringSplitOptions.RemoveEmptyEntries|StringSplitOptions.TrimEntries)
         .Select(p=>p.ToLowerInvariant()).Distinct(StringComparer.Ordinal).ToArray();
     internal bool Valid(bool backup)=>(backup || !Databases && !EnvironmentFiles) && Masks is {Length:<=4160} &&
+        (SecretPaths==null || FileReview.ValidApprovals(ApprovedSecrets,DotNames)) &&
         Exclude.Length<=32 && Exclude.All(m=>m.Length<=128 && m.IndexOfAny(['<','>',':','"','/','\\','|','?'])<0 && !m.Any(char.IsControl));
 
     internal object Wire(bool backup)
     {
         if(!Valid(backup)) throw new InvalidDataException("Проверьте правила выбора файлов.");
-        return new { Scripts,Programs,DotNames,Databases,EnvironmentFiles,Exclude };
+        // In older configurations this switch allowed every .env file. Never
+        // forward it to a new scan, including from an existing schedule.
+        return new { Scripts,Programs,DotNames,Databases,EnvironmentFiles=false,Exclude,ApprovedSecrets };
     }
 }
 
@@ -35,7 +46,8 @@ internal sealed record FileAutomation(int SyncMinutes=1,BusyAction Busy=BusyActi
     public FileRules SyncRules {get;init;}=FileRules.Sync;
     public FileRules BackupRules {get;init;}=FileRules.Backup;
     private bool Valid=>ValidInterval(SyncMinutes) && ValidInterval(WaitMinutes) && Enum.IsDefined(Busy) &&
-        SyncRules?.Valid(false)==true && BackupRules?.Valid(true)==true;
+        SyncRules?.Valid(false)==true && SyncRules.SecretPaths==null &&
+        BackupRules?.Valid(true)==true && BackupRules.SecretPaths==null;
     internal static readonly int[] Intervals=[1,5,15,30,60];
     internal static bool ValidInterval(int minutes)=>minutes==0 || Intervals.Contains(minutes);
     internal static FileAutomation Load(string path)

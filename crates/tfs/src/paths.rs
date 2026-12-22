@@ -55,8 +55,19 @@ pub(crate) fn overlaps(a: &Path, b: &Path) -> bool {
     a.starts_with(b.as_os_str()) || b.starts_with(a.as_os_str())
 }
 
-// Call after resolve, before enumerating, importing or writing user-selected folders.
+// Keep writes, restores, keys, cloud roots and unattended CLI commands strict.
 pub(crate) fn check_folder(path: &Path) -> Result<()> {
+    check_access(path, false)
+}
+
+// Only for a read-only source after resolution and explicit desktop consent.
+pub(crate) fn check_source(path: &Path) -> Result<()> {
+    check_access(path, true)
+}
+
+fn check_access(path: &Path, allow_application: bool) -> Result<()> {
+    #[cfg(not(windows))]
+    let _ = allow_application;
     const BLOCKED: &str = "Выберите отдельную папку с документами. Корни дисков, системные папки и профили приложений недоступны.";
     ensure!(path.parent().is_some(), "{BLOCKED}");
     for ancestor in path.ancestors().filter_map(Path::file_name) {
@@ -76,6 +87,11 @@ pub(crate) fn check_folder(path: &Path) -> Result<()> {
                     | "tdlib-prod"
                     | "tdlib-test"
                     | "tfs-agent"
+                    | "tfs-desktop"
+                    | "tfs-telegram"
+                    | "tfs-telegram-test"
+                    | ".kube"
+                    | ".password-store"
             ),
             "{BLOCKED}"
         );
@@ -95,10 +111,6 @@ pub(crate) fn check_folder(path: &Path) -> Result<()> {
                 first,
                 "windows"
                     | "windows.old"
-                    | "program files"
-                    | "program files (x86)"
-                    | "program files (arm)"
-                    | "programdata"
                     | "$windows.~bt"
                     | "$windows.~ws"
                     | "$winreagent"
@@ -113,15 +125,28 @@ pub(crate) fn check_folder(path: &Path) -> Result<()> {
             ) && (first != "users" || parts.len() > 2 && parts[1] != "default"),
             "{BLOCKED}"
         );
+        if matches!(
+            first,
+            "program files" | "program files (x86)" | "program files (arm)" | "programdata"
+        ) {
+            ensure!(allow_application && parts.len() > 1, "{BLOCKED}");
+        }
         // A dedicated subfolder of the user's temporary folder is allowed.
         let temp = std::env::temp_dir().canonicalize().ok();
         let under_temp = temp
             .as_ref()
             .is_some_and(|p| path.starts_with(p) && path != p);
-        ensure!(
-            temp.as_deref() != Some(path) && (under_temp || !parts.iter().any(|s| s == "appdata")),
-            "{BLOCKED}"
-        );
+        ensure!(temp.as_deref() != Some(path), "{BLOCKED}");
+        if !under_temp && let Some(data) = parts.iter().rposition(|s| s == "appdata") {
+            let below = &parts[data + 1..];
+            ensure!(
+                allow_application
+                    && !below.is_empty()
+                    && !(below.len() == 1
+                        && matches!(below[0].as_str(), "roaming" | "local" | "locallow")),
+                "{BLOCKED}"
+            );
+        }
         for var in [
             "SystemRoot",
             "ProgramFiles",
@@ -137,13 +162,13 @@ pub(crate) fn check_folder(path: &Path) -> Result<()> {
             }
             if let Some(dir) =
                 std::env::var_os(var).and_then(|p| PathBuf::from(p).canonicalize().ok())
+                && overlaps(path, &dir)
             {
+                // A parent of a protected directory cannot be selected as
+                // a shortcut to backing up an entire profile or system tree.
+                let child = path.components().count() > dir.components().count();
                 ensure!(
-                    if var == "USERPROFILE" {
-                        !dir.starts_with(path)
-                    } else {
-                        !overlaps(path, &dir)
-                    },
+                    child && (var == "USERPROFILE" || allow_application && var != "SystemRoot"),
                     "{BLOCKED}"
                 );
             }
@@ -201,6 +226,44 @@ pub fn prepare(cli: &mut Cli) -> Result<PathBuf> {
         );
     }
     Ok(state)
+}
+
+#[cfg(windows)]
+#[test]
+fn application_sources_never_grant_write_access() -> Result<()> {
+    let drive = Path::new(r"C:\");
+    for name in [
+        r"Program Files\Image-Line\FL Studio 21\Data\Patches\Packs",
+        r"pRoGrAm FiLeS (X86)\Vendor\Library",
+        r"Program Files (Arm)\Samples",
+        r"ProgramData\Vendor\Presets",
+        r"Users\Alice\AppData\Roaming\Vendor\Presets",
+        r"Users\Alice\AppData\LocalLow\Vendor\Samples",
+    ] {
+        let path = drive.join(name);
+        check_source(&path)?;
+        assert!(check_folder(&path).is_err(), "{name}");
+    }
+    for name in [
+        "",
+        "Windows",
+        r"Windows\System32",
+        "Program Files",
+        "ProgramData",
+        "Users",
+        r"Users\Alice",
+        r"Users\Alice\AppData\Roaming",
+        r"Users\Alice\AppData\Local",
+        r"Program Files\App\.ssh\private",
+        r"ProgramData\Vendor\tdata",
+        r"Users\Alice\AppData\Local\TFS-Desktop\internal",
+        r"Boot\BCD",
+    ] {
+        assert!(check_source(&drive.join(name)).is_err(), "{name}");
+    }
+    check_folder(&drive.join("Samples"))?;
+    check_source(&drive.join(r"Users\Alice\Documents\Packs"))?;
+    Ok(())
 }
 
 #[test]

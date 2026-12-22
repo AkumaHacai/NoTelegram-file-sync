@@ -415,8 +415,46 @@ public sealed partial class MainWindow
         App.Record($"Proxy controls ready {Locale.Codes[Locale.Current]}");
     }
 
+    private void CheckSelectionPrompts()
+    {
+        const string path=@"C:\Program Files\Image-Line\FL Studio 21\Data\Patches\Packs";
+        var source=ApplicationSourceDialog(path,Saved,SelectionMode.Sync,new CheckBox());
+        var receive=new StackPanel();
+        if(source.DefaultButton!=ContentDialogButton.Close || ReceiveOption(receive,0,true,path)!=null ||
+           receive.Children.Count!=1 || receive.Children[0] is not TextBlock note || note.Text!=T(FolderSafety.ReadOnly))
+            throw new InvalidDataException("A read-only source offered downloads or default acceptance");
+        var target=new Target(-5,"Studio","group");
+        var review=new FileReview([".gitignore",".project"],[".env","sub/.env",".project/local.key"]);
+        foreach(bool backup in new[]{false,true})
+        {
+            var editor=new ReviewEditor(path,Destination(target),review,false,[".env"],false,backup);
+            var dialog=FolderDialog(ReviewFilesTitle,editor.Panel,"Далее");
+            editor.Validate(dialog);
+            if(!dialog.IsPrimaryButtonEnabled || editor.IncludeDots || editor.Remember.IsChecked!=false ||
+               !editor.Selected.SequenceEqual([".env"]) || editor.Files.SelectionMode!=ListViewSelectionMode.Multiple)
+                throw new InvalidDataException("New secret auto-selected or stored approval lost");
+            editor.Files.SelectedItems.Add(".project/local.key");
+            if(dialog.IsPrimaryButtonEnabled) throw new InvalidDataException("Implicit dot directory permission");
+            editor.Dots.IsChecked=true;
+            if(!dialog.IsPrimaryButtonEnabled || editor.Selected.Length!=2 || editor.Selected.Contains("sub/.env"))
+                throw new InvalidDataException("Dot option changed secret selection");
+            editor.Panel.Measure(new Size(330,double.PositiveInfinity));
+            if(editor.Panel.DesiredSize.Width>331 || editor.Panel.DesiredSize.Height<=120)
+                throw new InvalidDataException($"File review layout {editor.Panel.DesiredSize}");
+            var warning=SecretDialog(path,target,editor.Selected,backup);
+            if(warning.DefaultButton!=ContentDialogButton.Close || warning.CloseButtonText!=T("Отмена") ||
+                warning.PrimaryButtonText!=T(backup?"Включить в копию":"Разрешить отправку") ||
+                warning.Content is not ScrollViewer {Content:StackPanel content} ||
+                !content.Children.OfType<TextBlock>().Any(x=>x.Text==T(backup?BackupWarning:PlainWarning)) ||
+                !content.Children.OfType<TextBlock>().Any(x=>x.Text.Contains("-5")))
+                throw new InvalidDataException("Approval not bound to a visible destination or encryption mode");
+        }
+        App.Record($"Application source and secret approval ready {Locale.Codes[Locale.Current]}");
+    }
+
     private void CheckScheduleControls()
     {
+        CheckSelectionPrompts();
         var choices=new StackPanel{Width=320,Spacing=8,FlowDirection=Manager.FlowDirection,VerticalAlignment=VerticalAlignment.Top};
         if(ReceiveOption(choices,-5,true)!=null || choices.Children.Count!=0)
             throw new InvalidDataException("A group offered downloads");

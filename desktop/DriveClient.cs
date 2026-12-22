@@ -566,22 +566,45 @@ internal sealed partial class DriveClient : IDisposable
         return target;
     }
 
+    // The user's choice is scoped to this client and to the actual directory.
+    // Scheduled jobs re-authorize only their own previously approved identity.
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<(string Folder,long Chat,SelectionMode Mode),string>
+        _applicationSources=new();
+
+    internal void ApproveSource(string folder,string identity,long chat=0,SelectionMode mode=SelectionMode.Sync)
+    {
+        if(FolderSafety.SourceOnly(folder)) _applicationSources[(folder.ToUpperInvariant(),chat,mode)]=identity;
+    }
+
+    private object SourceRequest(string folder,long chat,SelectionMode mode=SelectionMode.Sync,bool receive=false)
+    {
+        if(!FolderSafety.SourceOnly(folder)) return folder;
+        string path=folder.ToUpperInvariant();
+        if(receive || !_applicationSources.TryGetValue((path,chat,mode),out var approved) &&
+            (mode!=SelectionMode.Compare || !_applicationSources.TryGetValue((path,chat,SelectionMode.Sync),out approved)))
+            throw new InvalidOperationException(FolderSafety.ReadOnly);
+        using var root=CloudNative.LockRoot(folder);
+        if(CloudNative.RootIdentity(root)!=approved)
+            throw new InvalidOperationException("Папка была заменена. Подключите её заново.");
+        return new {confirmed_read_only=folder};
+    }
+
     internal async Task<string> FolderStatusAsync(string folder,long chat)
     {
-        var result=await RequestAsync(new {op="folderstatus",folder,chat});
+        var result=await RequestAsync(new {op="folderstatus",folder=SourceRequest(folder,chat),chat});
         var state=result.GetProperty("state").GetString();
         return state is "new" or "known" or "existing" or "shared" or "conflict" ? state : throw new InvalidDataException();
     }
 
     internal async Task<Comparison> CompareAsync(string folder,long chat,FileRules? selection=null,string[]? paths=null) =>
-        (await RequestAsync(new { op="comparefolder",folder,chat,paths,rules=(selection??FileRules.Sync).Wire(false) })).Deserialize<Comparison>(Json)
+        (await RequestAsync(new { op="comparefolder",folder=SourceRequest(folder,chat,SelectionMode.Compare),chat,paths,rules=(selection??FileRules.Sync).Wire(false) })).Deserialize<Comparison>(Json)
             ?? throw new InvalidDataException();
 
     internal async Task<SyncResult> SyncAsync(string folder,long chat,Action<SyncUpdate>? progress=null,bool repair=false,string? approval=null,string[]? retry=null,FileRules? selection=null,bool receive=false)
     {
         var rules=(selection??FileRules.Sync).Wire(false);
         receive=receive && chat==0 && retry==null;
-        return ReadSync(await RequestAsync(new {op="sync",folder,chat,repair,approval,retry,rules,receive},progress:progress ?? (_=>{})));
+        return ReadSync(await RequestAsync(new {op="sync",folder=SourceRequest(folder,chat,receive:receive),chat,repair,approval,retry,rules,receive},progress:progress ?? (_=>{})));
     }
 
     private static SyncResult ReadSync(JsonElement response)
@@ -603,7 +626,7 @@ internal sealed partial class DriveClient : IDisposable
     {
         if (chat > 0) throw new InvalidDataException();
         selection??=FileRules.Backup;
-        var plan = (await RequestAsync(new { op = "backupplan", folder, chat,live_sqlite=liveSqlite,rules=selection.Wire(true) })).Deserialize<BackupPlan>(Json);
+        var plan = (await RequestAsync(new { op = "backupplan", folder=SourceRequest(folder,chat,SelectionMode.Backup), chat,live_sqlite=liveSqlite,rules=selection.Wire(true) })).Deserialize<BackupPlan>(Json);
         return plan is { Files: >= 0, Bytes: >= 0, Skipped: >= 0, Limit: > 0, Token.Length: 64 }
             && (plan.Bytes==0 ? plan.MaxParts==0 : plan.MaxParts>0 && plan.MaxParts<=plan.Bytes)
             && plan.SqliteBytes>=0 && plan.SqliteBytes<=plan.Bytes
@@ -616,7 +639,7 @@ internal sealed partial class DriveClient : IDisposable
     internal Task<BackupResult> BackupAsync(string folder, string key, long chat, string token, Action<BackupProgress> progress,
         string mode = "local", string password = "",bool liveSqlite=false,bool verify=false,int preSkipped=0,FileRules? selection=null,
         BackupCheckpoint? checkpoint=null) =>
-        BackupOperation(KeyRequest(new { op = "backup", folder, key, chat, token,verify,pre_skipped=preSkipped,live_sqlite=liveSqlite,rules=(selection??FileRules.Backup).Wire(true) },key,mode,password), chat, progress,checkpoint);
+        BackupOperation(KeyRequest(new { op = "backup", folder=SourceRequest(folder,chat,SelectionMode.Backup), key, chat, token,verify,pre_skipped=preSkipped,live_sqlite=liveSqlite,rules=(selection??FileRules.Backup).Wire(true) },key,mode,password), chat, progress,checkpoint);
 
     internal async Task<BackupResult> RestoreBackupAsync(long id,string key,string dest,long chat,Action<BackupProgress> progress,
         string mode="local",string password="",Func<string[],Task<bool>>? confirm=null)
@@ -669,8 +692,8 @@ internal sealed partial class DriveClient : IDisposable
             ? result : throw new InvalidDataException();
     }
 
-    internal async Task<DriveFile> UploadAsync(string path, long chat = 0) =>
-        (await RequestAsync(new { op = "upload", path, chat })).GetProperty("file").Deserialize<DriveFile>(Json)
+    internal async Task<DriveFile> UploadAsync(string path, long chat = 0,string? confirmedSecret=null) =>
+        (await RequestAsync(new { op = "upload", path, chat, confirmed_secret=confirmedSecret })).GetProperty("file").Deserialize<DriveFile>(Json)
             ?? throw new InvalidDataException("Нет подтверждения загрузки.");
 
     internal async Task<string> OpenAsync(long id, long chat = 0) =>

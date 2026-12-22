@@ -48,12 +48,12 @@ internal static class ShadowSnapshot
     internal static async Task<DateTimeOffset> Capture(string source,string destination,CancellationToken token,
         HashSet<string>? excluded=null,string[]? paths=null,long budget=0)
     {
-        FolderSafety.Require(source);
+        FolderSafety.RequireSource(source);
         if(paths==null) CloudFolder.RequireLocalSource(source);
         else ValidateSelection(paths,budget);
         using var root=CloudNative.LockRoot(source);
         var path=CloudNative.FinalPath(root);
-        FolderSafety.Require(path);
+        FolderSafety.RequireSource(path);
         if(new DriveInfo(path[..3]).DriveType!=DriveType.Fixed || CloudNative.IsCloudPath(path)) throw new InvalidOperationException(Failed);
         token.ThrowIfCancellationRequested();
         var name="NoTFS-"+Guid.NewGuid().ToString("N");

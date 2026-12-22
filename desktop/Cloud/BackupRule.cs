@@ -26,20 +26,21 @@ internal sealed record BackupRule(Guid Id,Target Target,string Source,string Ide
         var keys=mode=="local" ? Path.GetDirectoryName(key) ?? throw new InvalidDataException() : "";
         if(mode=="local" ? secret!="" || keys=="" : secret.EnumerateRunes().Count() is <12 or >256)
             throw new InvalidDataException();
-        return new(Guid.NewGuid(),target,database?.Label??source,database?.Label??Identify(source),mode,secret,keys,
+        return new(Guid.NewGuid(),target,database?.Label??source,database?.Label??Identify(source,source:true),mode,secret,keys,
             mode=="local"?Identify(keys):"",sqlite,DateTimeOffset.UtcNow,Database:database);
     }
 
-    private static string Identify(string path)
+    private static string Identify(string path,bool source=false)
     {
-        FolderSafety.Require(path);
+        if(source) FolderSafety.RequireSource(path);
+        else FolderSafety.Require(path);
         using var root=CloudNative.LockRoot(path);
         return CloudNative.RootIdentity(root);
     }
 
     internal string NewKey(Guid? resume=null)
     {
-        if(!Target.Allowed || (Database?.Label??Identify(Source))!=Identity) throw new InvalidDataException();
+        if(!Target.Allowed || (Database?.Label??Identify(Source,source:true))!=Identity) throw new InvalidDataException();
         if(Mode!="local") return "";
         if(Identify(Keys)!=KeyIdentity || CloudNative.IsCloudPath(Keys)) throw new InvalidDataException();
         return Path.Combine(Keys,$"Backup-{resume??Guid.NewGuid():N}.tfskey");

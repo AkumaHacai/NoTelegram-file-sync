@@ -129,7 +129,8 @@ public sealed partial class MainWindow
             var rule=_syncRules.GetValueOrDefault(_destination.Id);
             menu.Items.Add(new MenuFlyoutItem{Text=SyncDirection(_connections.GetValueOrDefault(_destination.Id).ReceiveSaved),IsEnabled=false});
             menu.Items.Add(new MenuFlyoutItem{Text=rule==null ? SyncFrequency() : CalendarLabel(rule.Calendar),IsEnabled=false});
-            AddMenu(menu,"Синхронизировать сейчас",()=>Run("Проверить изменения",()=>Reconcile(true)));
+            AddMenu(menu,"Синхронизировать сейчас",()=>Run("Проверить изменения",()=>Reconcile(_destination,path)));
+            AddMenu(menu,ReviewFilesTitle,()=>Run(ReviewFilesTitle,()=>Reconcile(_destination,path,edit:true)),!_transfers.Active);
             AddMenu(menu,ScheduleTitle,()=>Run(ScheduleTitle,()=>EditSchedule(new(_destination,path,rule))),
                 _syncStore!=null && !_transfers.Active);
             if(_pendingFiles.Any(p=>p.Key.Target.Id==_destination.Id && p.Value.CanSnapshot))
@@ -149,7 +150,8 @@ public sealed partial class MainWindow
 
     private async Task PickComparison()
     {
-        if(App.Preview || App.Smoke || await PickFolderAsync() is not {} path) return;
+        if(App.Preview || App.Smoke || await PickFolderAsync(source:true) is not {} path) return;
+        if(!await ConfirmApplicationSource(path,_destination,SelectionMode.Compare)) return;
         if(!ExplorerIntegration.LocalPath(path) || Overlap(SpaceRoot,path) || CloudRoots().Any(root=>Overlap(root,path)))
             throw new InvalidOperationException("Выберите папку вне TFS Cloud.");
         var previous=_comparisonFolder;

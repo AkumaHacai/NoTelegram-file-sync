@@ -66,7 +66,8 @@ public sealed partial class MainWindow
         foreach(var record in _unmounted.Where(r=>r.Chat==target.Id && r.Root==root).ToArray())
         {
             _unmounted.Remove(record);
-            if(!record.Matches(target.Id,root,identity,folder!=null,folder?.FreeMinutes??0)) continue;
+            if(!record.Matches(target.Id,root,identity,folder!=null,folder?.FreeMinutes??0) ||
+                folder==null && record.Rules!=SyncRules(target.Id)) continue;
             ReportBusy(target,root,record.Name,folder,record.Eviction,record.Interval==0?null:folder?.FreeSchedule,record);
         }
         WaitsChanged();
@@ -83,7 +84,7 @@ public sealed partial class MainWindow
             if(Connected(entry.Chat) || _targets.Find(t=>t.Id==entry.Chat) is not {} target) continue;
             try
             {
-                FolderSafety.Require(entry.Root);
+                FolderSafety.RequireSource(entry.Root);
                 CheckFolder(entry.Root);
                 using var pin=CloudNative.LockRoot(entry.Root);
                 if(CloudNative.RootIdentity(pin)!=entry.Identity) throw new IOException();
@@ -91,15 +92,19 @@ public sealed partial class MainWindow
                 panel.Children.Add(Note(Destination(target),true));
                 panel.Children.Add(PathText(entry.Root));
                 panel.Children.Add(Note(T("В очереди остались занятые файлы. Возобновить синхронизацию всей папки с этим чатом?")));
-                var receive=ReceiveOption(panel,entry.Chat);
-                ShowSelection(panel,entry.Rules);
+                var receive=ReceiveOption(panel,entry.Chat,source:entry.Root);
+                ShowSelection(panel,entry.Rules with {SecretPaths=null});
                 panel.Children.Add(Note(SyncFrequency()));
                 Progress.Visibility=Visibility.Collapsed;
                 var dialog=FolderDialog("Синхронизация папки",panel,"Начать синхронизацию");
                 if(await dialog.ShowAsync()!=ContentDialogResult.Primary) continue;
+                if(!await ConfirmApplicationSource(entry.Root,target,SelectionMode.Sync)) continue;
                 await Task.Run(()=>CloudFolder.RequireLocalSource(entry.Root));
                 if(await Client.FolderStatusAsync(entry.Root,entry.Chat)!="known") throw new InvalidOperationException(AccessChanged);
-                _connections[entry.Chat]=(entry.Identity,entry.Rules,receive?.IsChecked==true);
+                var review=await ReviewSelection(entry.Root,target,entry.Rules,false);
+                if(review==null) continue;
+                await CommitSelection(review);
+                _connections[entry.Chat]=(entry.Identity,review.Rules,receive?.IsChecked==true);
                 _folders.Add(entry.Chat,entry.Root);
                 if(_destination.Id==entry.Chat) _comparisonFolder=entry.Root;
                 AttachWaits(target,entry.Root,null);

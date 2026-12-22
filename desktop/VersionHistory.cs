@@ -48,6 +48,7 @@ public sealed partial class MainWindow
         var folder=_folders.GetValueOrDefault(target.Id);
         if(folder!=null && head.Tree?.StartsWith(Path.GetFileName(folder)+"/",StringComparison.Ordinal)!=true)
             folder=null;
+        if(folder!=null && FolderSafety.SourceOnly(folder)) throw new InvalidOperationException(FolderSafety.ReadOnly);
         var body=new StackPanel{Spacing=10};
         body.Children.Add(PathText(head.DisplayPath));
         body.Children.Add(Note(TargetLabel(target)));

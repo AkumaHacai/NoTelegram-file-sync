@@ -221,7 +221,7 @@ impl Job<'_> {
             (BLOCK_SIZE as u64 + BACKUP_OVERHEAD as u64..=PREMIUM_LIMIT).contains(&self.limit),
             "{CHANGED}"
         );
-        let root = sync::checked_root(folder, self.profile, self.account)?;
+        let root = sync::checked_source(folder, self.profile, self.account)?;
         let _pin = sync::pin(&root)?;
         let mut sqlite = BTreeSet::new();
         let (items, exclusions) =
@@ -370,17 +370,23 @@ impl Job<'_> {
         checkpoint()?;
         let (mut delivery, tag, publication) = Delivery::prepare(key, &plan, resume, report)?;
         let mut catalog = Catalog {
-            version: if plan.items.iter().any(|item| {
-                !sync::backup_allowed(
-                    item.path.rsplit('/').next().unwrap_or_default(),
-                    item.directory,
-                    false,
-                )
-            }) {
-                2
-            } else {
-                1
-            },
+            // Preserve compatibility unless the archive actually contains a
+            // newly supported name. Older readers cannot restore those files.
+            version: plan
+                .items
+                .iter()
+                .map(|item| {
+                    let name = item.path.rsplit('/').next().unwrap_or_default();
+                    if sync::backup_allowed(name, item.directory, false) {
+                        1
+                    } else if sync::backup_allowed(name, item.directory, true) {
+                        2
+                    } else {
+                        3
+                    }
+                })
+                .max()
+                .unwrap_or(1),
             account: self.account,
             chat: self.chat,
             tag,
@@ -480,7 +486,7 @@ impl Job<'_> {
             )?;
         }
         // A live SQLite snapshot is bound to a read transaction, not a timestamp.
-        let current = sync::checked_root(folder, self.profile, self.account)?;
+        let current = sync::checked_source(folder, self.profile, self.account)?;
         ensure!(current == plan.root, "{CHANGED}");
         // A writer may have closed (and removed its journal) during upload.
         let mut sqlite = plan.sqlite.clone();

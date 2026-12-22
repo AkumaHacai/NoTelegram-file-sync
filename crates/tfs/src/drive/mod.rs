@@ -32,6 +32,33 @@ struct Decision {
     allow: bool,
 }
 
+// Existing string requests never gain access to application folders. Only
+// source operations accept this explicit, path-scoped read-only selection.
+#[derive(Deserialize)]
+#[serde(untagged, deny_unknown_fields)]
+enum SourceFolder {
+    Ordinary(PathBuf),
+    Confirmed { confirmed_read_only: PathBuf },
+}
+
+impl SourceFolder {
+    fn resolve(self) -> Result<PathBuf> {
+        let (path, confirmed) = match self {
+            Self::Ordinary(path) => (path, false),
+            Self::Confirmed {
+                confirmed_read_only,
+            } => (confirmed_read_only, true),
+        };
+        let root = files::selection(&path)?;
+        if confirmed {
+            paths::check_source(&root)?;
+        } else {
+            paths::check_folder(&root)?;
+        }
+        Ok(root)
+    }
+}
+
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "lowercase", deny_unknown_fields)]
 enum Request {
@@ -57,7 +84,13 @@ enum Request {
     },
     FolderStatus {
         chat: i64,
-        folder: PathBuf,
+        folder: SourceFolder,
+    },
+    ReviewFolder {
+        chat: i64,
+        folder: SourceFolder,
+        rules: sync::Rules,
+        backup: bool,
     },
     RestoreGroups,
     TreePage {
@@ -141,12 +174,12 @@ enum Request {
         #[serde(default)]
         rules: Option<sync::Rules>,
         chat: i64,
-        folder: PathBuf,
+        folder: SourceFolder,
     },
     Sync(sync::Request),
     ShadowPlan {
         chat: i64,
-        folder: PathBuf,
+        folder: SourceFolder,
         rules: sync::Rules,
         paths: Vec<String>,
     },
@@ -162,7 +195,7 @@ enum Request {
         #[serde(default)]
         rules: Option<sync::Rules>,
         chat: i64,
-        folder: PathBuf,
+        folder: SourceFolder,
         #[serde(default)]
         live_sqlite: bool,
     },
@@ -171,7 +204,7 @@ enum Request {
         #[serde(default)]
         rules: Option<sync::Rules>,
         chat: i64,
-        folder: PathBuf,
+        folder: SourceFolder,
         #[serde(default)]
         live_sqlite: bool,
         #[serde(default)]
@@ -207,6 +240,8 @@ enum Request {
         path: PathBuf,
         #[serde(default)]
         chat: i64,
+        #[serde(default)]
+        confirmed_secret: Option<String>,
     },
     Open {
         id: i64,
@@ -359,6 +394,7 @@ impl Request {
             | Self::RestoreBackup { chat, .. }
             | Self::CompareFolder { chat, .. }
             | Self::FolderStatus { chat, .. }
+            | Self::ReviewFolder { chat, .. }
             | Self::CloudImport { chat, .. }
             | Self::CloudList { chat, .. }
             | Self::History { chat, .. }
@@ -396,6 +432,7 @@ impl Request {
             | Self::RestoreBackup { chat, .. }
             | Self::CompareFolder { chat, .. }
             | Self::FolderStatus { chat, .. }
+            | Self::ReviewFolder { chat, .. }
             | Self::ShadowPlan { chat, .. }
             | Self::ShadowUpload { chat, .. }
             | Self::ShadowRelease { chat, .. }
@@ -562,7 +599,7 @@ impl Library {
                     chat,
                     limit: session.drive_limit()?,
                 };
-                let mut plan = job.preview(&folder)?;
+                let mut plan = job.preview(&folder.resolve()?)?;
                 if job.limit == tfs_telegram::FREE_LIMIT
                     && plan["maxParts"] != plan["premiumParts"]
                     && session.drive_premium_available()
@@ -596,8 +633,14 @@ impl Library {
                     limit: session.drive_limit()?,
                 };
                 let recovery_key = verify.then(|| key.clone());
-                let (mut result, root) =
-                    job.create_with_receipts(session, &folder, key, &token, resume, report)?;
+                let (mut result, root) = job.create_with_receipts(
+                    session,
+                    &folder.resolve()?,
+                    key,
+                    &token,
+                    resume,
+                    report,
+                )?;
                 // Publication is final even when the subsequent download fails or is cancelled.
                 if let Some(key) = recovery_key {
                     result["verified"] = json!(job.verify(session, &root, key, report).is_ok());
@@ -634,9 +677,25 @@ impl Library {
                 };
                 job.restore(session, &root, key, &dest, decision, report)
             }
-            Request::FolderStatus { chat, folder } => {
-                sync::folder_status(session, profile.path(), session.user_id(), chat, &folder)
-            }
+            Request::FolderStatus { chat, folder } => sync::folder_status(
+                session,
+                profile.path(),
+                session.user_id(),
+                chat,
+                &folder.resolve()?,
+            ),
+            Request::ReviewFolder {
+                folder,
+                rules,
+                backup,
+                ..
+            } => sync::review(
+                profile.path(),
+                session.user_id(),
+                &folder.resolve()?,
+                rules,
+                backup,
+            ),
             Request::CompareFolder {
                 chat,
                 folder,
@@ -649,7 +708,7 @@ impl Library {
                     profile.path(),
                     session.user_id(),
                     chat,
-                    &folder,
+                    &folder.resolve()?,
                     self.seen.values(),
                     |f| session.drive_receipt(f),
                 )
@@ -681,7 +740,7 @@ impl Library {
                     profile.path(),
                     session.user_id(),
                     chat,
-                    &folder,
+                    &folder.resolve()?,
                     rules,
                     paths,
                 )?;
@@ -728,8 +787,12 @@ impl Library {
                 }
                 Ok(json!({"ok":true,"files":files,"next":page.next}))
             }
-            Request::Upload { path, .. } => {
-                let (path, _guard) = files::manual_source(&path)?;
+            Request::Upload {
+                path,
+                confirmed_secret,
+                ..
+            } => {
+                let (path, _guard) = files::manual_source(&path, confirmed_secret.as_deref())?;
                 let file = session.drive_send(&path)?;
                 let response = json!({"ok":true,"file":cloud::catalog_entry(&file, session.drive_target_id())});
                 self.seen.insert(file.id, file);

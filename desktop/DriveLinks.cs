@@ -43,7 +43,7 @@ internal sealed record DriveLink(string Profile, long Chat, long Message)
             or ".msix" or ".appinstaller" or ".psm1" or ".sct" or ".gadget" or ".application" or ".chm");
 
     internal static bool RequiresConfirmation(string name) =>
-        name.StartsWith('.') || name.Equals("gcloud",StringComparison.OrdinalIgnoreCase) ||
+        name.StartsWith('.') || FileReview.IsSecret(name) || name.Equals("gcloud",StringComparison.OrdinalIgnoreCase) ||
         name.Equals("_netrc",StringComparison.OrdinalIgnoreCase) || Path.GetExtension(name).ToLowerInvariant() is
             ".env" or ".exe" or ".com" or ".scr" or ".dll" or ".msi" or ".msc" or ".msix" or ".appinstaller" or ".gadget"
             or ".application" or ".chm" or ".scf" or ".hta" or ".reg" or ".library-ms" or ".search-ms"

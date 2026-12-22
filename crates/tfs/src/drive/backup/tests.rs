@@ -2,6 +2,7 @@ use super::*;
 use tempfile::tempdir;
 
 mod resume;
+mod review;
 
 #[derive(Default)]
 struct Store {
@@ -110,6 +111,53 @@ fn cloud(saved: bool) -> key::Key {
         saved,
         password: zeroize::Zeroizing::new("backup test passphrase".into()),
     }
+}
+
+#[cfg(windows)]
+#[test]
+fn application_sources_back_up_but_cannot_receive_keys_or_restores() -> Result<()> {
+    let dir = tempdir()?;
+    let profile = dir.path().join("profile");
+    let writer = job(&profile)?;
+    let local = std::env::var_os("LOCALAPPDATA").unwrap();
+    let fixture = tempfile::Builder::new()
+        .prefix("NoTFS-appbackup-")
+        .tempdir_in(local)?;
+    let source = fixture.path().join("Packs");
+    fs::create_dir(&source)?;
+    fs::write(source.join("kick.wav"), b"sample")?;
+    let plan = writer.preview(&source)?;
+    let token = plan["token"].as_str().unwrap();
+    let mut store = Store::default();
+    let key = || key::Key::Local(dir.path().join("sample.tfskey"));
+    let bad = fixture.path().join("bad.tfskey");
+    assert!(
+        writer
+            .create(
+                &mut store,
+                &source,
+                key::Key::Local(bad.clone()),
+                token,
+                &mut |_| Ok(())
+            )
+            .is_err()
+    );
+    assert!(!bad.exists() && store.files.is_empty());
+    let (_, catalog) = writer.create(&mut store, &source, key(), token, &mut |_| Ok(()))?;
+    let forbidden = fixture.path().join("restore");
+    assert!(
+        writer
+            .restore(&mut store, &catalog, key(), &forbidden, None, &mut |_| Ok(
+                ()
+            ))
+            .is_err()
+    );
+    assert!(!forbidden.exists());
+    let dest = dir.path().join("restored");
+    writer.restore(&mut store, &catalog, key(), &dest, None, &mut |_| Ok(()))?;
+    assert_eq!(fs::read(dest.join("kick.wav"))?, b"sample");
+    assert_eq!(fs::read_dir(source)?.count(), 1);
+    Ok(())
 }
 
 #[test]

@@ -683,14 +683,18 @@ public sealed partial class MainWindow : Window
         if (items.Any(x => x is not StorageFile || !Path.IsPathFullyQualified(x.Path)))
             throw new InvalidOperationException("Выберите файлы или одну папку.");
         var paths = items.Select(x => x.Path).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+        var owner=Client;
+        var identities=new Dictionary<string,string>(StringComparer.Ordinal);
         foreach (string path in paths)
         {
-            if(Path.GetExtension(path).ToLowerInvariant() is ".tfsjoin" or ".tfschunk")
+            if(Path.GetExtension(path).ToLowerInvariant() is ".tfsjoin" or ".tfschunk" or ".tfskey" or ".tfswrapped" or ".tfslink")
                 throw new InvalidOperationException(T("Служебные файлы NoTFS нельзя загружать вручную."));
+            if(FileReview.ManualWarning(Path.GetFileName(path))) identities.Add(path,CloudNative.OrdinaryIdentity(path));
             if (new FileInfo(path).Length > _session.Limit)
                 throw new InvalidOperationException(T("Файл {0} превышает лимит {1}.",Path.GetFileName(path), DriveFile.Bytes(_session.Limit))+
                     " "+T("Для отправки по частям используйте синхронизацию папки."));
         }
+        var target=_destination;
         var names = new ListView { MaxHeight = 170, SelectionMode = ListViewSelectionMode.None,
             ItemsSource = paths.Select(p => DriveClient.Display(p, 500)).ToArray() };
         var detail = new TextBlock { TextWrapping = TextWrapping.Wrap, Text =
@@ -701,21 +705,24 @@ public sealed partial class MainWindow : Window
         var dialog = new ContentDialog { XamlRoot = PageRoot.XamlRoot, FlowDirection=Manager.FlowDirection, Title = T("Отправить файлы ({0})?",paths.Count),
             Content = box, PrimaryButtonText = T("Отправить"), CloseButtonText = T("Отмена") };
         if (await dialog.ShowAsync() != ContentDialogResult.Primary) return;
-        var target=_destination;
+        if(owner!=_client || target!=_destination || !await ConfirmManualSecrets(paths,target) || owner!=_client) return;
         foreach(string path in paths)
         {
             var info=new FileInfo(path);
+            string? identity=identities.GetValueOrDefault(path);
+            string? approvedSecret=identity==null?null:info.Name;
             var length=info.Length;
             var modified=info.LastWriteTimeUtc;
             Schedule(target,WithName("Загрузить",DriveClient.Display(info.Name)),async job=>
             {
                 info.Refresh();
-                if(!info.Exists || info.Length!=length || info.LastWriteTimeUtc!=modified)
+                if(owner!=_client || !info.Exists || info.Length!=length || info.LastWriteTimeUtc!=modified ||
+                    identity!=null && CloudNative.OrdinaryIdentity(path)!=identity)
                     throw new InvalidOperationException("Файл изменился или недоступен. Обновите список");
                 if(_destination.Id==target.Id) MarkTransfer(path,"sending");
                 try
                 {
-                    var uploaded=await Client.UploadAsync(path,target.Id);
+                    var uploaded=await Client.UploadAsync(path,target.Id,approvedSecret);
                     Published(target,uploaded);
                     if(_spaces.GetValueOrDefault(target.Id) is {} cloud && !cloud.SelectedFolder)
                     {

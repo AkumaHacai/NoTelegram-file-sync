@@ -162,7 +162,7 @@ public sealed partial class MainWindow
     private async Task CreateBackup(string source,bool shadow=false,bool startScheduled=false)
     {
         if(App.Preview) { await PrepareBackup(source,_destination,Destination(_destination),null); return; }
-        FolderSafety.Require(source);
+        source=FolderSafety.RequireSource(source);
         if(CloudRoots().Any(root=>Overlap(root,source))) throw new InvalidOperationException(CloudFolder.LocalOnly);
         if(shadow)
         {
@@ -172,7 +172,7 @@ public sealed partial class MainWindow
             panel.Children.Add(Note(T("Снимок подходит для занятых файлов. Для работающих серверных баз используйте экспорт.")));
             if(await FolderDialog(ShadowTitle,panel,"Далее").ShowAsync()!=ContentDialogResult.Primary) return;
         }
-        if(await ChooseStorage(source,backup:true) is not {} target) return;
+        if(await ChooseStorage(source,backup:true,beforeRead:t=>ConfirmApplicationSource(source,t,SelectionMode.Backup)) is not {} target) return;
         UseStorage(target);
         var description=Destination(target);
         Schedule(target,WithName("Проверка папки",DriveClient.Display(Path.GetFileName(source))),
@@ -208,7 +208,7 @@ public sealed partial class MainWindow
                 "busy"=>"Файл занят другой программой",
                 "database"=>"База открыта или найден её журнал",
                 "mask"=>"Совпадение с маской исключения",
-                "sensitive"=>"Файл с настройками окружения",
+                "sensitive"=>ReviewSecrets,
                 "restricted"=>"Нужно подтверждение перед отправкой.",
                 "databaseType"=>"Для базы данных выберите зашифрованную копию",
                 "server"=>"Для папки серверной базы используйте экспорт базы данных.",
@@ -225,6 +225,8 @@ public sealed partial class MainWindow
         var panel=new StackPanel {Spacing=8,MaxWidth=340,FlowDirection=Manager.FlowDirection};
         if(busy.Length>0)
             panel.Children.Add(Note(T("Закройте программы, которые используют эти файлы, и создайте копию заново.")));
+        if(excluded.Any(e=>e.Reason=="sensitive"))
+            panel.Children.Add(Note(T("Откройте «Выбор файлов…» в меню папки или расписания, чтобы разрешить отдельные файлы.")));
         if(count>excluded.Length) panel.Children.Add(Note(T("Показаны первые {0} из {1} исключений.",excluded.Length,count)));
         var items=busy.Select(path=>new BackupExclusion(path,false,"busy")).Concat(excluded);
         panel.Children.Add(ExclusionPaths(items,title));
@@ -347,7 +349,11 @@ public sealed partial class MainWindow
             if(CloudRoots().Any(root=>Overlap(root,source))) throw new InvalidOperationException(CloudFolder.LocalOnly);
             await Task.Run(()=>CloudFolder.RequireLocalSource(source));
         }
-        var selection=database==null?_automation.BackupRules:FileRules.Backup;
+        using var sourcePin=database==null && !App.Preview?CloudNative.LockRoot(source):null;
+        ReviewedFiles? review=null;
+        if(sourcePin!=null)
+            review=await ReviewSelection(source,target,_automation.BackupRules,true,preparation)??throw new OperationCanceledException();
+        var selection=review?.Rules??FileRules.Backup;
         bool probe=database==null && selection.Databases;
         bool liveSqlite=probe && _automation.LiveSqlite;
         // The preview reads only enough metadata to offer the database path.
@@ -395,7 +401,7 @@ public sealed partial class MainWindow
         var panel = new StackPanel { Spacing = 10 };
         panel.Children.Add(Note(description,true));
         panel.Children.Add(PathText(database?.Label??source));
-        if(selection.EnvironmentFiles) panel.Children.Add(Note(T("В копию могут попасть пароли из файлов .env."),true));
+        ShowSecrets(panel,selection);
         panel.Children.Add(Note(T("Файлов в копии — {0} ({1})",plan.Files, DriveFile.Bytes(plan.Bytes)),true));
         if(plan.Sqlite is {Length:>0} databases)
         {
@@ -450,6 +456,7 @@ public sealed partial class MainWindow
         }
 
         preparation?.Token.ThrowIfCancellationRequested();
+        if(review!=null) await CommitSelection(review);
         var mode=input.Mode;
         var key=input.Path;
         var password=input.TakePassword();
@@ -477,10 +484,16 @@ public sealed partial class MainWindow
                 SendBackup(preparation!,stage?.Path??source,target,plan,key,mode,password,liveSqlite,rule,check,trace));
             return;
         }
+        var selectedRoot=review?.Choice.Scope.Identity??throw new InvalidOperationException(ReviewSchedule);
         Schedule(target,WithName("Резервная копия",DriveClient.Display(Path.GetFileName(source))),async job=>
         {
             try
             {
+                // A manual backup can wait behind other transfers after its
+                // preview has closed. Keep consent bound to the chosen directory.
+                using var root=CloudNative.LockRoot(source);
+                if(CloudNative.RootIdentity(root)!=selectedRoot)
+                    throw new InvalidOperationException("Папка была заменена. Подключите её заново.");
                 await TrackJob(job,binding,JobStart.Manual,null,rule?.Recurring==true,null,trace=>
                     SendBackup(job,source,target,plan,key,mode,password,liveSqlite,rule,check,trace));
             }

@@ -109,7 +109,7 @@ public sealed partial class MainWindow
         if(_transfers.Active) return;
         if(createBackup is {} backup)
         {
-            if(await PickFolderAsync() is not {} path) return;
+            if(await PickFolderAsync(source:true) is not {} path) return;
             if(backup) await CreateBackup(path,startScheduled:true);
             else await ConfirmFolder(path,direct:true,startScheduled:true);
             return;
@@ -128,6 +128,27 @@ public sealed partial class MainWindow
         return panel;
     }
 
+    private async Task ReviewBackupFiles(ScheduleItem item,BackupRule rule)
+    {
+        if(!rule.Recurring || rule.Database!=null || !_rules.Contains(rule)) throw new InvalidOperationException(RuleError);
+        FolderSafety.RequireSource(item.Source);
+        using var root=CloudNative.LockRoot(item.Source);
+        if(CloudNative.RootIdentity(root)!=rule.Identity || CloudRoots().Any(path=>Overlap(path,item.Source)))
+            throw new InvalidOperationException(ReviewSchedule);
+        Client.ApproveSource(item.Source,rule.Identity,item.Target.Id,SelectionMode.Backup);
+        var review=await ReviewSelection(item.Source,item.Target,rule.Rules,true,active:true,force:true);
+        if(review==null) return;
+        if(_transfers.Active || !_rules.Contains(rule)) throw new InvalidOperationException(ReviewSchedule);
+        if(review.Rules!=rule.Rules)
+        {
+            var next=rule with {Rules=review.Rules,Attempts=0,Waiting=null,Revision=Guid.NewGuid()};
+            await SaveRule(rule.Id,next);
+            await RetireRetry(Binding(item));
+        }
+        await CommitSelection(review);
+        Notify("Выбор файлов сохранён.",InfoBarSeverity.Success,TargetLabel(item.Target));
+    }
+
     private async Task EditSchedule(ScheduleItem item)
     {
         if(_transfers.Active) throw new InvalidOperationException("Дождитесь окончания операции.");
@@ -135,7 +156,7 @@ public sealed partial class MainWindow
         var panel=ScheduleDetails(item);
         var backup=item.Backup;
         var receive=backup==null ? ReceiveOption(panel,item.Target.Id,
-            item.Sync?.ReceiveSaved??_connections.GetValueOrDefault(item.Target.Id).ReceiveSaved) : null;
+            item.Sync?.ReceiveSaved??_connections.GetValueOrDefault(item.Target.Id).ReceiveSaved,item.Source) : null;
         var editor=new ScheduleEditor(backup!=null,true,item.Sync?.Calendar??backup?.Calendar,backup?.Hours??0);
         panel.Children.Add(editor.Panel);
         if(backup==null) panel.Children.Add(Note(T(item.Target.Id==0 ? SyncResumeNote : CalendarSyncNote)));
@@ -144,9 +165,20 @@ public sealed partial class MainWindow
             panel.Children.Add(Note(T("Если изменить расписание, повторы прошлого запуска прекратятся.")));
         panel.Children.Add(Note(T(CalendarNote)));
         var dialog=FolderDialog(backup==null?"Синхронизация папки":"Расписание копий",panel,"Применить");
+        bool reviewable=backup==null?_folders.GetValueOrDefault(item.Target.Id)==item.Source:
+            backup.Recurring && backup.Database==null;
+        if(reviewable) dialog.SecondaryButtonText=T(ReviewFilesTitle);
         dialog.IsPrimaryButtonEnabled=editor.Ready;
         editor.Changed+=()=>dialog.IsPrimaryButtonEnabled=editor.Ready;
-        if(await dialog.ShowAsync()!=ContentDialogResult.Primary || !editor.Ready) return;
+        var action=await dialog.ShowAsync();
+        if(action==ContentDialogResult.Secondary && reviewable)
+        {
+            if(_transfers.Active) throw new InvalidOperationException("Дождитесь окончания операции.");
+            if(backup!=null) await ReviewBackupFiles(item,backup);
+            else await Reconcile(item.Target,item.Source,edit:true);
+            return;
+        }
+        if(action!=ContentDialogResult.Primary || !editor.Ready) return;
         if(_transfers.Active) throw new InvalidOperationException("Дождитесь окончания операции.");
         var now=DateTimeOffset.UtcNow;
         if(backup!=null)

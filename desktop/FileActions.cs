@@ -34,6 +34,7 @@ public sealed partial class MainWindow
     private async Task SetSavedDirection(string source,string identity,bool receive)
     {
         if(_transfers.Active) throw new InvalidOperationException("Дождитесь окончания операции.");
+        if(receive) FolderSafety.Require(source);
         if(_folders.GetValueOrDefault(0)!=source || !_connections.TryGetValue(0,out var active) || active.Identity!=identity)
             throw new InvalidOperationException(ReviewSchedule);
         if(_syncRules.TryGetValue(0,out var rule))
@@ -76,13 +77,15 @@ public sealed partial class MainWindow
         if(savedPath!=null)
         {
             syncPanel.Children.Add(PathText(savedPath));
-            receive=ReceiveOption(syncPanel,0,saved.ReceiveSaved);
+            receive=ReceiveOption(syncPanel,0,saved.ReceiveSaved,savedPath);
         }
         else syncPanel.Children.Add(Note(T("При подключении папки к «Избранному» по умолчанию работает только отправка. Здесь можно включить скачивание для подключённой папки.")));
         var sync=Minutes(syncPanel,"Проверять изменения по таймеру",_automation.SyncMinutes,1);
         syncPanel.Children.Add(Note(T("Этот интервал действует только для папок без своего расписания, пока открыт NoTFS.")));
         var profile=_session==null ? null : Profile;
         var catalog=profile==null ? null : CatalogOption(syncPanel,profile);
+        var forget=new CheckBox { Content=Note(T(ReviewReset)) };
+        if(profile!=null && !App.Preview && !App.Smoke) syncPanel.Children.Add(forget);
         var cloudPanel=new StackPanel{Spacing=8};
         ComboBox? free=null;
         if(folder!=null)
@@ -134,6 +137,8 @@ public sealed partial class MainWindow
         };
         if(await settings.ShowAsync()!=ContentDialogResult.Primary) return;
         if(profile!=null && (_session==null || profile!=Profile)) throw new InvalidOperationException(AccessChanged);
+        if(profile!=null && forget.IsChecked==true)
+            await new FileChoices(PreferencesDirectory,profile).Reset();
         if(savedPath!=null && receive!=null && saved.ReceiveSaved!=(receive.IsChecked==true))
             await SetSavedDirection(savedPath,saved.Identity,receive.IsChecked==true);
         if(folder!=null && free!=null && folder.FreeMinutes!=SelectedMinutes(free))
@@ -177,7 +182,8 @@ public sealed partial class MainWindow
     {
         var item=new PendingFile(target,root,name,folder,eviction,schedule);
         if(_stopping || !edited && restored==null && _automation.Busy==BusyAction.Skip || !StillConnected(item) ||
-           !name.Split('/').All(folder==null ? DriveLink.HistoryName : TreePlan.SafeSegment) || _pendingFiles.ContainsKey(item)) return;
+           !(folder==null ? SyncRules(target.Id).RetryPath(name) : name.Split('/').All(TreePlan.SafeSegment)) ||
+           _pendingFiles.ContainsKey(item)) return;
         try
         {
             using var pin=CloudNative.LockRoot(root);
@@ -283,6 +289,7 @@ public sealed partial class MainWindow
                     {
                         _folders.Remove(id);
                         _connections.Remove(id);
+                        _reviewedSync.Remove(id);
                         UpdateSyncTimer();
                         UpdateAccount();
                     }

@@ -12,7 +12,7 @@ public sealed partial class MainWindow
     {
         internal readonly StackPanel Panel=new(){Spacing=4};
         private readonly CheckBox scripts,programs,dots;
-        private readonly CheckBox? databases,environment;
+        private readonly CheckBox? databases;
         private readonly TextBox masks;
 
         internal RuleEditor(FileRules rules,bool backup)
@@ -29,11 +29,8 @@ public sealed partial class MainWindow
             programs=Option("Программы (.exe)",rules.Programs);
             dots=Option("Имена с точкой в начале (.gitignore)",rules.DotNames);
             if(backup)
-            {
                 databases=Option("Базы данных (.db, .sqlite, .accdb)",rules.Databases);
-                environment=Option("Файлы .env, в том числе с паролями",rules.EnvironmentFiles);
-            }
-            else Panel.Children.Add(Note(T("Для баз данных и .env используйте зашифрованную копию.")));
+            Panel.Children.Add(Note(T("Файлы .env и ключи выбираются отдельно для каждой папки и чата.")));
             masks=new TextBox {Header=T("Исключить файлы и папки по имени"),PlaceholderText="*.log, cache, temp*",
                 Text=rules.Masks,MaxLength=4160,FlowDirection=FlowDirection.LeftToRight};
             Panel.Children.Add(masks);
@@ -41,7 +38,7 @@ public sealed partial class MainWindow
         }
 
         internal FileRules Read()=>new(scripts.IsChecked==true,programs.IsChecked==true,dots.IsChecked==true,
-            databases?.IsChecked==true,environment?.IsChecked==true,masks.Text.Trim());
+            databases?.IsChecked==true,false,masks.Text.Trim());
     }
 
     private static void ShowSelection(StackPanel panel,FileRules rules)
@@ -55,6 +52,7 @@ public sealed partial class MainWindow
             panel.Children.Add(Note(T("В отправку включены дополнительные типы файлов."),true));
             panel.Children.Add(Note(string.Join(Environment.NewLine,names)));
         }
+        ShowSecrets(panel,rules);
         if(rules.Exclude.Length>0) panel.Children.Add(Note(T("Исключения ({0})",rules.Exclude.Length)));
     }
 }

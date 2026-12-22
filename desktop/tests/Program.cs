@@ -105,6 +105,18 @@ if(OperatingSystem.IsWindows())
     }
     foreach(var dir in new[]{@"C:\Users\Alice\Documents",@"D:\Windows 11",@"C:\Program Files Backup",@"C:\Data\Windows"})
         Check(!FolderSafety.Protected(dir));
+    foreach(var dir in new[]{@"C:\Program Files\Image-Line\FL Studio 21\Data\Patches\Packs",
+        @"C:\Program Files (ARM)\Vendor\Samples",@"C:\Program Files (x86)\Audio\Samples",
+        @"C:\ProgramData\Vendor\Presets",@"C:\Users\Alice\AppData\Roaming\Vendor\Library"})
+        Check(FolderSafety.SourceOnly(dir) && FolderSafety.Protected(dir));
+    foreach(var dir in new[]{drive,windows,@"C:\Users\Alice\AppData\Roaming",@"C:\Windows\System32",
+        @"C:\Users\Alice",@"C:\ProgramData",@"C:\Program Files",@"C:\Program Files\vendor\.ssh\data",
+        @"C:\Users\Alice\AppData\Local\TFS-Desktop\internal",@"C:\ProgramData\test\tdata\session"})
+        Check(!FolderSafety.SourceOnly(dir) && FolderSafety.Protected(dir));
+#if WINDOWS
+    await SourceConsentTest.Run();
+    await FileReviewTest.Run();
+#endif
     var chosen=Directory.CreateTempSubdirectory("tfs-selection-");
     try
     {

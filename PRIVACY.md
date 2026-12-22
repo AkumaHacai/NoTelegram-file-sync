@@ -17,6 +17,10 @@ The desktop client does not require an account with the project maintainers. Tel
 
 ## What stays on the PC
 
+**File choices in the development build.** NoTFS checks file names locally for possible secrets such as `.env` and private key files. Name matching can miss sensitive contents. Ordinary uploads make the selected files readable by Telegram and chat members. Encrypted backups protect their contents with the recovery key. Granting access to a library under an application directory permits reading only. New secret paths need separate approval.
+
+If you ask NoTFS to remember a choice, `file-choices-<profile>.dpapi` stores the folder path and identity, destination chat, operation, dotfile preference, reviewed relative paths and approved subset. `application-sources-<profile>.dpapi` stores read approvals for application folders. These Windows-protected journals are scoped to one Telegram account and network and hold up to 128 choices each. The choices contain no file contents. The reset option in **Settings → File settings** clears remembered choices for future connections and backups. Edit an existing connection or schedule separately to revoke its file permissions. Previously sent messages remain in Telegram.
+
 Folder sync defaults to upload only. NoTFS still queries Telegram metadata and can re-read a matching document to verify an uncertain delivery. If you enable downloads for a Saved Messages folder, NoTFS can also save older documents from that same NoTFS folder to disk. A separate setting controls whether File Explorer shows Saved Messages documents. The setting uses an account-specific profile identifier. A program reading a placeholder can cause a full download. Turning either setting off leaves existing local files in place.
 
 NoTFS retains existing directory names to keep earlier installations working. A portable ZIP still uses the Windows user profile.

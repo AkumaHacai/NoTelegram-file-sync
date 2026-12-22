@@ -79,7 +79,7 @@ impl Shadow {
     ) -> Result<Self> {
         ensure!((1..=64).contains(&paths.len()) && chat <= 0, "{INVALID}");
         rules.validate(false)?;
-        let root = checked_root(folder, profile, account)?;
+        let root = checked_source(folder, profile, account)?;
         let pin = pin(&root)?;
         let profile = paths::resolve(profile)?;
         ensure!(

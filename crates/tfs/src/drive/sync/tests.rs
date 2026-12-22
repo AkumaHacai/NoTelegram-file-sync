@@ -1,6 +1,8 @@
 use super::*;
 use tempfile::TempDir;
 
+mod review;
+
 #[derive(Default)]
 struct Fake {
     downloads: usize,
@@ -169,6 +171,53 @@ fn folder() -> Result<(TempDir, PathBuf, PathBuf)> {
     fs::create_dir(&profile)?;
     fs::create_dir(&root)?;
     Ok((temp, profile, root))
+}
+
+#[cfg(windows)]
+#[test]
+fn application_sources_require_explicit_consent_and_can_only_upload() -> Result<()> {
+    let (_temp, profile, _) = folder()?;
+    let local = std::env::var_os("LOCALAPPDATA").unwrap();
+    let fixture = tempfile::Builder::new()
+        .prefix("NoTFS-appdata-")
+        .tempdir_in(local)?;
+    let root = fixture.path().join("Работа");
+    fs::create_dir(&root)?;
+    fs::write(root.join("kick.wav"), b"sample")?;
+    let ordinary: Request = serde_json::from_value(json!({"chat":0, "folder":root}))?;
+    assert!(ordinary.folder.resolve().is_err());
+    let request: Request =
+        serde_json::from_value(json!({"chat":0, "folder":{"confirmed_read_only":root}}))?;
+    let approved = request.folder.resolve()?;
+    assert_eq!(approved, root.canonicalize()?);
+    assert!(writable_root(&root, &profile, 41).is_err());
+    assert!(import_root(&root, &profile, 41).is_err());
+    let mut drive = Fake::default();
+    drive.add("old.txt", b"unrelated file");
+    assert!(run(&mut drive, &profile, 41, 0, &root, 100).is_err());
+    let result = run_progress(
+        &mut drive,
+        &profile,
+        41,
+        0,
+        &approved,
+        Policy {
+            receive: false,
+            snapshot: None,
+            rules: &Rules::SYNC,
+            retry: None,
+            limit: 100,
+            repair: true,
+            approval: None,
+            imports: None,
+        },
+        &mut |_| Ok(()),
+    )?;
+    assert_eq!(result["uploaded"], 1);
+    assert_eq!(drive.downloads, 0);
+    assert_eq!(fs::read_dir(&root)?.count(), 1);
+    assert_eq!(fs::read(root.join("kick.wav"))?, b"sample");
+    Ok(())
 }
 
 #[test]

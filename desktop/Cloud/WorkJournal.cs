@@ -154,6 +154,6 @@ internal sealed record WaitingFile(long Chat,string Root,string Identity,string 
         (Interval==0 || Interval==minutes && Eviction!=null) &&
         (Eviction==null || Cloud && Eviction.Name==Name && Eviction.Doc.Valid) &&
         Action is BusyAction.Ask or BusyAction.Retry or BusyAction.Wait &&
-        Rules?.Valid(false)==true && Name.Split('/').All(Cloud ? TreePlan.SafeSegment : DriveLink.HistoryName);
+        Rules?.Valid(false)==true && (Cloud ? Name.Split('/').All(TreePlan.SafeSegment) : Rules.RetryPath(Name));
 }
 #endif

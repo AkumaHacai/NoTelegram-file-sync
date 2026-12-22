@@ -38,7 +38,8 @@ internal sealed record TreePlan(long Chat,long Author,TreeItem[] Files)
                 else if(item.Root!=item.Id) throw new InvalidDataException();
                 if(path==null) continue;
                 var parts=path.Split('/');
-                if(parts.Length is <2 or >65 || parts[^1]!=item.Name || !DriveLink.HistoryName(item.Name) ||
+                if(parts.Length is <2 or >65 || parts[^1]!=item.Name ||
+                    !(DriveLink.HistoryName(item.Name) || FileReview.SecretLeaf(item.Name)) ||
                     !parts.SkipLast(1).All(DriveLink.HistoryDirectory))
                     throw new InvalidDataException();
                 var record=item with{Tree=path};

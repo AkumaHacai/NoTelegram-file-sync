@@ -4,7 +4,7 @@ use std::collections::HashSet;
 impl Catalog {
     pub(super) fn validate(&self) -> Result<u64> {
         ensure!(
-            matches!(self.version, 1 | 2) && (1..=100_000).contains(&self.entries.len()),
+            matches!(self.version, 1..=3) && (1..=100_000).contains(&self.entries.len()),
             "{INVALID}"
         );
         let mut ids = HashSet::new();
@@ -29,7 +29,8 @@ impl Catalog {
             let name = entry.path.rsplit('/').next().context(INVALID)?;
             ensure!(
                 entry.path.split('/').count() <= 64
-                    && sync::backup_allowed(name, entry.directory, self.version == 2)
+                    && (sync::backup_allowed(name, entry.directory, self.version >= 2)
+                        || self.version == 3 && !entry.directory && sync::project_secret(name))
                     && paths.insert(entry.path.to_uppercase()),
                 "{INVALID}"
             );

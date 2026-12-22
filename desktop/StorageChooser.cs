@@ -80,7 +80,8 @@ public sealed partial class MainWindow
         return dialog;
     }
 
-    private async Task<Target?> ChooseStorage(string? path,bool backup=false,Action<string>? approved=null)
+    private async Task<Target?> ChooseStorage(string? path,bool backup=false,Action<string>? approved=null,
+        Func<Target,Task<bool>>? beforeRead=null)
     {
         if(_session==null || App.Preview || App.Smoke) return null;
         if(path!=null && !backup && (CloudRoots().Any(root=>Overlap(root,path)) || _folders.Values.Any(root=>Overlap(root,path)) ||
@@ -103,10 +104,12 @@ public sealed partial class MainWindow
             {
                 var created=await Client.CreateChatAsync(title.Text,picker.SelectedIndex==1);
                 UpdateTarget(created); // The chat exists even if the user later cancels sync.
+                if(beforeRead!=null && !await beforeRead(created)) return null;
                 approved?.Invoke("new");
                 return created;
             }
             if(path==null || picker.SelectedItem is not ComboBoxItem {Tag:Target selected}) return null;
+            if(reviewed?.Id!=selected.Id && beforeRead!=null && !await beforeRead(selected)) return null;
             if(backup) return selected;
             if(Connected(selected.Id)) throw new InvalidOperationException("К этому чату уже подключена папка.");
             if(reviewed?.Id==selected.Id)

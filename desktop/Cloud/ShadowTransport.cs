@@ -12,7 +12,7 @@ internal sealed partial class DriveClient
         Func<string,string[],long,Task> capture,Action<SyncUpdate> progress)
     {
         if(chat>0 || paths.Length is 0 or >64 || !paths.All(ShadowSnapshot.Candidate)) throw new InvalidDataException();
-        var reply=await RequestAsync(new {op="shadowplan",folder,chat,rules=selection.Wire(false),paths});
+        var reply=await RequestAsync(new {op="shadowplan",folder=SourceRequest(folder,chat),chat,rules=selection.Wire(false),paths});
         var plan=reply.Deserialize<ShadowPlan>(Json) ?? throw new InvalidDataException();
         string token=plan.Token;
         try

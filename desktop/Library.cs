@@ -209,7 +209,7 @@ public sealed partial class MainWindow
         AddMenu(menu,DatabaseTitle,()=>Run(DatabaseTitle,CreateDatabaseBackup));
         AddMenu(menu,ShadowTitle,()=>Run(ShadowTitle,async ()=>
         {
-            if(await PickFolderAsync() is {} path) await CreateBackup(path,true);
+            if(await PickFolderAsync(source:true) is {} path) await CreateBackup(path,true);
         }));
         AddMenu(menu,ScheduleTitle,ManageSchedules);
         menu.ShowAt(BackupButton);

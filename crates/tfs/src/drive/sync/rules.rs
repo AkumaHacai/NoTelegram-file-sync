@@ -3,6 +3,7 @@
 use super::files;
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields, rename_all = "PascalCase")]
@@ -11,9 +12,24 @@ pub(crate) struct Rules {
     pub programs: bool,
     pub dot_names: bool,
     pub databases: bool,
+    #[serde(deserialize_with = "read_environment")]
     pub environment_files: bool,
     #[serde(deserialize_with = "read_masks")]
     pub exclude: Vec<String>,
+    // Omit empty selections so existing receipt fingerprints remain stable.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub approved_secrets: BTreeSet<String>,
+}
+
+// The extended archive reader still needs this legacy flag. A desktop
+// request must always name the exact files instead.
+fn read_environment<'de, D: serde::Deserializer<'de>>(
+    input: D,
+) -> std::result::Result<bool, D::Error> {
+    if bool::deserialize(input)? {
+        return Err(serde::de::Error::custom("Проверьте правила выбора файлов."));
+    }
+    Ok(false)
 }
 
 // Normalize once at the protocol boundary, not for each file and mask.
@@ -38,12 +54,27 @@ impl Rules {
             databases: backup,
             environment_files: backup && extended,
             exclude: Vec::new(),
+            approved_secrets: BTreeSet::new(),
         }
     }
 
     pub fn validate(&self, backup: bool) -> Result<()> {
         ensure!(
             (backup || !self.databases && !self.environment_files)
+                && self.approved_secrets.iter().map(|p| p.len()).sum::<usize>() <= 32 * 1024
+                && self.approved_secrets.iter().all(|path| {
+                    let mut parts = path.split('/').rev();
+                    let directory = if backup {
+                        NamePolicy::BackupDirectory
+                    } else {
+                        NamePolicy::SyncDirectory
+                    };
+                    tfs_agent::validate_path(path).is_ok()
+                        && parts.next().is_some_and(|name| self.can_review(name))
+                        && parts
+                            .enumerate()
+                            .all(|(i, part)| i < 63 && self.exclusion(part, directory).is_none())
+                })
                 && self.exclude.len() <= 32
                 && self.exclude.iter().all(|m| !m.is_empty()
                     && m.encode_utf16().count() <= 128
@@ -61,9 +92,37 @@ impl Rules {
         let Some(name) = parts.next() else {
             return false;
         };
-        self.exclusion(name, NamePolicy::Sync).is_none()
+        (self.exclusion(name, NamePolicy::Sync).is_none() || self.approved(path, name))
             && parts.enumerate().all(|(i, part)| {
                 i < 63 && self.exclusion(part, NamePolicy::SyncDirectory).is_none()
+            })
+    }
+
+    fn approved(&self, path: &str, name: &str) -> bool {
+        self.approved_secrets.contains(path) && self.can_review(name)
+    }
+
+    pub(super) fn can_review(&self, name: &str) -> bool {
+        if !project_secret(name) {
+            return false;
+        }
+        let lower = name.to_lowercase();
+        !self.exclude.iter().any(|m| matches_mask(&lower, m))
+    }
+
+    // Reading a previously published path is separate from selecting it for
+    // upload or granting write access to a local working directory.
+    pub(crate) fn history_path(path: &str) -> bool {
+        let mut parts = path.split('/').rev();
+        let Some(name) = parts.next() else {
+            return false;
+        };
+        (Self::READ_SYNC.exclusion(name, NamePolicy::Sync).is_none() || project_secret(name))
+            && parts.enumerate().all(|(i, part)| {
+                i < 63
+                    && Self::READ_SYNC
+                        .exclusion(part, NamePolicy::SyncDirectory)
+                        .is_none()
             })
     }
 
@@ -73,7 +132,7 @@ impl Rules {
         }
         let lower = name.to_lowercase();
         let lower = lower.as_str();
-        let env = lower == ".env" || lower.starts_with(".env.") || lower.ends_with(".env");
+        let env = environment_name(lower);
         if env && !(self.environment_files && policy == NamePolicy::BackupFile) {
             return Some("sensitive");
         }
@@ -156,6 +215,34 @@ impl NamePolicy {
     fn directory(self) -> bool {
         matches!(self, Self::SyncDirectory | Self::BackupDirectory)
     }
+}
+
+fn environment_name(lower: &str) -> bool {
+    lower.ends_with(".env")
+        || lower.starts_with(".env.")
+        || lower == ".envrc"
+        || lower.starts_with(".envrc.")
+}
+
+// Only individual project files can be reviewed. Never turn a directory,
+// client session, NoTFS recovery key or executable into an exception.
+pub(crate) fn project_secret(name: &str) -> bool {
+    if name.starts_with(['~', '$']) || files::validate_name(name).is_err() {
+        return false;
+    }
+    let lower = name.to_ascii_lowercase();
+    let name = lower.as_str();
+    matches!(
+        name,
+        "secrets.json" | "credentials.json" | "id_rsa" | "id_dsa" | "id_ed25519" | "id_ecdsa"
+    ) || name
+        .rsplit_once('.')
+        .is_some_and(|(_, ext)| matches!(ext, "key" | "pem" | "pfx" | "p12" | "ppk"))
+        || environment_name(name)
+            && !server_data(name)
+            && !name.ends_with("-wal")
+            && !name.ends_with("-shm")
+            && allowed_name(name, NamePolicy::Sync, &Rules::SYNC)
 }
 
 pub(crate) fn allowed(name: &str) -> bool {
