@@ -27,7 +27,7 @@ public sealed partial class MainWindow
     {
         if (!App.Smoke || _client != null) throw new InvalidOperationException("Expected offline smoke mode");
         if (Title != "NoTFS" || WelcomeTitle.Text != Title || BrandTitle.Text != Title ||
-            BrandVersion.Text!=$"v{Updates.Current}" || BrandVersion.FontSize>=BrandTitle.FontSize ||
+            BrandVersion.Text!=$"v{Updates.DisplayVersion}" || BrandVersion.FontSize>=BrandTitle.FontSize ||
             UpdateSettingsControl(null).Content as string!=T("Проверить обновления"))
             throw new InvalidOperationException("Inconsistent application title");
         const string installed=@"C:\Programs\NoTFS", portable=@"D:\out\TfsDesktop.exe";

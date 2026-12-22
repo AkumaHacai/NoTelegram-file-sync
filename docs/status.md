@@ -4,6 +4,12 @@
 
 [Getting started](../README.md) · [Руководство для Windows](desktop.md) · [Проверки на русском](#что-проверяли) · [Release checklist](release.md)
 
+## 0.7.6-pre.1 preview checks
+
+On Windows x64 the local release build passed 311 Rust tests. Five opt-in tests were skipped. The offline desktop suite covered real file saves and atomic replacement, per-folder settings, topic selection and retries, deletion previews, recovery of empty files and directories, Explorer shortcuts and menu commands. A separate nested copy test verified file contents. WinUI startup and layout checks covered all four languages and both themes.
+
+These tests use temporary files and simulated Telegram responses. They do not establish live message delivery or deletion, Cloud Files registration or a real VSS snapshot. See the [build checks](https://github.com/AkumaHacai/NoTelegram-file-sync/actions/workflows/ci.yml) and [x64 and ARM64 installer checks](https://github.com/AkumaHacai/NoTelegram-file-sync/actions/workflows/installer.yml) for the release commit.
+
 ## 0.7.5 release checks
 
 The x64 candidate passed 264 Rust tests. Five opt-in tests were skipped. Formatting, Clippy, the desktop adapter, nested copies, sample recovery and WinUI layouts in four languages and two themes passed. [Windows installer checks](https://github.com/AkumaHacai/NoTelegram-file-sync/actions/workflows/installer.yml) report installation, profile upgrades and removal separately.

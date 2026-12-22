@@ -8,6 +8,8 @@ NoTFS 可以将电脑上的文件夹连接到 Telegram 的**收藏夹**、你管
 
 **Windows 11 x64 和 ARM64 · NoTFS 0.7.5 · Apache-2.0**
 
+**[预览版 0.7.6-pre.1](https://github.com/AkumaHacai/NoTelegram-file-sync/releases/tag/v0.7.6-pre.1)** · 请手动安装此版本，体验保存时自动记录文件版本、选择 Telegram 话题以及从聊天中删除单个文件夹。下方链接指向稳定版 0.7.5。
+
 [下载 MSI 或 ZIP](https://github.com/AkumaHacai/NoTelegram-file-sync/releases/latest) · [快速上手](#快速上手) · [定时任务](#文件版本和完整备份) · [代理](#通过代理连接) · [恢复备份](#恢复加密备份) · [测试记录](docs/status.md) · [开发计划](ROADMAP.md)
 
 **[0.7.5 更新内容](https://github.com/AkumaHacai/NoTelegram-file-sync/releases/tag/v0.7.5)** · 恢复时可以选择文件夹和目标磁盘。临时文件也保存在所选位置。NoTFS 还能自动选择可用的 Telegram 连接方式。

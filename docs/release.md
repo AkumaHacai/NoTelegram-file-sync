@@ -22,7 +22,7 @@ Treat source visibility and distribution of binaries as separate decisions. The 
 
 ## Build the candidate
 
-Set the same `X.Y.Z` in [Cargo.toml](../Cargo.toml), [TfsDesktop.csproj](../desktop/TfsDesktop.csproj) and `X.Y.Z.0` in [app.manifest](../desktop/app.manifest). Refresh [Cargo.lock](../Cargo.lock) for the version change. Run the [normal checks](../CONTRIBUTING.md#check-a-change) and applicable [extended checks](status.md#extended-local-checks) from a clean checkout. Record the commit and tool versions.
+Set the same `X.Y.Z` in [Cargo.toml](../Cargo.toml), [TfsDesktop.csproj](../desktop/TfsDesktop.csproj) and `X.Y.Z.0` in [app.manifest](../desktop/app.manifest). Refresh [Cargo.lock](../Cargo.lock) for the version change. Set the desktop `VersionSuffix` to `pre.N` for a preview and remove it for a stable release. The title and Git tag show the suffix. MSI versions and package filenames stay numeric. Run the [normal checks](../CONTRIBUTING.md#check-a-change) and applicable [extended checks](status.md#extended-local-checks) from a clean checkout. Record the commit and tool versions.
 
 ### GitHub Actions
 
@@ -30,11 +30,11 @@ Run **Check Windows installers** manually on the selected commit's branch or an 
 
 For upgrades from 0.7.3 or later, the candidate check uses the installed desktop libraries to write synthetic settings, proxy preferences and schedules before the upgrade and read them back afterwards. It uses no Telegram login.
 
-The 0.7.4 preview and the final MSI both use product version 0.7.4. The packaging script allows replacement at the same version for this release. When the preview is available under `v0.7.4` or `v0.7.4-pre.1`, the candidate workflow also installs it, upgrades it, compares the installed app and CLI with the candidate ZIP and checks the profile and Windows installer registration. The app’s update check still requires a higher version number.
+For 0.7.4 and 0.7.6 the preview and the final MSI share a numeric product version. The packaging script allows replacement at the same version for this release. When the preview is available under `vX.Y.Z` or `vX.Y.Z-pre.1`, the stable candidate workflow also installs it, upgrades it, compares the installed app and CLI with the candidate ZIP and checks the profile and Windows installer registration. The app’s update check still requires a higher version number.
 
 Packages stay on the disposable runners unless the optional one-day retention setting is selected. If retained, each architecture has a separate artifact and checksum list. Verify the commit of both runs, preserve each list and compare the extracted packages before assembling a single distribution directory. Use a matching reviewed tag for final builds.
 
-Entering an existing `vX.Y.Z` in **Published tag** instead downloads and tests that release's MSI. The same check runs after a release is published. The [workflow](../.github/workflows/installer.yml) has read-only repository access. It cannot publish a release.
+Entering an existing `vX.Y.Z` or `vX.Y.Z-pre.N` in **Published tag** instead downloads and tests that release's MSI. The same check runs after a release is published. The [workflow](../.github/workflows/installer.yml) has read-only repository access. It cannot publish a release.
 
 ### Local PowerShell
 

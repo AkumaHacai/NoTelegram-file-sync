@@ -4,6 +4,6 @@ default-members = ["crates/tfs"]
 resolver = "3"
 
 [workspace.package]
-version = "0.7.5"
+version = "0.7.6"
 license = "Apache-2.0"
 repository = "https://github.com/AkumaHacai/NoTelegram-file-sync"

@@ -36,7 +36,7 @@ jobs:
       - name: Check CPU and tag
         run: |
           if ([Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString() -ne $env:ARCH) { throw 'Wrong runner CPU' }
-          if ($env:TAG -and $env:TAG -cnotmatch '^v[0-9]+\.[0-9]+\.[0-9]+$') { throw 'Expected a vX.Y.Z tag' }
+          if ($env:TAG -and $env:TAG -cnotmatch '^v[0-9]+\.[0-9]+\.[0-9]+(?:-pre\.[1-9][0-9]*)?$') { throw 'Expected a vX.Y.Z or vX.Y.Z-pre.N tag' }
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: env.TAG == ''
         with:
@@ -48,8 +48,11 @@ jobs:
       - name: Build candidate from the selected commit
         if: env.TAG == ''
         run: |
-          $version = ([xml](Get-Content desktop/TfsDesktop.csproj -Raw)).Project.PropertyGroup.Version
-          if ($env:GITHUB_REF_TYPE -eq 'tag' -and $env:GITHUB_REF_NAME -cne "v$version") { throw 'Ref and version differ' }
+          $project = ([xml](Get-Content desktop/TfsDesktop.csproj -Raw)).Project.PropertyGroup
+          $tag = "v$($project.Version)"
+          if ($project.VersionSuffix) { $tag += "-$($project.VersionSuffix)" }
+          "CANDIDATE_TAG=$tag" >> $env:GITHUB_ENV
+          if ($env:GITHUB_REF_TYPE -eq 'tag' -and $env:GITHUB_REF_NAME -cne $tag) { throw 'Ref and version differ' }
           rustup default stable
           rustup target add ${{ matrix.rust }}
           if ($LASTEXITCODE) { throw 'Rust target unavailable' }
@@ -77,10 +80,11 @@ jobs:
             Confirm-NoTFSFile "$folder/NoTFS-$productVersion-win-$env:ARCH.msi"
           }
           if ($env:TAG) {
-            $version = $env:TAG.Substring(1)
-            Save-NoTFSRelease $env:TAG current
+            $version = $env:TAG.Substring(1).Split('-')[0]
+            Save-NoTFSRelease $env:TAG current $version
           } else {
-            $version = ([xml](Get-Content desktop/TfsDesktop.csproj -Raw)).Project.PropertyGroup.Version
+            $project = ([xml](Get-Content desktop/TfsDesktop.csproj -Raw)).Project.PropertyGroup
+            $version = $project.Version
             Confirm-NoTFSFile "current/NoTFS-$version-win-$env:ARCH.msi"
             Confirm-NoTFSFile "current/NoTFS-$version-win-$env:ARCH.zip"
           }
@@ -89,7 +93,7 @@ jobs:
           $older = ($releases | Where-Object { !$_.isPrerelease }).tagName | Where-Object { $_ -cmatch '^v[0-9]+\.[0-9]+\.[0-9]+$' -and [version]$_.Substring(1) -lt [version]$version } |
             Sort-Object { [version]$_.Substring(1) } -Descending | Select-Object -First 1
           if ($older) { Save-NoTFSRelease $older previous }
-          if (!$env:TAG -and $version -eq '0.7.4') {
+          if (!$env:TAG -and $version -in @('0.7.4','0.7.6') -and !$project.VersionSuffix) {
             $preview = $releases | Where-Object { $_.isPrerelease -and $_.tagName -cin @("v$version","v$version-pre.1") } | Select-Object -First 1
             if ($preview) { Save-NoTFSRelease $preview.tagName preview $version }
           }
@@ -105,6 +109,8 @@ jobs:
             $version = [Reflection.AssemblyName]::GetAssemblyName("$folder\TfsDesktop.dll").Version.ToString(3)
             if ((Split-Path -Leaf $msi) -cne "NoTFS-$version-win-$env:ARCH.msi") { throw 'Wrong installed version' }
             if (!$env:TAG) {
+              $product = (Get-Item "$folder\TfsDesktop.dll").VersionInfo.ProductVersion.Split('+')[0]
+              if ("v$product" -cne $env:CANDIDATE_TAG) { throw 'Wrong display version' }
               foreach ($file in 'LICENSE','THIRD-PARTY-NOTICES.txt','THIRD_PARTY_NOTICES.md','Brand\NoTFS.ico') {
                 if (!(Test-Path -LiteralPath "$folder\$file" -PathType Leaf)) { throw "Missing $file" }
               }

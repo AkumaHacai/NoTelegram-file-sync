@@ -8,6 +8,8 @@ NoTFS connects a folder on your PC to **Saved Messages**, a group you administer
 
 **Windows 11 x64 and ARM64 · NoTFS 0.7.5 · Apache-2.0**
 
+**[Preview 0.7.6-pre.1](https://github.com/AkumaHacai/NoTelegram-file-sync/releases/tag/v0.7.6-pre.1)** · Install this build manually to try versions on save, Telegram topics and removing one folder from a chat. The links below are for stable 0.7.5.
+
 [Download MSI or ZIP](https://github.com/AkumaHacai/NoTelegram-file-sync/releases/latest) · [Get started](#get-started) · [Schedule](#file-versions-and-full-backups) · [Proxy](#connect-through-a-proxy) · [Restore a backup](#restore-a-backup) · [Test results](docs/status.md) · [Roadmap](ROADMAP.md)
 
 **[What’s new in 0.7.5](https://github.com/AkumaHacai/NoTelegram-file-sync/releases/tag/v0.7.5)** · Restore selected folders to a drive you choose. Temporary downloads use the same location. NoTFS can also find a working Telegram connection automatically.

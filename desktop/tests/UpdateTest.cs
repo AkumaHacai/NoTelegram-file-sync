@@ -25,6 +25,8 @@ internal static class UpdateTest
         {
             if (!value) throw new Exception("Update contract failed");
         }
+        Check(Updates.DisplayVersion.StartsWith(Updates.Current.ToString(),StringComparison.Ordinal)
+            && !Updates.DisplayVersion.Contains('+'));
         var current=new Version(0,3,0);
         var version=new Version(Updates.Current.Major+1,0,0);
         byte[] bytes="offline test file"u8.ToArray();
@@ -71,7 +73,7 @@ internal static class UpdateTest
         Check(new AppRelease(new(version.Major,0,1),null).ShouldOffer(current,Updates.Skipped(skip)));
         File.Delete(skip);
         folder.Delete();
-        foreach (var tag in new[]{"v0.3.1-beta","v0.3.1/other","v0.3","v00.3.4","0.3.2","draft","preview"})
+        foreach (var tag in new[]{"v0.3.1-beta","v0.3.1-pre.1","v0.3.1/other","v0.3","v00.3.4","0.3.2","draft","preview"})
         {
             try
             {

@@ -28,7 +28,7 @@ public sealed partial class MainWindow
         bool newer = release != null && release.Version > Updates.Current;
         var body = new StackPanel { Spacing=10 };
         if (newer) body.Children.Add(Note($"NoTFS {release!.Version}",true));
-        body.Children.Add(Note(T("Установлена версия {0}.",Updates.Current)));
+        body.Children.Add(Note(T("Установлена версия {0}.",Updates.DisplayVersion)));
         var dialog = FolderDialog(newer ? "Доступно обновление" : "Обновления NoTFS",body,"");
         dialog.CloseButtonText = T(newer ? "Позже" : "Закрыть");
         dialog.DefaultButton = ContentDialogButton.Close;

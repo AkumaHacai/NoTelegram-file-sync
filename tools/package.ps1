@@ -8,10 +8,10 @@ param(
 $ErrorActionPreference='Stop'
 $Arch=$Arch.ToLowerInvariant()
 $repo=Split-Path -Parent $PSScriptRoot
-$version=([xml](Get-Content "$repo/desktop/TfsDesktop.csproj" -Raw)).Project.PropertyGroup.Version
-# The public 0.7.4 preview already used this three-part MSI version. Replace
-# its product registration instead of installing a second copy alongside it.
-$replacePreview=if ($version -eq '0.7.4') { 'yes' } else { 'no' }
+$project=([xml](Get-Content "$repo/desktop/TfsDesktop.csproj" -Raw)).Project.PropertyGroup
+$version=$project.Version
+# A final MSI must replace the preview using the same numeric product version.
+$replacePreview=if ($version -in @('0.7.4','0.7.6') -and !$project.VersionSuffix) { 'yes' } else { 'no' }
 $name="NoTFS-$version-win-$Arch"
 $work=New-Item -ItemType Directory -Path "$repo/target/$name-$([guid]::NewGuid())"
 $stage="$work/app"

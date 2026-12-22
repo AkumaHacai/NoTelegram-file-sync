@@ -1,5 +1,18 @@
 # NoTFS changes
 
+## 0.7.6-pre.1 · File versions, Telegram topics and folder controls
+
+[Download the Windows 11 preview](https://github.com/AkumaHacai/NoTelegram-file-sync/releases/tag/v0.7.6-pre.1) · [Test coverage](docs/status.md#076-pre1-preview-checks) · [Changes since 0.7.5](https://github.com/AkumaHacai/NoTelegram-file-sync/compare/v0.7.5...v0.7.6-pre.1)
+
+- **Save changes automatically.** Once connected, a folder uploads new versions when its files change. Rapid saves can be grouped. Right-click a file to see its version history. Keep NoTFS running and signed in. Existing timed sync jobs keep their schedule until you switch them to version tracking.
+- **Manage one folder at a time.** Use **+** to connect or recover a folder. You can schedule a full encrypted backup from the folder settings and opt into reconnecting at sign-in. Review permissions for application libraries, sensitive files and the selected chat before sending.
+- **Choose a Telegram topic.** Select an existing topic for uploads, backups and recovery. NoTFS keeps the topic when retrying a job. Create new topics in Telegram.
+- **Remove one folder from a chat.** Review the affected messages before confirming. This deletes your synced versions of the selected folder for everyone in the chat. Local files and encrypted backups stay in place. Disconnect other devices syncing this folder first.
+- **Recover empty entries.** Ordinary sync now preserves empty files and directories. Use this version on both PCs. Older builds can show stale contents after a file is cleared.
+- **Find active transfers and connected folders.** The app shows transfer progress and distinguishes partial listings. File Explorer offers shortcuts and context menu commands. Settings group folder controls and cloud mode separately.
+
+The Windows x64 and ARM64 packages are unsigned. Compare the SHA-256 of your download with `SHA256SUMS.txt`. Close NoTFS before running the MSI or extract the portable ZIP to a fresh folder. Install this preview manually. A later stable build with the same numeric version also requires manual installation. Start with disposable files and a separate chat. Keep independent copies and recovery keys. Read the [privacy notes](PRIVACY.md) before signing in.
+
 ## 0.7.5 · Folder recovery and automatic connections
 
 [Download 0.7.5 for Windows 11](https://github.com/AkumaHacai/NoTelegram-file-sync/releases/tag/v0.7.5) · [Test results](docs/status.md#075-release-checks)

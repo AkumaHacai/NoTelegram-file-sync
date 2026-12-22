@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Net;
+using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text.Json;
@@ -21,6 +22,8 @@ internal static class Updates
     internal const string Releases = "https://github.com/" + Repo + "/releases";
     private const string Api = "https://api.github.com/repos/" + Repo + "/releases/latest";
     internal static readonly Version Current = new(typeof(Updates).Assembly.GetName().Version!.ToString(3));
+    internal static readonly string DisplayVersion = typeof(Updates).Assembly
+        .GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion.Split('+')[0] ?? Current.ToString();
     internal static readonly Architecture Platform = RuntimeInformation.ProcessArchitecture;
 
     private sealed record Release([property:JsonPropertyName("tag_name")] string? Tag, bool? Draft,

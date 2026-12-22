@@ -40,7 +40,7 @@ public sealed partial class MainWindow : Window
     public MainWindow()
     {
         InitializeComponent();
-        BrandVersion.Text=$"v{Updates.Current}";
+        BrandVersion.Text=$"v{Updates.DisplayVersion}";
         AppWindow.SetIcon(Path.Combine(AppContext.BaseDirectory, "Brand", "NoTFS.ico"));
         App.Record("Main window XAML ready");
         ExtendsContentIntoTitleBar = true;
