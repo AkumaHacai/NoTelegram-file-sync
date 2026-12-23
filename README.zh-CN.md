@@ -6,6 +6,10 @@
 
 NoTFS 可以将电脑上的文件夹连接到 Telegram 的**收藏夹**、你管理的群组或有发帖权限的私密频道。你可以在工作日同步文档，每晚创建加密备份，也可以在文件资源管理器中打开文件时按需下载。
 
+NoTFS 使用 **ServerLess Telegram**，通过 Telegram API 同步和备份文件，无需单独的 NoTFS 服务器。
+
+[在 Telegram 上反馈 — @ReplyForMe_app](https://t.me/ReplyForMe_app)
+
 **Windows 11 x64 和 ARM64 · NoTFS 0.7.5 · Apache-2.0**
 
 **[预览版 0.7.6-pre.1](https://github.com/AkumaHacai/NoTelegram-file-sync/releases/tag/v0.7.6-pre.1)** · 请手动安装此版本，体验保存时自动记录文件版本、选择 Telegram 话题以及从聊天中删除单个文件夹。下方链接指向稳定版 0.7.5。

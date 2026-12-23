@@ -3,6 +3,9 @@ contact_links:
   - name: Security and sensitive reports / Конфиденциальные сообщения
     url: https://github.com/AkumaHacai/NoTelegram-file-sync/security/policy
     about: Do not describe security incidents in a public issue.
+  - name: Telegram feedback / Обратная связь в Telegram
+    url: https://t.me/ReplyForMe_app
+    about: Send feedback to @ReplyForMe_app. / Написать боту @ReplyForMe_app.
   - name: User guide / Руководство
     url: https://github.com/AkumaHacai/NoTelegram-file-sync/blob/main/docs/desktop.md
     about: Setup, sync, recovery and troubleshooting in Russian.

@@ -6,6 +6,10 @@
 
 NoTFS connects a folder on your PC to **Saved Messages**, a group you administer or a private channel you manage. Sync changes on weekdays, make an encrypted backup every evening or open files on demand in File Explorer.
 
+NoTFS uses **ServerLess Telegram**. Sync and backups use the Telegram API without a separate NoTFS server.
+
+[Send feedback on Telegram — @ReplyForMe_app](https://t.me/ReplyForMe_app)
+
 **Windows 11 x64 and ARM64 · NoTFS 0.7.5 · Apache-2.0**
 
 **[Preview 0.7.6-pre.1](https://github.com/AkumaHacai/NoTelegram-file-sync/releases/tag/v0.7.6-pre.1)** · Install this build manually to try versions on save, Telegram topics and removing one folder from a chat. The links below are for stable 0.7.5.
