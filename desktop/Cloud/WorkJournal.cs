@@ -81,6 +81,55 @@ internal sealed class WorkJournal<T>(string directory,string profile,string name
     }
 }
 
+// Authenticate the whole journal first. One bad rule must not disable unrelated
+// folders, and two conflicting approvals must never be resolved by array order.
+internal sealed class SyncRuleStore(string directory,string profile)
+{
+    private readonly WorkJournal<JsonElement> store=new(directory,profile,"sync-schedules");
+    private JsonElement[] rejected=[];
+    internal int Skipped=>rejected.Length;
+
+    private static long? Destination(JsonElement row)=>
+        row.ValueKind==JsonValueKind.Object && row.TryGetProperty("Target",out var target) &&
+        target.ValueKind==JsonValueKind.Object && target.TryGetProperty("Id",out var id) &&
+        id.ValueKind==JsonValueKind.Number && id.TryGetInt64(out var value) ? value : null;
+
+    internal async Task<SyncRule[]> Read()
+    {
+        List<SyncRule> valid=[];
+        List<JsonElement> invalid=[];
+        foreach(var group in (await store.Read()).GroupBy(Destination))
+        {
+            if(group.Key!=null && group.Count()==1)
+            {
+                try
+                {
+                    if(group.First().Deserialize<SyncRule>() is {Valid:true} rule && rule.Target.Id==group.Key)
+                    {
+                        valid.Add(rule);
+                        continue;
+                    }
+                }
+                catch(JsonException) { }
+            }
+            invalid.AddRange(group);
+        }
+        rejected=invalid.ToArray();
+        return valid.ToArray();
+    }
+
+    internal async Task Save(SyncRule[] rules)
+    {
+        var ids=rules.Select(r=>r.Target.Id).ToHashSet();
+        if(ids.Count!=rules.Length || rules.Any(r=>!r.Valid)) throw new InvalidDataException();
+        // Preserve unreadable rows on unrelated edits. Only a new explicit
+        // connection to the same destination can replace a rejected approval.
+        var keep=rejected.Where(row=>Destination(row) is not long id || !ids.Contains(id)).ToArray();
+        await store.Save([..rules.Select(r=>JsonSerializer.SerializeToElement(r)),..keep]);
+        rejected=keep;
+    }
+}
+
 internal sealed record SyncLogEntry(DateTimeOffset Time,string Target,string Folder,string Relative,string Reason);
 
 internal sealed class SyncLog(string directory,string profile)

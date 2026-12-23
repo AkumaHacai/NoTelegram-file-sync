@@ -84,6 +84,7 @@ public sealed partial class MainWindow
 
     private async Task EditFolder(ScheduleItem item)
     {
+        if(MassPaused(item.Target.Id)) { await ReviewMassEdit(item); return; }
         var editor=new FolderEditor(this,item);
         var action=await editor.Dialog.ShowAsync();
         if(_transfers.Active) throw new InvalidOperationException("Дождитесь окончания операции.");

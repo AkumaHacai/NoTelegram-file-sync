@@ -10,8 +10,9 @@ $Arch=$Arch.ToLowerInvariant()
 $repo=Split-Path -Parent $PSScriptRoot
 $project=([xml](Get-Content "$repo/desktop/TfsDesktop.csproj" -Raw)).Project.PropertyGroup
 $version=$project.Version
-# A final MSI must replace the preview using the same numeric product version.
-$replacePreview=if ($version -in @('0.7.4','0.7.6') -and !$project.VersionSuffix) { 'yes' } else { 'no' }
+# Windows Installer sees pre.1, pre.2 and the final build as the same version.
+$replacePreview=if (($version -in @('0.7.4','0.7.6') -and !$project.VersionSuffix) -or
+    ($version -eq '0.7.6' -and $project.VersionSuffix -eq 'pre.2')) { 'yes' } else { 'no' }
 $name="NoTFS-$version-win-$Arch"
 $work=New-Item -ItemType Directory -Path "$repo/target/$name-$([guid]::NewGuid())"
 $stage="$work/app"

@@ -107,6 +107,7 @@ public sealed partial class MainWindow
         var folder=_space?.Root ?? _folder ?? _comparisonFolder;
         if(_space!=null) SyncStatus.Text=CloudSummary(_space);
         else if(_folder==null) SyncStatus.Text="";
+        else if(MassPaused(_destination.Id)) SyncStatus.Text=T("Приостановлено");
         else if(SyncStatus.Text.Length==0) SyncStatus.Text=IsLive(_destination.Id)?SyncFrequency():T("По расписанию");
         StatusBadge.Visibility=VisibleIf(_space!=null || _folder!=null);
         ToolTipService.SetToolTip(StatusBadge,_space==null && _folder!=null && _comparisonBase==_folder && _comparison?.AuditTime is {} audit
@@ -359,7 +360,62 @@ public sealed partial class MainWindow
 
     private readonly Dictionary<long,TransferJob> _syncJobs=[];
     private readonly Dictionary<long,FolderWatch> _watches=[];
-    private bool IsLive(long id)=>!_syncRules.TryGetValue(id,out var rule) || rule.OnChange;
+    private bool MassPaused(long id)=>_pausedSyncReasons.GetValueOrDefault(id)==JobReason.MassEdit;
+    private bool IsLive(long id)=>!MassPaused(id) && (!_syncRules.TryGetValue(id,out var rule) || rule.OnChange);
+
+    private const string ReviewMassTitle="Проверить и продолжить";
+
+    private ContentDialog MassEditDialog(ScheduleItem item)
+    {
+        var panel=ScheduleDetails(item);
+        panel.Children.Add(Note(ReasonText(JobReason.MassEdit),true));
+        ShowSelection(panel,SyncRules(item.Target.Id));
+        var dialog=FolderDialog(ReviewMassTitle,panel,"Синхронизировать сейчас");
+        dialog.DefaultButton=ContentDialogButton.Close;
+        dialog.SecondaryButtonText=T("Открыть папку");
+        return dialog;
+    }
+
+    private async Task ReviewMassEdit(ScheduleItem item)
+    {
+        if(_transfers.Active || !MassPaused(item.Target.Id)) throw new InvalidOperationException(ReviewSchedule);
+        Progress.Visibility=Visibility.Collapsed;
+        var binding=Binding(item)??throw new InvalidOperationException(ReviewSchedule);
+        using var root=CloudNative.LockRoot(item.Source);
+        if(CloudNative.RootIdentity(root)!=_connections.GetValueOrDefault(item.Target.Id).Identity)
+            throw new InvalidOperationException(ReviewSchedule);
+        var dialog=MassEditDialog(item);
+        while(true)
+        {
+            var action=await dialog.ShowAsync();
+            if(action!=ContentDialogResult.Secondary)
+            {
+                await FinishMassReview(item,binding,action);
+                return;
+            }
+            if(!await Launcher.LaunchFolderAsync(await StorageFolder.GetFolderFromPathAsync(item.Source)))
+                throw new IOException();
+        }
+    }
+
+    private async Task FinishMassReview(ScheduleItem item,JobBinding binding,ContentDialogResult action)
+    {
+        if(action!=ContentDialogResult.Primary) return;
+        long id=item.Target.Id;
+        if(!MassPaused(id) || _transfers.Active || _removing.Contains(id) || _folders.GetValueOrDefault(id)!=item.Source ||
+            _syncRules.GetValueOrDefault(id)!=item.Sync || Binding(new(item.Target,item.Source))?.Key!=binding.Key ||
+            _targets.Find(t=>t.CanWrite && t.SameDestination(item.Target)) is not {} current)
+            throw new InvalidOperationException(ReviewSchedule);
+        // Resume with the existing approvals only. QueueSync rechecks the root
+        // identity and the destination before it can send any file.
+        if(item.Sync is {MassReviewRequired:true} saved)
+            await SaveSyncRule(id,saved with {MassReviewRequired=false});
+        _pausedSyncReasons.Remove(id);
+        if(_destination.Id==id) SyncStatus.Text="";
+        UpdateSyncTimer();
+        UpdateAccount();
+        QueueSync(current,item.Source,true);
+    }
 
     private void StopWatches()
     {
@@ -425,6 +481,7 @@ public sealed partial class MainWindow
     private async Task Reconcile(Target target,string path,bool edit=false)
     {
         long id=target.Id;
+        if(MassPaused(id)) { await ReviewMassEdit(new(target,path,_syncRules.GetValueOrDefault(id))); return; }
         if(_folders.GetValueOrDefault(id)!=path || !_connections.TryGetValue(id,out var active)) return;
         if(_syncJobs.GetValueOrDefault(id) is {Active:true}) throw new InvalidOperationException("Дождитесь окончания операции.");
         using var root=CloudNative.LockRoot(path);
@@ -483,6 +540,12 @@ public sealed partial class MainWindow
         var retry=resumed?.Select(file=>file.Name).ToArray() ?? (changes is {Length:>0} ? changes : null);
         var id=target.Id;
         if(_syncJobs.GetValueOrDefault(id) is {Active:true} current) return current;
+        var pending=_watches.GetValueOrDefault(id)?.Changes;
+        void KeepInterruptedBatch()
+        {
+            // DispatchChanges will wait for any scheduled retry first.
+            if(changes!=null || manual) pending?.Interrupted(Environment.TickCount64);
+        }
         void Pause()
         {
             if(_folders.GetValueOrDefault(id)!=path) return;
@@ -499,7 +562,7 @@ public sealed partial class MainWindow
         {
             if(_folders.GetValueOrDefault(id)!=path) throw new OperationCanceledException();
             if(scheduled!=null && _syncRules.GetValueOrDefault(id)!=scheduled) return;
-            if(changes!=null && !IsLive(id)) return;
+            if(MassPaused(id) || changes!=null && !IsLive(id)) return;
             // An individual busy-file probe is a continuation of its existing
             // queue, not a new whole-folder run that could supersede a retry.
             if(resumed!=null) await Execute(job,null);
@@ -570,8 +633,31 @@ public sealed partial class MainWindow
                     }
                 }
             }
+            catch(MassEditException) when(!manual)
+            {
+                trace?.InterruptedSync(sent,JobReason.MassEdit);
+                if(_folders.GetValueOrDefault(id)!=path) return;
+                _pausedSyncReasons[id]=JobReason.MassEdit;
+                ForgetBusy(id);
+                UpdateSyncTimer();
+                if(_destination.Id==id) { _rowStages.Clear(); Filter(); }
+                UpdateAccount();
+                job.Warning=ReasonText(JobReason.MassEdit);
+                if(_syncRules.TryGetValue(id,out var rule))
+                {
+                    try { await SaveSyncRule(id,rule with {MassReviewRequired=true}); }
+                    catch(InvalidOperationException) { job.Warning+=" "+T(SyncRuleError); }
+                }
+                Notify(job.Warning,InfoBarSeverity.Warning,TargetLabel(target));
+                var button=new Button{Content=T(ReviewMassTitle)};
+                var item=new ScheduleItem(target,path,_syncRules.GetValueOrDefault(id));
+                button.Click+=async (_,_)=>await Run(ReviewMassTitle,()=>ReviewMassEdit(item));
+                Status.ActionButton=button;
+                return;
+            }
             catch(TemporaryDriveException ex)
             {
+                KeepInterruptedBatch();
                 trace?.InterruptedSync(sent,JobReason.Offline);
                 if(_folders.GetValueOrDefault(id)!=path || !_connections.TryGetValue(id,out var connection)) return;
                 // Resume by reconciling the journal, never by repeating a raw send.
@@ -594,6 +680,8 @@ public sealed partial class MainWindow
                 await RecordSyncIssues(profile,target,path,[new("",DriveClient.Display(ErrorMessage(ex)))]);
                 throw;
             }
+            if(result.RetryConnection) KeepInterruptedBatch();
+            else if(retry==null) pending?.Reconciled();
             if(result.Issues is {Length:>0} issues)
             {
                 job.Warning=DriveClient.Display(issues[0].Relative,120)+"\n"+SyncReason(issues[0].Reason)+"\n"+T("Подробности в журнале синхронизации.");
@@ -621,6 +709,7 @@ public sealed partial class MainWindow
 
     private void DisconnectSync(long id)
     {
+        if(MassPaused(id)) _pausedSyncReasons.Remove(id);
         ForgetBusy(id);
         _folders.Remove(id);
         _connections.Remove(id);

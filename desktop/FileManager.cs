@@ -82,6 +82,7 @@ public sealed partial class MainWindow
         var (glyph,label)=_creatingBackup==id ? ("\uE72E",T("Создаём архив…")) :
             _spaces.ContainsKey(id) ? ("\uE753",T("Облако подключено")) :
             _pendingSpaces.ContainsKey(id) ? ("\uE7BA",T("Вернуть подключение")) :
+            MassPaused(id) ? ("\uE769",T("Приостановлено")) :
             _folders.ContainsKey(id) ? ("\uE895",T("Синхронизация включена")) : ("","");
         return new(target,id==_destination.Id){ModeGlyph=glyph,ModeLabel=label};
     }

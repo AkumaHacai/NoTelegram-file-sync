@@ -4,6 +4,14 @@
 
 [Getting started](../README.md) · [Руководство для Windows](desktop.md) · [Проверки на русском](#что-проверяли) · [Release checklist](release.md)
 
+## 0.7.6-pre.2 preview checks
+
+The local Windows x64 release run passed 315 Rust tests. Five opt-in tests were skipped. The desktop suite used temporary folders and protected test journals. It covered both transient failure responses, the retry sequence with periodic scans off, edits during recovery, cancellation, editor lock files, a mass-edit pause across a journal reload, invalid and duplicate connections, and the transition from preview to stable. The retry test advanced the journal through the 1, 5 and 15 minute intervals without waiting in real time. Nested copies and the recovery sample passed.
+
+All 15 forum tests used simulated TDLib responses. General requires an explicit receipt for topic 1 in the selected group. A missing or mismatched topic cannot confirm a send. The pinned TDLib source maps [a known forum's default topic](https://github.com/tdlib/td/blob/f10611ee1f03f91ddae8185483a1ccfd3d664668/td/telegram/MessageTopic.cpp#L52-L56) to [General, ID 1](https://github.com/tdlib/td/blob/f10611ee1f03f91ddae8185483a1ccfd3d664668/td/telegram/ForumTopicId.h#L36-L38). Test DC sign-in did not complete. Live General receipts, multipart delivery and scoped removal remain unverified. No production account was used.
+
+See the [build checks](https://github.com/AkumaHacai/NoTelegram-file-sync/actions/workflows/ci.yml) and [Windows installer checks](https://github.com/AkumaHacai/NoTelegram-file-sync/actions/workflows/installer.yml) for x64 and ARM64. The pre.2 candidate workflow tests replacement of pre.1 and upgrade from the previous stable release with synthetic profiles.
+
 ## 0.7.6-pre.1 preview checks
 
 On Windows x64 the local release build passed 311 Rust tests. Five opt-in tests were skipped. The offline desktop suite covered real file saves and atomic replacement, per-folder settings, topic selection and retries, deletion previews, recovery of empty files and directories, Explorer shortcuts and menu commands. A separate nested copy test verified file contents. WinUI startup and layout checks covered all four languages and both themes.

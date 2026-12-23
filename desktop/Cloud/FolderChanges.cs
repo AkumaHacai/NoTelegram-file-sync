@@ -9,20 +9,42 @@ internal sealed class FolderChanges
     internal const int MaxWaitMs=8000;
     private readonly Dictionary<string,string> _paths=new(StringComparer.OrdinalIgnoreCase);
     private long _first,_last;
-    private bool _scan;
-    internal bool Pending {get {lock(_paths) return _scan || _paths.Count!=0;}}
+    private bool _scan,_interrupted;
+    internal bool Pending {get {lock(_paths) return _scan || _interrupted || _paths.Count!=0;}}
+
+    // A history retry does a full reconciliation. It can clear this obligation
+    // without dropping notifications received while it was running.
+    internal void Interrupted(long now)
+    {
+        lock(_paths)
+        {
+            if(!_scan && _paths.Count==0) _first=_last=now;
+            _interrupted=true;
+        }
+    }
+
+    internal void Reconciled()
+    {
+        lock(_paths) _interrupted=false;
+    }
 
     internal void Record(string? name,long now,string? oldName=null)
     {
         lock(_paths)
         {
-            if(!_scan && _paths.Count==0) _first=now;
+            if(!_scan && !_interrupted && _paths.Count==0) _first=now;
             _last=now;
             if(_scan) return;
-            if(oldName!=null) _paths.Remove(oldName.Replace('\\','/'));
+            if(oldName!=null) ForgetPath(oldName);
             if(!string.IsNullOrEmpty(name))
             {
                 string key=name.Replace('\\','/');
+                // Skip unambiguous editor artifacts before starting a transfer
+                // or opening a history entry. Rust owns configurable exclusions.
+                string leaf=Path.GetFileName(key);
+                if(leaf.StartsWith("~$",StringComparison.Ordinal) ||
+                    (leaf.StartsWith(".~lock.",StringComparison.OrdinalIgnoreCase) && leaf.EndsWith('#')) ||
+                    leaf.EndsWith(".swp",StringComparison.OrdinalIgnoreCase)) return;
                 _paths[key]=key;
                 // Keep the existing mass-edit protection on the full scan, and
                 // bound the command size even with very long Windows paths.
@@ -35,17 +57,26 @@ internal sealed class FolderChanges
 
     internal void Forget(string name)
     {
-        lock(_paths) _paths.Remove(name.Replace('\\','/'));
+        lock(_paths) ForgetPath(name);
+    }
+
+    private void ForgetPath(string name)
+    {
+        string path=name.Replace('\\','/').TrimEnd('/');
+        _paths.Remove(path);
+        string prefix=path+"/";
+        foreach(string key in _paths.Keys)
+            if(key.StartsWith(prefix,StringComparison.OrdinalIgnoreCase)) _paths.Remove(key);
     }
 
     internal string[]? Take(long now)
     {
         lock(_paths)
         {
-            if((!_scan && _paths.Count==0) || (now-_last<QuietMs && now-_first<MaxWaitMs)) return null;
-            var batch=_scan ? Array.Empty<string>() : _paths.Values.ToArray();
+            if((!_scan && !_interrupted && _paths.Count==0) || (now-_last<QuietMs && now-_first<MaxWaitMs)) return null;
+            var batch=_scan || _interrupted ? Array.Empty<string>() : _paths.Values.ToArray();
             _paths.Clear();
-            _scan=false;
+            _scan=_interrupted=false;
             return batch;
         }
     }

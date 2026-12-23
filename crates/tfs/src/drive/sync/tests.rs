@@ -2119,6 +2119,128 @@ fn abandoned_staging_cleanup_is_limited_to_private_marked_folders() -> Result<()
 }
 
 #[test]
+fn watcher_batch_ignores_office_and_editor_files_but_sends_the_saved_document() -> Result<()> {
+    let (_temp, profile, root) = folder()?;
+    let mut drive = Fake::default();
+    fs::write(root.join("doc.docx"), b"v1")?;
+    run(&mut drive, &profile, 41, 0, &root, 100)?;
+    let service = [
+        "~$doc.docx",
+        ".~lock.doc.docx#",
+        ".doc.docx.swp",
+        "temp.SWP",
+        "$scratch",
+        ".hidden/item.txt",
+        EMPTY_DIR,
+    ];
+    for relative in service {
+        let path = root.join(relative);
+        fs::create_dir_all(path.parent().unwrap())?;
+        fs::write(path, b"temporary")?;
+    }
+    let mut paths = service.map(String::from).to_vec();
+    for edit in [false, true] {
+        if edit {
+            fs::write(root.join("doc.docx"), b"new version")?;
+            paths.push("doc.docx".into());
+        }
+        let batch = run_progress(
+            &mut drive,
+            &profile,
+            41,
+            0,
+            &root,
+            Policy {
+                receive: false,
+                snapshot: None,
+                rules: &Rules::SYNC,
+                retry: Some(&paths),
+                imports: None,
+                approval: None,
+                limit: 100,
+                repair: false,
+            },
+            &mut |_| Ok(()),
+        )?;
+        assert_eq!(batch["skipped"], 0, "{batch}");
+        assert!(batch.get("issues").is_none());
+        assert_eq!(batch["uploaded"], u64::from(edit));
+    }
+    assert_eq!(drive.messages.len(), 2);
+    assert!(
+        drive
+            .messages
+            .iter()
+            .all(|(file, _)| file.name == "doc.docx")
+    );
+    Ok(())
+}
+
+#[test]
+fn periodic_scan_skips_editor_artifacts_without_hiding_real_exclusions() -> Result<()> {
+    let (_temp, profile, root) = folder()?;
+    let mut drive = Fake::default();
+    for name in [
+        "~$doc.docx",
+        ".~lock.doc.odt#",
+        ".doc.swp",
+        "temp.SWP",
+        "doc.docx",
+    ] {
+        fs::write(root.join(name), b"local")?;
+    }
+    let first = run(&mut drive, &profile, 41, 0, &root, 100)?;
+    assert_eq!(first["uploaded"], 1);
+    assert_eq!(first["skipped"], 0, "{first}");
+    fs::write(root.join("private.db"), b"local")?;
+    let again = run(&mut drive, &profile, 41, 0, &root, 100)?;
+    assert_eq!(again["uploaded"], 0);
+    assert_eq!(again["skipped"], 1);
+    assert_eq!(again["exclusions"][0]["path"], "private.db");
+    Ok(())
+}
+
+#[test]
+fn watcher_honors_dot_names_and_keeps_real_rule_and_read_errors() -> Result<()> {
+    let (_temp, _profile, root) = folder()?;
+    let mut stats = Stats::default();
+    let names = [
+        ".gitignore",
+        ".~lock.docs.odt#",
+        ".doc.swp",
+        ".env",
+        "private.db",
+        "gone.txt",
+    ];
+    for name in &names[..5] {
+        fs::write(root.join(name), b"local")?;
+    }
+    let found = retry_items(
+        &Rules::READ_SYNC,
+        &root,
+        &names.map(String::from),
+        &mut stats,
+    )?;
+    assert_eq!(
+        found
+            .values()
+            .map(|item| item.relative.as_str())
+            .collect::<Vec<_>>(),
+        [".gitignore"]
+    );
+    assert_eq!(stats.skipped, 3);
+    assert_eq!(
+        stats.issues,
+        [
+            json!({"relative":".env","reason":"rules"}),
+            json!({"relative":"private.db","reason":"rules"}),
+            json!({"relative":"gone.txt","reason":"missing"}),
+        ]
+    );
+    Ok(())
+}
+
+#[test]
 fn server_files_are_never_plain_chat_documents_even_on_targeted_retry() -> Result<()> {
     for marker in ["PG_VERSION", "ibdata1", "aria_log_control"] {
         let (_temp, profile, root) = folder()?;
@@ -2695,6 +2817,37 @@ fn overdue_audit_keeps_mass_edit_protection_even_when_timestamps_match() -> Resu
     assert!(failure.to_string().contains("20"));
     assert_eq!(drive.messages.len(), 20);
     assert_eq!(Index::load(&path)?.last_audit, 1);
+    let mut pipe = super::super::Pipe {
+        input: &b""[..],
+        output: Vec::new(),
+    };
+    pipe.error(failure)?;
+    let reply: Value = serde_json::from_slice(&pipe.output)?;
+    assert_eq!(reply["stop"], "massEdit");
+    assert_eq!(reply["transient"], false);
+    let confirmed = run_progress(
+        &mut drive,
+        &profile,
+        41,
+        -7,
+        &root,
+        Policy {
+            receive: false,
+            snapshot: None,
+            rules: &Rules::SYNC,
+            limit: 100,
+            repair: true,
+            retry: None,
+            approval: None,
+            imports: None,
+        },
+        &mut |_| Ok(()),
+    )?;
+    assert_eq!(confirmed["uploaded"], 20);
+    assert_eq!(
+        run(&mut drive, &profile, 41, -7, &root, 100)?["uploaded"],
+        0
+    );
     Ok(())
 }
 

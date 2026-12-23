@@ -153,6 +153,61 @@ fn only_selected_topic_is_persisted_and_renames_do_not_redirect_sends() -> Resul
 }
 
 #[test]
+fn general_requires_an_explicit_forum_receipt_and_never_resends_on_mismatch() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join(NAME);
+    fs::write(&path, b"abc")?;
+    // TDLib's MessageTopic normalizes General to forum topic 1 in a known forum.
+    // A missing descriptor cannot prove which topic received the document.
+    let mut missing = tagged(77, 1);
+    missing["topic_id"] = Value::Null;
+    for (receipt, valid) in [
+        (tagged(77, 1), true),
+        (missing, false),
+        (tagged(77, 2), false),
+    ] {
+        let (mut client, sent) = fake(vec![
+            supergroup(),
+            forum(),
+            listing(&[1, 2], 0),
+            supergroup(),
+            forum(),
+            topic(1),
+            json!({"@type":"optionValueBoolean","value":false}),
+            supergroup(),
+            forum(),
+            topic(1),
+            json!({"@type":"message","chat_id":GROUP,"id":2}),
+            json!({"@type":"updateMessageSendSucceeded","old_message_id":2,"message":receipt}),
+        ]);
+        let key = client.drive_topics(GROUP, false)?[0].id;
+        client.drive_select(key)?;
+        let result = client.drive_send_caption(&path, CAPTION);
+        if valid {
+            let file = result?;
+            assert_eq!((file.chat_id, file.id), (key, 77));
+        } else {
+            assert!(
+                result
+                    .unwrap_err()
+                    .to_string()
+                    .contains("отправленный документ")
+            );
+        }
+        let mut elsewhere = tagged(77, 1);
+        elsewhere["chat_id"] = json!(GROUP - 1);
+        assert!(client.drive_document(key, &elsewhere).is_none());
+        let sent = sent.borrow();
+        let sends: Vec<_> = sent.iter().filter(|q| kind(q) == "sendMessage").collect();
+        assert_eq!(sends.len(), 1);
+        assert_eq!(sends[0]["chat_id"], GROUP);
+        assert_eq!(sends[0]["topic_id"], tagged(77, 1)["topic_id"]);
+        assert!(!sent.iter().any(|q| kind(q) == "deleteMessages"));
+    }
+    Ok(())
+}
+
+#[test]
 fn wrong_group_and_repeated_topic_cursor_cannot_produce_a_picker() {
     let mut wrong = listing(&[2], 0);
     wrong["topics"][0]["info"]["chat_id"] = json!(-123);

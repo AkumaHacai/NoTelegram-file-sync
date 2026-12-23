@@ -156,6 +156,7 @@ internal sealed record Comparison(List<LocalEntry> Entries,long Skipped,long Las
 internal sealed record LocalEntry(string Relative,long Size,long Date,long Message,string State);
 internal sealed record SyncUpdate(string Relative,string Stage);
 internal sealed class TemporaryDriveException(string message):InvalidOperationException(message);
+internal sealed class MassEditException(string message):InvalidOperationException(message);
 internal sealed class RejectedDriveException(string message,bool throttled):InvalidOperationException(message)
 {
     internal bool Throttled=>throttled;
@@ -336,6 +337,8 @@ internal sealed partial class DriveClient : IDisposable
             string message=response.TryGetProperty("error",out var error) ? Display(error.GetString()) : "NoTFS не смог выполнить операцию.";
             if(response.TryGetProperty("stop",out var stop) && stop.GetString() is "access" or "throttled")
                 throw new RejectedDriveException(message,stop.GetString()=="throttled");
+            if(stop.ValueKind==JsonValueKind.String && stop.GetString()=="massEdit")
+                throw new MassEditException(message);
             if(response.TryGetProperty("backupFailure",out var reason) && reason.GetString() is "changed" or "pending" or "storage")
                 throw new BackupDeliveryException(reason.GetString()!,message);
             if(response.TryGetProperty("transient",out var temporary) && temporary.ValueKind==JsonValueKind.True)

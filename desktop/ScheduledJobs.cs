@@ -25,7 +25,7 @@ public sealed partial class MainWindow
     }
 
     private bool Paused(ScheduleItem item)=>item.Backup!=null ? _pausedBackups.Contains(item.Backup.Id) :
-        item.Sync!=null && !_folders.ContainsKey(item.Target.Id);
+        MassPaused(item.Target.Id) || item.Sync!=null && !_folders.ContainsKey(item.Target.Id);
 
     private ScheduleItem? CurrentJob(JobRun run)=>Schedules().FirstOrDefault(s=>Binding(s)?.Key==run.Binding.Key);
 

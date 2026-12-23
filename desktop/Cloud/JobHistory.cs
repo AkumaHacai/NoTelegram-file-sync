@@ -10,7 +10,7 @@ internal enum JobStatus { Running, Completed, Warning, Cancelled, Failed, Interr
 internal enum JobReason
 {
     None, Offline, Unconfirmed, Changed, Storage, Busy, Skipped, Conflict, Verification,
-    Access, Missing, Other, Stopped, Connection, Replaced, Export, Throttled, Space
+    Access, Missing, Other, Stopped, Connection, Replaced, Export, Throttled, Space, MassEdit
 }
 
 // A history entry cannot supply a path or a destination for an upload. Always
@@ -54,7 +54,7 @@ internal sealed record JobRun(Guid Id,JobBinding Binding,JobStart Start,DateTime
 
     internal const int SampleLimit=8;
     internal bool Retryable=>Resumable && Status is JobStatus.Interrupted or JobStatus.Failed or JobStatus.Cancelled &&
-        Reason is not (JobReason.Changed or JobReason.Replaced or JobReason.Access or JobReason.Busy) &&
+        Reason is not (JobReason.Changed or JobReason.Replaced or JobReason.Access or JobReason.Busy or JobReason.MassEdit) &&
         (Reason!=JobReason.Throttled || Receipt!=null);
     internal bool Valid=>Id!=Guid.Empty && Binding is {Key.Length:64,Folder.Length:>0 and <=129,Destination.Length:>0 and <=129} &&
         Binding.Key.All(char.IsAsciiHexDigit) && Enum.IsDefined(Binding.Kind) && Enum.IsDefined(Start) &&

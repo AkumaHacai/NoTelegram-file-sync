@@ -27,6 +27,17 @@ mod tests;
 // Logical zero-length leaf in a verified catalog. Never materialize it on disk.
 pub(super) const EMPTY_DIR: &str = "NoTFS-empty-directory.tfsdir";
 
+#[derive(Debug)]
+pub(super) struct MassEdit;
+
+impl std::fmt::Display for MassEdit {
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        out.write_str("Изменились сразу 20 файлов или больше. Синхронизация приостановлена. Проверьте файлы перед отправкой.")
+    }
+}
+
+impl std::error::Error for MassEdit {}
+
 fn reserved_leaf(path: &str) -> bool {
     path.rsplit('/')
         .next()
@@ -1084,8 +1095,14 @@ fn retry_items(
     let mut found = BTreeMap::new();
     for relative in paths {
         tfs_telegram::transfer::check()?;
-        if !rules.sync_path(relative) || reserved_leaf(relative) {
-            stats.issue(relative, "rules");
+        // Editors create owner and swap files on open. They aren't failed saves.
+        if reserved_leaf(relative) {
+            continue;
+        }
+        if let Some(reason) = rules.sync_exclusion(relative) {
+            if reason != "service" {
+                stats.issue(relative, "rules");
+            }
             continue;
         }
         let id = key(relative);
@@ -1195,6 +1212,9 @@ fn scan(
                 // ordinary reader still cannot safely follow its reparse tag.
                 stats.unresolved_cloud |=
                     meta.file_attributes() & (0x400 | 0x1000 | 0x40000 | 0x400000) != 0;
+            }
+            if !backup && meta.is_file() && rules::editor_file(&name) {
+                continue;
             }
             let mut reason = if leaf.to_str().is_none() {
                 Some("name")
@@ -1854,7 +1874,6 @@ fn run_progress(
                 .checked_sub(index.last_audit)
                 .is_none_or(|elapsed| elapsed >= 86_400));
     if !repair && imports.is_none() {
-        const MASS_EDIT: &str = "Одновременно изменились 20 или больше файлов. Проверьте папку и запустите синхронизацию вручную.";
         let mut changed = 0;
         let mut unstamped = Vec::new();
         for (id, item) in &local {
@@ -1903,7 +1922,7 @@ fn run_progress(
         }
         // The snapshot operation is an explicit confirmation of the displayed paths.
         if snapshot.is_none() && changed + unstamped.len() >= 20 {
-            ensure!(changed < 20, "{MASS_EDIT}");
+            ensure!(changed < 20, MassEdit);
             for id in unstamped {
                 tfs_telegram::transfer::check()?;
                 let item = &local[&id];
@@ -1916,7 +1935,7 @@ fn run_progress(
                     }
                     Ok(Some(false)) => {
                         changed += 1;
-                        ensure!(changed < 20, "{MASS_EDIT}");
+                        ensure!(changed < 20, MassEdit);
                     }
                     unavailable => {
                         if let Err(e) = unavailable {

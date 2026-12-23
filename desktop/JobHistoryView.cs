@@ -39,6 +39,7 @@ public sealed partial class MainWindow
         JobReason.Export=>DatabaseSource.Failed,
         JobReason.Throttled=>"Telegram ограничил частоту запросов. Повторите позже.",
         JobReason.Space=>"Недостаточно места. Проверьте свободное место на диске с папкой и на системном диске.",
+        JobReason.MassEdit=>"Изменились сразу 20 файлов или больше. Синхронизация приостановлена. Проверьте файлы перед отправкой.",
         _=>"Не удалось выполнить операцию. Повторите попытку."
     });
 
@@ -250,12 +251,21 @@ public sealed partial class MainWindow
                 ask.DefaultButton=ContentDialogButton.Close;
                 if(await ask.ShowAsync()==ContentDialogResult.Primary && !_transfers.Active)
                 {
-                    await history.Retire(selected.Binding.Key);
-                    UpdateScheduleClock();
+                    await EndRetries(history,selected);
                 }
                 continue;
             }
             return;
         }
+    }
+
+    private async Task EndRetries(JobHistory history,JobRun run)
+    {
+        if(history!=_history || history.Last(run.Binding.Key)!=run) throw new InvalidOperationException(JobChanged);
+        var changes=CurrentJob(run) is {Backup:null} item ? _watches.GetValueOrDefault(item.Target.Id)?.Changes : null;
+        await history.Retire(run.Binding.Key);
+        // Retiring a run cancels only its extra scan, never later saves.
+        changes?.Reconciled();
+        UpdateScheduleClock();
     }
 }

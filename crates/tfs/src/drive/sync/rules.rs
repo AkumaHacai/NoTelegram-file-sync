@@ -88,14 +88,29 @@ impl Rules {
     }
 
     pub(crate) fn sync_path(&self, path: &str) -> bool {
-        let mut parts = path.split('/').rev();
-        let Some(name) = parts.next() else {
-            return false;
-        };
-        (self.exclusion(name, NamePolicy::Sync).is_none() || self.approved(path, name))
-            && parts.enumerate().all(|(i, part)| {
-                i < 63 && self.exclusion(part, NamePolicy::SyncDirectory).is_none()
-            })
+        self.sync_exclusion(path).is_none()
+    }
+
+    pub(super) fn sync_exclusion(&self, path: &str) -> Option<&'static str> {
+        let mut parts = path.rsplit('/');
+        let name = parts.next().unwrap_or_default();
+        if editor_file(name) {
+            return Some("service");
+        }
+        if let Some(reason) = self.exclusion(name, NamePolicy::Sync)
+            && !self.approved(path, name)
+        {
+            return Some(reason);
+        }
+        for (i, part) in parts.enumerate() {
+            if i >= 63 {
+                return Some("depth");
+            }
+            if let Some(reason) = self.exclusion(part, NamePolicy::SyncDirectory) {
+                return Some(reason);
+            }
+        }
+        None
     }
 
     fn approved(&self, path: &str, name: &str) -> bool {
@@ -215,6 +230,21 @@ impl NamePolicy {
     fn directory(self) -> bool {
         matches!(self, Self::SyncDirectory | Self::BackupDirectory)
     }
+}
+
+// An editor's lock is neither a failed save nor a file to publish, even if
+// the user allows dot names. Keep past versions and backup policies separate.
+pub(super) fn editor_file(name: &str) -> bool {
+    name.starts_with("~$")
+        || name
+            .as_bytes()
+            .last_chunk::<4>()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case(b".swp"))
+        || name.ends_with('#')
+            && name
+                .as_bytes()
+                .first_chunk::<7>()
+                .is_some_and(|prefix| prefix.eq_ignore_ascii_case(b".~lock."))
 }
 
 fn environment_name(lower: &str) -> bool {

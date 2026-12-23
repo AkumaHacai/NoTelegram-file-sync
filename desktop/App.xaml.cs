@@ -74,9 +74,9 @@ public partial class App : Application
                 var timer = _window.DispatcherQueue.CreateTimer();
                 timer.Interval = TimeSpan.FromSeconds(1);
                 timer.IsRepeating = false;
-                timer.Tick += (_, _) =>
+                timer.Tick += async (_, _) =>
                 {
-                    try { _window.CheckLayout(); }
+                    try { await _window.CheckLayout(); }
                     catch (Exception ex) { StartupFailure(ex); }
                     Record("Main window ready");
                     _window.Close();

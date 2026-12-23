@@ -130,9 +130,14 @@ public sealed partial class MainWindow
             var item=new ScheduleItem(_destination,path,_syncRules.GetValueOrDefault(_destination.Id));
             foreach(string line in FolderStatus(item).Split('\n'))
                 menu.Items.Add(new MenuFlyoutItem{Text=line,IsEnabled=false});
-            AddMenu(menu,FolderSettingsTitle,()=>Run(FolderSettingsTitle,()=>EditSchedule(item)),!_transfers.Active);
-            AddMenu(menu,"Проверить и синхронизировать",()=>Run("Проверить изменения",()=>Reconcile(item.Target,path)),item.Target.CanWrite,
-                hint:T("Проверить содержимое всех файлов и отправить изменения"));
+            if(MassPaused(item.Target.Id))
+                AddMenu(menu,ReviewMassTitle,()=>Run(ReviewMassTitle,()=>ReviewMassEdit(item)),!_transfers.Active && item.Target.CanWrite);
+            else
+            {
+                AddMenu(menu,FolderSettingsTitle,()=>Run(FolderSettingsTitle,()=>EditSchedule(item)),!_transfers.Active);
+                AddMenu(menu,"Проверить и синхронизировать",()=>Run("Проверить изменения",()=>Reconcile(item.Target,path)),item.Target.CanWrite,
+                    hint:T("Проверить содержимое всех файлов и отправить изменения"));
+            }
             if(item.Target.CanWrite && _pendingFiles.Any(p=>p.Key.Target.Id==item.Target.Id && p.Value.CanSnapshot))
                 AddMenu(menu,"Сохранить из снимка Windows…",()=>Run(ShadowTitle,()=>OfferShadow(item.Target,path)));
             AddMenu(menu,"Остановить синхронизацию",()=>Run(FolderSettingsTitle,()=>DeleteSchedule(item)),!_transfers.Active);

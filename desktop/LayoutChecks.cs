@@ -213,6 +213,11 @@ public sealed partial class MainWindow
             offer.SecondaryButtonText!=T("Пропустить версию") || offer.CloseButtonText!=T("Позже") ||
             UpdateDialog(null).PrimaryButtonText!="" || UpdateDialog(new(new(99,0,0),null)).PrimaryButtonText!="")
             throw new InvalidDataException("Unsafe update default or missing manual fallback");
+        var stable=UpdateDialog(new(Updates.Current,new("stable.msi",70_000_000,null)));
+        bool preview=Updates.DisplayVersion.StartsWith($"{Updates.Current}-pre.",StringComparison.Ordinal);
+        if((stable.PrimaryButtonText==T("Установить"))!=preview ||
+            (stable.SecondaryButtonText==T("Пропустить версию"))!=preview)
+            throw new InvalidDataException("Stable update from a preview with the same version was not offered correctly");
         if (UploadButton.Visibility != Visibility.Visible || BackupButton.Visibility != Visibility.Collapsed)
             throw new InvalidDataException("Both toolbar commands visible on startup");
         if (!Equals(OpenButton.Content, T("Открыть")) || SelectionPanel.Visibility != Visibility.Visible ||
@@ -622,7 +627,7 @@ public sealed partial class MainWindow
 
     // Exercise the real automatic queue up to the adapter pipe. No Telegram,
     // shell registration, account storage or real wall-clock delay is needed.
-    private void CheckSaveDispatch()
+    private async Task CheckSaveDispatch()
     {
         if(!App.Smoke || _client!=null || _history!=null || _watches.Count!=0 || _transfers.Active)
             throw new InvalidOperationException("Expected offline synchronization check");
@@ -675,6 +680,7 @@ public sealed partial class MainWindow
                 sent.GetProperty("retry").GetArrayLength()!=1 || sent.GetProperty("retry")[0].GetString()!="report.txt" ||
                 sent.GetProperty("rules").GetProperty("Exclude")[0].GetString()!="*.bak")
                 throw new InvalidDataException("Save changed chat, file rules or transfer scope");
+            await CheckInterruptedSaves(target,watch);
             DisconnectSync(id);
             if(watch.Listening || _watches.Count!=0) throw new InvalidDataException("Disconnect retained a file watcher");
         }
@@ -695,6 +701,128 @@ public sealed partial class MainWindow
             root.Delete(true);
         }
         App.Record("Offline save dispatch, pinned selection, removal guard, transfer contention and stop ready");
+    }
+
+    private async Task CheckInterruptedSaves(Target target,FolderWatch watch)
+    {
+        var storage=Directory.CreateTempSubdirectory("NoTFS-outage-");
+        long id=target.Id;
+        const string known="""{"ok":true,"state":"known"}""";
+        const string success="""{"ok":true,"uploaded":2,"downloaded":0,"conflicts":0,"skipped":0}""";
+        using var limit=new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        long tick=Environment.TickCount64;
+        async Task Dispatch()
+        {
+            tick=Math.Max(tick,Environment.TickCount64)+FolderChanges.MaxWaitMs;
+            DispatchChanges(tick,DateTimeOffset.UtcNow);
+            while(_syncJobs.GetValueOrDefault(id) is {Active:true}) await Task.Delay(10,limit.Token);
+        }
+        try
+        {
+            _history=new JobHistory(storage.FullName,"offline");
+            await _history.Load();
+            var binding=Binding(new(target,watch.Root))??throw new InvalidDataException("No live binding");
+            foreach(var failure in new[]{
+                """{"ok":false,"error":"offline","transient":true}""",
+                """{"ok":true,"uploaded":1,"downloaded":0,"conflicts":0,"skipped":1,"retryConnection":true,"issues":[{"relative":"a.txt","reason":"send"}]}"""
+            })
+            {
+                using var sink=new StringWriter();
+                _client?.Dispose();
+                _client=new DriveClient(new StringReader(string.Join('\n',known,failure,known,success)),sink);
+                watch.Changes.Record("a.txt",tick);
+                watch.Changes.Record("b.txt",tick);
+                await Dispatch();
+                if(!watch.Changes.Pending || _history.Last(binding.Key) is not {RetryAt:not null} failed)
+                    throw new InvalidDataException("Lost a save during an outage: "+_syncJobs[id].Detail);
+                watch.Changes.Record("later.txt",tick);
+                // Advance the actual retry journal without dialing Telegram.
+                foreach(int minutes in new[]{1,5,15})
+                {
+                    await Dispatch();
+                    if(!watch.Changes.Pending || failed.RetryAt-failed.Finished!=TimeSpan.FromMinutes(minutes) ||
+                        sink.ToString().Count(c=>c=='\n')!=2)
+                        throw new InvalidDataException("A save bypassed the scheduled retry");
+                    var retry=await _history.Begin(binding,JobStart.Interval,null,true,failed);
+                    await retry.Finish(JobStatus.Failed,JobReason.Offline);
+                    failed=retry.Run;
+                }
+                if(failed.RetryAt!=null) throw new InvalidDataException("Unexpected fourth retry");
+                await Dispatch();
+                await Dispatch();
+                var requests=sink.ToString().Split('\n',StringSplitOptions.RemoveEmptyEntries);
+                if(watch.Changes.Pending || requests.Length!=4 || _syncJobs[id].State!=TransferState.Succeeded)
+                    throw new InvalidDataException("Missing or repeated recovery scan: "+_syncJobs[id].Detail);
+                using var doc=System.Text.Json.JsonDocument.Parse(requests[^1]);
+                var scan=doc.RootElement;
+                if(scan.GetProperty("op").GetString()!="sync" || scan.GetProperty("chat").GetInt64()!=id ||
+                    scan.GetProperty("retry").ValueKind!=System.Text.Json.JsonValueKind.Null ||
+                    scan.GetProperty("repair").GetBoolean() || scan.GetProperty("receive").GetBoolean() ||
+                    scan.GetProperty("rules").GetProperty("Exclude")[0].GetString()!="*.bak")
+                    throw new InvalidDataException("Outage recovery must reconcile the same folder and rules");
+            }
+            var stopped=await _history.Begin(binding,JobStart.Interval,null,true);
+            await stopped.Finish(JobStatus.Failed,JobReason.Offline);
+            watch.Changes.Interrupted(tick);
+            watch.Changes.Record("later.txt",tick);
+            await EndRetries(_history,stopped.Run);
+            if(watch.Changes.Take(tick+FolderChanges.QuietMs) is not ["later.txt"] ||
+                _history.Last(binding.Key) is not {Retryable:false,RetryAt:null})
+                throw new InvalidDataException("Stopping retries discarded fresh saves or scheduled another catch-up");
+            _syncStore=new SyncRuleStore(storage.FullName,"offline");
+            await _syncStore.Save([_syncRules[id]]);
+            using var paused=new StringWriter();
+            _client?.Dispose();
+            const string stop="""{"ok":false,"stop":"massEdit","transient":false,"error":"mass change"}""";
+            _client=new DriveClient(new StringReader(string.Join('\n',known,stop,known,success)),paused);
+            watch.Changes.Record(null,tick);
+            await Dispatch();
+            var item=new ScheduleItem(target,watch.Root,_syncRules[id]);
+            if(!Paused(item) || IsLive(id) || _folders.GetValueOrDefault(id)!=watch.Root ||
+                Binding(item)!=binding || Status.ActionButton is not Button ||
+                _history.Last(binding.Key) is not {Reason:JobReason.MassEdit,Retryable:false,RetryAt:null})
+                throw new InvalidDataException("Mass edit did not pause the existing connection for review");
+            var dialog=MassEditDialog(item);
+            if(dialog.DefaultButton!=ContentDialogButton.Close || dialog.SecondaryButtonText!=T("Открыть папку") ||
+                dialog.PrimaryButtonText!=T("Синхронизировать сейчас") || dialog.Title?.ToString()!=T(ReviewMassTitle))
+                throw new InvalidDataException("Mass review must require explicit consent");
+            await FinishMassReview(item,binding,ContentDialogResult.None);
+            DisconnectSync(id);
+            await _history.Clear();
+            _history=new JobHistory(storage.FullName,"offline");
+            await _history.Load();
+            _syncStore=new SyncRuleStore(storage.FullName,"offline");
+            _syncRules[id]=(await _syncStore.Read()).Single();
+            await RestoreScheduledFolder(_syncRules[id]);
+            if(!Paused(item) || IsLive(id)) throw new InvalidDataException("Restart bypassed mass review");
+            try
+            {
+                await FinishMassReview(item,binding with {Key=new string('0',64)},ContentDialogResult.Primary);
+                throw new InvalidDataException("Accepted a different connection during review");
+            }
+            catch(InvalidOperationException) {}
+            await Dispatch();
+            if(paused.ToString().Count(c=>c=='\n')!=2)
+                throw new InvalidDataException("Mass edits were accepted without confirmation");
+            await FinishMassReview(item,binding,ContentDialogResult.Primary);
+            while(_syncJobs[id].Active) await Task.Delay(10,limit.Token);
+            var sent=paused.ToString().Split('\n',StringSplitOptions.RemoveEmptyEntries);
+            using var confirmed=System.Text.Json.JsonDocument.Parse(sent[^1]);
+            if(sent.Length!=4 || !confirmed.RootElement.GetProperty("repair").GetBoolean() ||
+                confirmed.RootElement.GetProperty("chat").GetInt64()!=id || !IsLive(id) ||
+                _history.Last(binding.Key) is not {Status:JobStatus.Completed,Start:JobStart.Manual} ||
+                (await _syncStore.Read()).Single().MassReviewRequired)
+                throw new InvalidDataException("Manual confirmation did not resume the same connection");
+            App.Record("Offline mass edit pause, cancellation, cleared history, restart, changed binding and explicit resume ready");
+        }
+        finally
+        {
+            _scheduleClock?.Stop();
+            _history=null;
+            _syncStore=null;
+            storage.Delete(true);
+        }
+        App.Record("Offline save recovery ready after both outage responses and three failed retries with periodic scans off");
     }
 
     private void CheckFolderControls()

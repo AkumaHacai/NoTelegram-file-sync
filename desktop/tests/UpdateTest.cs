@@ -27,7 +27,7 @@ internal static class UpdateTest
         }
         Check(Updates.DisplayVersion.StartsWith(Updates.Current.ToString(),StringComparison.Ordinal)
             && !Updates.DisplayVersion.Contains('+'));
-        var current=new Version(0,3,0);
+        var current=new Version(0,7,6);
         var version=new Version(Updates.Current.Major+1,0,0);
         byte[] bytes="offline test file"u8.ToArray();
         string hash="sha256:"+Convert.ToHexStringLower(SHA256.HashData(bytes));
@@ -51,7 +51,7 @@ internal static class UpdateTest
             _=>throw new Exception("Unexpected proxy lookup"),(_,_)=>throw new Exception());
         var detecting=finder.Find(edit.Token);
         var release=await Read($"v{version}",Updates.Platform,[arm,x64]);
-        Check(!detecting.IsCompleted && release.ShouldOffer(current,null));
+        Check(!detecting.IsCompleted && release.ShouldOffer(null));
         edit.Cancel();
         try { await detecting; throw new Exception("Connection editor ignored cancellation"); }
         catch(OperationCanceledException) {}
@@ -63,14 +63,38 @@ internal static class UpdateTest
         Check((await Read($"v{version}",Architecture.X64,[x64,x64])).Installer==null);
         Check((await Read($"v{version}",Architecture.X64,[x64 with {Digest=null}])).Installer==null);
         Check((await Read($"v{version}",Architecture.X64,[x64 with {Size=long.MaxValue}])).Installer==null);
-        Check(!(new AppRelease(current,null)).ShouldOffer(current,null));
-        Check(!(new AppRelease(new(0,2,9),null)).ShouldOffer(current,null));
+        var sameAsset=new ReleaseAsset($"NoTFS-{Updates.Current}-win-{Updates.Platform.ToString().ToLowerInvariant()}.msi",bytes.Length,hash);
+        var stable=await Read($"v{Updates.Current}",Updates.Platform,[sameAsset]);
+        bool fromPreview=Updates.DisplayVersion.StartsWith($"{Updates.Current}-pre.",StringComparison.Ordinal);
+        Check(stable.ShouldOffer(null)==fromPreview);
+        Check(!stable.ShouldOffer(Updates.Current.ToString()));
+        var equalVersion=new Fake(new HttpResponseMessage {Content=new ByteArrayContent(bytes)});
+        using(var equalClient=new HttpClient(equalVersion))
+        {
+            try
+            {
+                string verified;
+                using(var file=await Updates.Download(equalClient,stable,new Progress<double>(),default))
+                    verified=file.Name;
+                Updates.Discard(verified);
+                Check(fromPreview && equalVersion.Requests.Count==1);
+            }
+            catch(InvalidDataException) when(!fromPreview) { Check(equalVersion.Requests.Count==0); }
+        }
+        var final=new AppRelease(current,null);
+        Check(final.IsNewerThan(current,"0.7.6-pre.1"));
+        Check(final.IsNewerThan(current,"0.7.6-pre.2"));
+        Check(!final.IsNewerThan(current,"0.7.6"));
+        Check(!final.IsNewerThan(current,"0.7.5-pre.1"));
+        Check(!new AppRelease(new(0,7,5),null).IsNewerThan(current,"0.7.6-pre.1"));
         var folder=Directory.CreateTempSubdirectory("NoTFS-Skip-");
         var skip=Path.Combine(folder.FullName,"skip.txt");
-        Check(release.ShouldOffer(current,Updates.Skipped(skip)));
+        Check(release.ShouldOffer(Updates.Skipped(skip)));
+        Updates.Skip(skip,Updates.Current);
+        Check(!stable.ShouldOffer(Updates.Skipped(skip)));
         Updates.Skip(skip,version);
-        Check(!release.ShouldOffer(current,Updates.Skipped(skip)));
-        Check(new AppRelease(new(version.Major,0,1),null).ShouldOffer(current,Updates.Skipped(skip)));
+        Check(!release.ShouldOffer(Updates.Skipped(skip)));
+        Check(new AppRelease(new(version.Major,0,1),null).ShouldOffer(Updates.Skipped(skip)));
         File.Delete(skip);
         folder.Delete();
         foreach (var tag in new[]{"v0.3.1-beta","v0.3.1-pre.1","v0.3.1/other","v0.3","v00.3.4","0.3.2","draft","preview"})

@@ -13,7 +13,11 @@ internal sealed record ReleaseAsset(string Name, long Size, string? Digest);
 internal sealed record AppRelease(Version Version, ReleaseAsset? Installer)
 {
     internal Uri Page => new($"{Updates.Releases}/tag/v{Version}");
-    internal bool ShouldOffer(Version current, string? skipped) => Version > current && Version.ToString() != skipped;
+    // Latest accepts stable tags only. A preview has the same numeric assembly version.
+    internal bool IsNewerThan(Version current, string display) => Version > current ||
+        Version == current && display.StartsWith($"{current}-pre.",StringComparison.Ordinal);
+    internal bool IsNewer => IsNewerThan(Updates.Current,Updates.DisplayVersion);
+    internal bool ShouldOffer(string? skipped) => IsNewer && Version.ToString() != skipped;
 }
 
 internal static class Updates
@@ -88,7 +92,7 @@ internal static class Updates
         IProgress<double> progress, CancellationToken token)
     {
         var asset = release.Installer ?? throw new InvalidDataException();
-        if (release.Version <= Current || asset.Name != $"NoTFS-{release.Version}-win-{Platform.ToString().ToLowerInvariant()}.msi")
+        if (!release.IsNewer || asset.Name != $"NoTFS-{release.Version}-win-{Platform.ToString().ToLowerInvariant()}.msi")
             throw new InvalidDataException();
         var url = new Uri($"{Releases}/download/v{release.Version}/{asset.Name}");
         using var response = await Fetch(client,url,token).ConfigureAwait(false);

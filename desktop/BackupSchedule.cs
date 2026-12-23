@@ -68,7 +68,7 @@ public sealed partial class MainWindow
         if(_busy || _stopping || _session==null || _transfers.Active || _history is {Ready:false}) return;
         var now=DateTimeOffset.UtcNow;
         var rule=_rules.Where(r=>!_pausedBackups.Contains(r.Id) && r.DueAt<=now).MinBy(r=>r.DueAt);
-        var sync=_syncRules.Values.Where(r=>!r.OnChange && _folders.GetValueOrDefault(r.Target.Id)==r.Source && r.DueAt<=now)
+        var sync=_syncRules.Values.Where(r=>!r.OnChange && !MassPaused(r.Target.Id) && _folders.GetValueOrDefault(r.Target.Id)==r.Source && r.DueAt<=now)
             .MinBy(r=>r.DueAt);
         if(RetryDue(now,rule==null || sync!=null && sync.DueAt<rule.DueAt ? sync?.DueAt : rule.DueAt)) return;
         if(sync!=null && (rule==null || sync.DueAt<rule.DueAt))

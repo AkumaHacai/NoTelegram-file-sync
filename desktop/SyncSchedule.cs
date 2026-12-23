@@ -8,27 +8,28 @@ public sealed partial class MainWindow
     private const string ReviewSchedule="Проверьте папку и чат в разделе «Мои папки».";
     private readonly Dictionary<long,SyncRule> _syncRules=[];
     private readonly Dictionary<long,JobReason> _pausedSyncReasons=[];
-    private WorkJournal<SyncRule>? _syncStore;
+    private const string SkippedRules="Из-за ошибок или повторов пропущено подключений — {0}. Подключите эти папки заново.";
+    private SyncRuleStore? _syncStore;
 
     private async Task LoadSyncRules()
     {
         if(App.Smoke || App.Preview) return;
-        var store=new WorkJournal<SyncRule>(PreferencesDirectory,Profile,"sync-schedules");
+        var store=new SyncRuleStore(PreferencesDirectory,Profile);
         try
         {
-            var saved=await store.Read();
-            if(saved.Any(r=>!r.Valid) || saved.DistinctBy(r=>r.Target.Id).Count()!=saved.Length)
-                throw new InvalidDataException();
-            foreach(var rule in saved) _syncRules.Add(rule.Target.Id,rule);
+            foreach(var rule in await store.Read()) _syncRules.Add(rule.Target.Id,rule);
             _syncStore=store;
         }
         catch { Notify(SyncRuleError,InfoBarSeverity.Warning); return; }
-        if(_syncRules.Count==0) return;
         if(_syncRules.Keys.Any(id=>id<0) && !Client.DirectoryLoaded) await WarmDirectory(Client);
         bool paused=false;
         foreach(var rule in _syncRules.Values)
         {
-            try { await RestoreScheduledFolder(rule); }
+            try
+            {
+                await RestoreScheduledFolder(rule);
+                paused|=MassPaused(rule.Target.Id);
+            }
             catch(Exception ex)
             {
                 _pausedSyncReasons[rule.Target.Id]=JobFailure(ex);
@@ -38,7 +39,8 @@ public sealed partial class MainWindow
         UpdateAccount();
         UpdateSyncTimer(catchUp:true);
         UpdateScheduleClock();
-        if(paused) Notify(ReviewSchedule,InfoBarSeverity.Warning);
+        if(store.Skipped>0) Notify(T(SkippedRules,store.Skipped),InfoBarSeverity.Warning);
+        else if(paused) Notify(ReviewSchedule,InfoBarSeverity.Warning);
     }
 
     private async Task RestoreScheduledFolder(SyncRule rule)
@@ -64,10 +66,13 @@ public sealed partial class MainWindow
         Client.ApproveSource(path,rule.Identity,id);
         _connections[id]=(rule.Identity,rule.Rules,rule.ReceiveSaved);
         _folders.Add(id,path);
-        _pausedSyncReasons.Remove(id);
+        if(rule.MassReviewRequired ||
+            Binding(new(target,path,rule)) is {} binding && _history?.Last(binding.Key)?.Reason==JobReason.MassEdit)
+            _pausedSyncReasons[id]=JobReason.MassEdit;
+        else _pausedSyncReasons.Remove(id);
         if(_destination.Id==id) _comparisonFolder=path;
         // A legacy schedule must wait for its original time slot.
-        if(rule.OnChange) AttachWaits(target,path,null);
+        if(rule.OnChange && !MassPaused(id)) AttachWaits(target,path,null);
     }
 
     private async Task SaveSyncRule(long chat,SyncRule? replacement)

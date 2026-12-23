@@ -93,8 +93,11 @@ jobs:
           $older = ($releases | Where-Object { !$_.isPrerelease }).tagName | Where-Object { $_ -cmatch '^v[0-9]+\.[0-9]+\.[0-9]+$' -and [version]$_.Substring(1) -lt [version]$version } |
             Sort-Object { [version]$_.Substring(1) } -Descending | Select-Object -First 1
           if ($older) { Save-NoTFSRelease $older previous }
-          if (!$env:TAG -and $version -in @('0.7.4','0.7.6') -and !$project.VersionSuffix) {
-            $preview = $releases | Where-Object { $_.isPrerelease -and $_.tagName -cin @("v$version","v$version-pre.1") } | Select-Object -First 1
+          if (!$env:TAG -and $version -eq '0.7.6' -and $project.VersionSuffix -eq 'pre.2') {
+            Save-NoTFSRelease "v$version-pre.1" preview $version
+          } elseif (!$env:TAG -and $version -in @('0.7.4','0.7.6') -and !$project.VersionSuffix) {
+            $preview = $releases | Where-Object { $_.isPrerelease -and $_.tagName -cin @("v$version","v$version-pre.1","v$version-pre.2") } |
+              Sort-Object tagName -Descending | Select-Object -First 1
             if ($preview) { Save-NoTFSRelease $preview.tagName preview $version }
           }
       - name: Test portable startup, installation, upgrade and removal without an account
@@ -108,9 +111,10 @@ jobs:
           function Confirm-NoTFSApp([string]$folder) {
             $version = [Reflection.AssemblyName]::GetAssemblyName("$folder\TfsDesktop.dll").Version.ToString(3)
             if ((Split-Path -Leaf $msi) -cne "NoTFS-$version-win-$env:ARCH.msi") { throw 'Wrong installed version' }
+            $expected = if ($env:TAG) { $env:TAG } else { $env:CANDIDATE_TAG }
+            $product = (Get-Item "$folder\TfsDesktop.dll").VersionInfo.ProductVersion.Split('+')[0]
+            if ("v$product" -cne $expected) { throw 'Wrong display version' }
             if (!$env:TAG) {
-              $product = (Get-Item "$folder\TfsDesktop.dll").VersionInfo.ProductVersion.Split('+')[0]
-              if ("v$product" -cne $env:CANDIDATE_TAG) { throw 'Wrong display version' }
               foreach ($file in 'LICENSE','THIRD-PARTY-NOTICES.txt','THIRD_PARTY_NOTICES.md','Brand\NoTFS.ico') {
                 if (!(Test-Path -LiteralPath "$folder\$file" -PathType Leaf)) { throw "Missing $file" }
               }

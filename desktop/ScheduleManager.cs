@@ -73,6 +73,7 @@ public sealed partial class MainWindow
     {
         if(item.Backup is {} backup) return BackupStatus(backup);
         string live=item.Sync?.Calendar is {} cal ? T("Синхронизация")+" — "+CalendarLabel(cal) : SyncFrequency();
+        if(MassPaused(item.Target.Id)) live=T("Приостановлено");
         if(AttachedBackup(item) is not {} full) return live;
         return live+"\n"+BackupStatus(full);
     }
@@ -110,6 +111,7 @@ public sealed partial class MainWindow
         if(_history is {Ready:false}) panel.Children.Add(Note(T(JobHistory.Unavailable),true));
         if(_transfers.Active) panel.Children.Add(Note(T("Дождитесь окончания операции.")));
         if(_syncStore==null && !App.Preview) panel.Children.Add(Note(T(SyncRuleError)));
+        if(_syncStore is {Skipped:>0} store) panel.Children.Add(Note(T(SkippedRules,store.Skipped)));
         if(_ruleStore==null && !App.Preview) panel.Children.Add(Note(T(RuleError)));
         var dialog=FolderDialog(FoldersTitle,panel,items.Length==0?"":"Изменить");
         dialog.CloseButtonText=T("Закрыть");
@@ -119,6 +121,7 @@ public sealed partial class MainWindow
         list.SelectionChanged+=(_,_)=>
         {
             var item=list.SelectedIndex>=0 ? items[list.SelectedIndex] : null;
+            dialog.PrimaryButtonText=T(item is {Backup:null} && MassPaused(item.Target.Id)?ReviewMassTitle:"Изменить");
             dialog.IsPrimaryButtonEnabled=!_transfers.Active && item!=null && (item.Backup?.Recurring??true);
             dialog.SecondaryButtonText=item==null?"":T(item.Backup==null?"Остановить":"Удалить");
             dialog.IsSecondaryButtonEnabled=!_transfers.Active && item!=null;

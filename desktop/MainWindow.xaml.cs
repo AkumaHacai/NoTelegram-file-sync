@@ -856,7 +856,7 @@ public sealed partial class MainWindow : Window
         Filter();
     }
 
-    internal void CheckLayout()
+    internal async Task CheckLayout()
     {
         if (AppWindow.Presenter is not OverlappedPresenter {IsResizable:false, IsMaximizable:false})
             throw new InvalidOperationException("Window should be fixed");
@@ -885,7 +885,7 @@ public sealed partial class MainWindow : Window
             }
         }
         PageRoot.RequestedTheme=ElementTheme.Default;
-        CheckSaveDispatch();
+        await CheckSaveDispatch();
         StartPreview();
         PrepareTargets(TargetPicker,EventArgs.Empty);
         TargetSearch.Text="  STUDIO ";

@@ -16,6 +16,34 @@ internal static class FolderChangesTest
         queue.Record("other.txt",700);
         queue.Forget("OTHER.txt");
         Check(queue.Take(701)==null && queue.Take(700+FolderChanges.QuietMs) is ["notes/FILE.txt"],"coalesce save and rename");
+        queue.Record(@"Draft\Sub\one.txt",0);
+        queue.Record("draft/two.txt",5);
+        queue.Record("Drafts/two.txt",10);
+        queue.Forget("DRAFT");
+        Check(queue.Take(1500) is ["Drafts/two.txt"],"forget a deleted directory and its descendants only");
+        queue.Record("temp/a.txt",0);
+        queue.Record("temp2/b.txt",1);
+        queue.Record("final.txt",2,"TEMP");
+        Check(queue.Take(1500) is ["temp2/b.txt","final.txt"] or ["final.txt","temp2/b.txt"],"discard stale paths on rename");
+        queue.Record(null,0);
+        queue.Forget("gone");
+        Check(queue.Take(1500) is [],"deletion must not discard a required rescan");
+        foreach(string owner in new[]{@"docs\~$отчёт.docx","docs/.~lock.doc.odt#","docs/.file.SWP"})
+            queue.Record(owner,0);
+        Check(!queue.Pending,"editor locks must not start a job or fill its history");
+        queue.Record("docs/.gitignore",0);
+        queue.Record("docs/report.docx",2,"docs/~$report.docx");
+        Check(queue.Take(1500) is ["docs/.gitignore","docs/report.docx"],"keep real saves and configurable dot names");
+        queue.Interrupted(10);
+        Check(queue.Pending && queue.Take(500)==null && queue.Take(1500) is [],"recover without any later save");
+        queue.Interrupted(10);
+        queue.Record("during-retry.txt",100);
+        queue.Reconciled();
+        Check(queue.Take(1500) is ["during-retry.txt"],"successful retry preserves concurrent edits without a second full scan");
+        queue.Interrupted(10);
+        queue.Record(null,200);
+        queue.Reconciled();
+        Check(queue.Take(1500) is [],"successful retry cannot clear a later watcher overflow");
         queue.Record("next",2000);
         Check(queue.Take(4000) is ["next"] && queue.Take(5000)==null,"retain a second save during upload");
         for(int i=0;i<20;i++) queue.Record($"file{i}",6000);
@@ -60,8 +88,13 @@ internal static class FolderChangesTest
                 }
                 throw new TimeoutException("no file event");
             }
+            string ownerPath=Path.Combine(sub,"~$документ.docx");
+            File.WriteAllText(ownerPath,"Word");
+            File.WriteAllText(Path.Combine(sub,".~lock.документ.odt#"),"LibreOffice");
+            File.WriteAllText(Path.Combine(sub,".документ.swp"),"Vim");
             File.WriteAllText(file,"first save");
             await ExpectDocument();
+            File.Delete(ownerPath);
             File.WriteAllText(temp,"second save");
             File.Move(temp,file,true);
             await ExpectDocument();
@@ -70,6 +103,6 @@ internal static class FolderChangesTest
             Check(!watch.Listening && watch.Changes.Take(Environment.TickCount64+10000)==null,"stop on disconnect");
         }
         finally {root.Delete(true);}
-        Console.WriteLine("Passed: folder watcher, real save, atomic replacement, batch limits, overflow, disconnect.");
+        Console.WriteLine("Passed: folder watcher, editor locks, real save, atomic replacement, interrupted scans, subtree removal, overflow, disconnect.");
     }
 }

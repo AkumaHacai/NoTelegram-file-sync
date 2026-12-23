@@ -1,5 +1,17 @@
 # NoTFS changes
 
+## 0.7.6-pre.2 · Recovering interrupted saves
+
+[Windows 11 preview](https://github.com/AkumaHacai/NoTelegram-file-sync/releases/tag/v0.7.6-pre.2) · [Test coverage](docs/status.md#076-pre2-preview-checks) · [Changes since pre.1](https://github.com/AkumaHacai/NoTelegram-file-sync/compare/v0.7.6-pre.1...v0.7.6-pre.2)
+
+- A network failure during a save leaves a full folder check pending, even with periodic scans off. The check waits for scheduled retries and keeps edits made during recovery.
+- Office and LibreOffice owner files and Vim swap files no longer trigger skipped-file warnings. Deleting or renaming a directory clears queued changes under its old path.
+- When 20 or more known files change together, sync pauses. Use **Review and resume** to check the folder and approve the changes without reconnecting it.
+- A damaged connection no longer disables unrelated folders. NoTFS skips conflicting records for the same destination and shows a warning in **My folders**.
+- The update check now recognizes a stable release with the same numeric version as the installed preview. The app includes a [Telegram feedback link](https://t.me/ReplyForMe_app).
+
+Install pre.2 manually. Close NoTFS and run the MSI for your architecture or extract the ZIP to an empty folder. Both packages are unsigned. Verify the SHA-256 and keep independent backups. Live delivery and removal in forum topics still need testing.
+
 ## 0.7.6-pre.1 · File versions, Telegram topics and folder controls
 
 [Download the Windows 11 preview](https://github.com/AkumaHacai/NoTelegram-file-sync/releases/tag/v0.7.6-pre.1) · [Test coverage](docs/status.md#076-pre1-preview-checks) · [Changes since 0.7.5](https://github.com/AkumaHacai/NoTelegram-file-sync/compare/v0.7.5...v0.7.6-pre.1)

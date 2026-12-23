@@ -51,7 +51,7 @@ public sealed partial class MainWindow
 
     private ContentDialog UpdateDialog(AppRelease? release)
     {
-        bool newer = release != null && release.Version > Updates.Current;
+        bool newer = release?.IsNewer == true;
         var body = new StackPanel { Spacing=10 };
         if (newer) body.Children.Add(Note($"NoTFS {release!.Version}",true));
         body.Children.Add(Note(T("Установлена версия {0}.",Updates.DisplayVersion)));
@@ -99,7 +99,7 @@ public sealed partial class MainWindow
             {
                 if (!_manualUpdate || token.IsCancellationRequested) return;
             }
-            if (!_manualUpdate && release?.ShouldOffer(Updates.Current,Updates.Skipped(SkippedRelease))!=true) return;
+            if (!_manualUpdate && release?.ShouldOffer(Updates.Skipped(SkippedRelease))!=true) return;
             // Login, Explorer activation and a transfer can each own a dialog at startup.
             while (!token.IsCancellationRequested && (_busy || _transfers.Active ||
                 VisualTreeHelper.GetOpenPopupsForXamlRoot(PageRoot.XamlRoot).Any(p=>p.IsOpen)))
@@ -110,7 +110,7 @@ public sealed partial class MainWindow
             {
                 Progress.Visibility=Visibility.Collapsed;
                 var choice=await UpdateDialog(release).ShowAsync();
-                if (release==null || release.Version<=Updates.Current || token.IsCancellationRequested) return;
+                if (release==null || !release.IsNewer || token.IsCancellationRequested) return;
                 if (choice==ContentDialogResult.Secondary)
                 {
                     Updates.Skip(SkippedRelease,release.Version);

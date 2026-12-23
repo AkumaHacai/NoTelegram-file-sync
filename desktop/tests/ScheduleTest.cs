@@ -96,6 +96,32 @@ internal static class ScheduleTest
         var enabled=(await syncs.Read()).Single();
         Check(enabled.Valid && enabled.Next(resumed).ReceiveSaved,"scheduled receive requires persisted consent");
         Check((await new WorkJournal<SyncRule>(storage,"other-account","sync-schedules").Read()).Length==0,"account separation");
+        var damaged=new WorkJournal<JsonElement>(storage,"schedule-test","sync-schedules");
+        var badType=JsonSerializer.SerializeToNode(live with {Target=target with {Id=-52}})!.AsObject();
+        badType["OnChange"]="true";
+        var badCalendar=sync with {Target=target with {Id=-53},Calendar=null};
+        var duplicate=live with {Target=target with {Id=-54}};
+        await damaged.Save([JsonSerializer.SerializeToElement(live),JsonSerializer.SerializeToElement(badType),
+            JsonSerializer.SerializeToElement(badCalendar),JsonSerializer.SerializeToElement(duplicate),
+            JsonSerializer.SerializeToElement(duplicate with {ReceiveSaved=true}),JsonSerializer.SerializeToElement(legacySaved),
+            JsonSerializer.SerializeToElement<object?>(null)]);
+        var recovered=new SyncRuleStore(storage,"schedule-test");
+        Check((await recovered.Read()).SequenceEqual([live,saved]) && recovered.Skipped==5,
+            "one damaged rule disabled a healthy folder or an ambiguous approval was accepted");
+        await recovered.Save([saved]);
+        Check((await damaged.Read()).Length==6 && (await recovered.Read()).Single()==saved && recovered.Skipped==5,
+            "editing a healthy folder discarded damaged records");
+        await recovered.Save([saved,duplicate]);
+        var restart=new SyncRuleStore(storage,"schedule-test");
+        Check((await restart.Read()).SequenceEqual([saved,duplicate]) && restart.Skipped==3,
+            "explicit reconnect must replace both conflicting records");
+        await damaged.Save([JsonSerializer.SerializeToElement(duplicate),JsonSerializer.SerializeToElement(duplicate),
+            JsonSerializer.SerializeToElement(badCalendar)]);
+        Check((await restart.Read()).Length==0 && restart.Skipped==3,"automatic consent from duplicates or missing calendar");
+        File.Copy(Path.Combine(storage,"sync-schedules-schedule-test.dpapi"),Path.Combine(storage,"sync-schedules-other-profile.dpapi"));
+        try { await new SyncRuleStore(storage,"other-profile").Read(); throw new Exception("cross-profile sync approval"); }
+        catch(InvalidDataException) {}
+        Console.WriteLine("Passed: isolated malformed and duplicate sync rules, retained approvals and profile binding.");
         await syncs.Save([]);
         Check((await syncs.Read()).Length==0,"stop persists");
         Console.WriteLine("Passed: 0.7.1 compatibility, schedule roundtrip, busy retries, retained filters, chat binding and one catch-up.");

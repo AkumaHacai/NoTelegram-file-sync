@@ -5,7 +5,7 @@
     <TargetPlatformMinVersion>10.0.22000.0</TargetPlatformMinVersion>
     <RootNamespace>TfsDesktop</RootNamespace>
     <Version>0.7.6</Version>
-    <VersionSuffix>pre.1</VersionSuffix>
+    <VersionSuffix>pre.2</VersionSuffix>
     <InformationalVersion Condition="'$(VersionSuffix)' != ''">$(Version)-$(VersionSuffix)</InformationalVersion>
     <Platforms>x64;ARM64</Platforms>
     <PlatformTarget Condition="'$(Platform)'=='ARM64'">ARM64</PlatformTarget>
