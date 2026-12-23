@@ -2,6 +2,8 @@
 Неофициальный клиент для синхронизации папок с Telegram|An unofficial client for syncing folders with Telegram|برنامهٔ غیررسمی همگام‌سازی پوشه‌ها با تلگرام|用于同步文件夹的非官方 Telegram 客户端
 Войти в Telegram|Log in to Telegram|ورود به تلگرام|登录 Telegram
 Настройки|Settings|تنظیمات|设置
+Обратная связь|Send feedback|ارسال بازخورد|发送反馈
+NoTFS синхронизирует файлы через Telegram без отдельного сервера NoTFS.|NoTFS syncs files through Telegram without a separate NoTFS server.|برنامهٔ NoTFS فایل‌ها را از طریق تلگرام و بدون نیاز به سرور جداگانهٔ NoTFS همگام می‌کند.|NoTFS 通过 Telegram 同步文件，无需单独的 NoTFS 服务器。
 NoTFS использует Telegram API и получает доступ к вашим чатам. При синхронизации файлы и пути видны участникам чата. Только резервные копии шифруются перед отправкой.|NoTFS uses the Telegram API and can access your chats. Chat members can read synced files and paths. Only backups are encrypted by NoTFS before upload.|برنامهٔ NoTFS از Telegram API استفاده می‌کند و به گفتگوهایتان دسترسی دارد. اعضای گفتگو می‌توانند فایل‌های همگام‌شده و مسیرهایشان را ببینند. برنامه فقط نسخه‌های پشتیبان را پیش از ارسال رمزگذاری می‌کند.|NoTFS 使用 Telegram API，可访问你的聊天。聊天成员可以查看同步的文件及其路径。只有备份会在上传前由 NoTFS 加密。
 Назад|Back|بازگشت|返回
 Подключение Telegram|Connect to Telegram|اتصال به تلگرام|连接 Telegram

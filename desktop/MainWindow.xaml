@@ -76,6 +76,7 @@
                                 <Button x:Name="Configure" Style="{StaticResource Secondary}" Click="SettingsClick" Content="Настройки" MinHeight="46"/>
                             </StackPanel>
                             <TextBlock x:Name="EnvironmentLabel" Style="{StaticResource Detail}" FontSize="13"/>
+                            <Border x:Name="WelcomeInfo"/>
                         </StackPanel>
                         <Viewbox x:Name="Artwork" Grid.Column="1" Width="352" Height="258" IsHitTestVisible="False"
                                  AutomationProperties.AccessibilityView="Raw" FlowDirection="LeftToRight">

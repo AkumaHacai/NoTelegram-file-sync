@@ -23,12 +23,35 @@ public sealed partial class MainWindow
         }
     }
 
+    private static void CheckFeedback(UIElement? content)
+    {
+        if (content is not StackPanel info || info.Children.Count!=2 ||
+            info.Children[0] is not TextBlock { Text:"ServerLess Telegram" } service ||
+            ToolTipService.GetToolTip(service) as string!=T("NoTFS синхронизирует файлы через Telegram без отдельного сервера NoTFS.") ||
+            info.Children[1] is not HyperlinkButton link || !Equals(link.Content,T("Обратная связь")) ||
+            link.NavigateUri?.AbsoluteUri!="https://t.me/ReplyForMe_app" || !link.IsEnabled || !link.IsTabStop ||
+            link.ActualWidth<=0 || link.ActualHeight<24 || service.ActualWidth<=0)
+            throw new InvalidDataException($"Missing or incorrect Telegram feedback link in {Locale.Codes[Locale.Current]}");
+    }
+
+    private static void CheckSettingsInfo(Grid row)
+    {
+        if (row.Children.Count!=2 || row.Children[1] is not Button check ||
+            !Equals(check.Content,T("Проверить обновления")))
+            throw new InvalidDataException("Missing update button next to feedback");
+        CheckFeedback(row.Children[0]);
+        var info=(StackPanel)row.Children[0];
+        info.Measure(new Size(double.PositiveInfinity,double.PositiveInfinity));
+        if (info.DesiredSize.Width>row.ColumnDefinitions[0].ActualWidth ||
+            Math.Abs(info.ActualWidth-info.DesiredSize.Width)>1)
+            throw new InvalidDataException($"Feedback clipped or misaligned in {Locale.Codes[Locale.Current]}");
+    }
+
     private void CheckLoadingGeometry()
     {
         if (!App.Smoke || _client != null) throw new InvalidOperationException("Expected offline smoke mode");
         if (Title != "NoTFS" || WelcomeTitle.Text != Title || BrandTitle.Text != Title ||
-            BrandVersion.Text!=$"v{Updates.DisplayVersion}" || BrandVersion.FontSize>=BrandTitle.FontSize ||
-            UpdateSettingsControl(null).Content as string!=T("Проверить обновления"))
+            BrandVersion.Text!=$"v{Updates.DisplayVersion}" || BrandVersion.FontSize>=BrandTitle.FontSize)
             throw new InvalidOperationException("Inconsistent application title");
         const string installed=@"C:\Programs\NoTFS", portable=@"D:\out\TfsDesktop.exe";
         var exe=Path.Combine(installed,"TfsDesktop.exe");
@@ -1079,6 +1102,20 @@ public sealed partial class MainWindow
         if(picker.Items.Count!=2 || storage.IsPrimaryButtonEnabled) throw new InvalidDataException("Create from picker");
         if(SettingsFlyout().Content is not StackPanel settings || settings.Children.Last() is not Grid {Children.Count:2})
             throw new InvalidDataException("Settings need visible actions without scrolling");
+        // WinUI resolves native button templates only in a visual tree.
+        Grid.SetRow(settings,1);
+        PageRoot.Children.Add(settings);
+        try
+        {
+            PageRoot.UpdateLayout();
+            CheckSettingsLayout(settings);
+        }
+        finally { PageRoot.Children.Remove(settings); }
+    }
+
+    private static void CheckSettingsLayout(StackPanel settings)
+    {
+        CheckSettingsInfo((Grid)settings.Children[^2]);
         if(settings.Children[0] is not Grid header || header.Children[1] is not StackPanel tools ||
             tools.Children[0] is not Button openExplorer || !Equals(openExplorer.Content,T("Проводник…")))
             throw new InvalidDataException("Explorer settings inaccessible after login");

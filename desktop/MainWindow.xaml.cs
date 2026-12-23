@@ -875,6 +875,12 @@ public sealed partial class MainWindow : Window
             for (int language=0; language<Locale.Codes.Length; language++)
             {
                 ApplyLanguage(language,false);
+                ShowPage(Welcome);
+                PageRoot.UpdateLayout();
+                CheckFeedback(WelcomeInfo.Child);
+                ShowPage(Settings);
+                PageRoot.UpdateLayout();
+                CheckSettingsInfo((Grid)UpdateSettingsRow.Children.Single());
                 CheckManagerLayout();
             }
         }

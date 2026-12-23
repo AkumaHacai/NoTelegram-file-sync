@@ -127,6 +127,7 @@ public sealed partial class MainWindow
         Files.FlowDirection=NameHeading.FlowDirection=SizeHeading.FlowDirection=dir;
         StatusHeading.FlowDirection=DateHeading.FlowDirection=dir;
         foreach(var label in _labels) label();
+        WelcomeInfo.Child=FeedbackInfo(Orientation.Horizontal);
         UpdateSettingsRow.Children.Clear();
         UpdateSettingsRow.Children.Add(UpdateSettingsControl(null));
         RenderQueue();
