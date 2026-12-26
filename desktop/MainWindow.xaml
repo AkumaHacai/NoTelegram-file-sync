@@ -135,10 +135,19 @@
                     <Border Style="{StaticResource Panel}" Padding="22,18">
                         <StackPanel Spacing="12">
                             <TextBlock x:Name="SettingsHelp" TextWrapping="Wrap" Style="{StaticResource Detail}"/>
+                            <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12">
+                                <HyperlinkButton x:Name="ApiSite" Content="Открыть my.telegram.org" Padding="0,3" HorizontalAlignment="Left"
+                                                 NavigateUri="https://my.telegram.org/apps"/>
+                                <HyperlinkButton Grid.Column="1" x:Name="ApiHelp" Content="Помощь со входом" Padding="0,3" Click="ApiHelpClick"/>
+                            </Grid>
                             <StackPanel x:Name="InputFields" Spacing="12">
-                                <Grid ColumnDefinitions="2*,3*" ColumnSpacing="12">
-                                    <TextBox x:Name="AppId" Header="API ID" PlaceholderText="Числовой идентификатор приложения" MaxLength="10" FlowDirection="LeftToRight"/>
+                                <Grid ColumnDefinitions="2*,3*" RowDefinitions="Auto,Auto" ColumnSpacing="12">
+                                    <TextBox x:Name="AppId" Header="API ID" PlaceholderText="Только цифры" MaxLength="10" FlowDirection="LeftToRight"/>
                                     <PasswordBox Grid.Column="1" x:Name="AppHash" Header="API Hash" PlaceholderText="32 символа" MaxLength="32" PasswordRevealMode="Hidden" FlowDirection="LeftToRight"/>
+                                    <TextBlock x:Name="AppIdError" Grid.Row="1" Text="Введите число больше нуля." TextWrapping="Wrap" FontSize="13" Margin="0,4,0,0"
+                                               Visibility="Collapsed" Foreground="{ThemeResource SystemFillColorCriticalBrush}" AutomationProperties.LiveSetting="Assertive"/>
+                                    <TextBlock x:Name="AppHashError" Grid.Row="1" Grid.Column="1" Text="Введите 32 символа из цифр 0–9 и букв A–F." TextWrapping="Wrap" FontSize="13" Margin="0,4,0,0"
+                                               Visibility="Collapsed" Foreground="{ThemeResource SystemFillColorCriticalBrush}" AutomationProperties.LiveSetting="Assertive"/>
                                 </Grid>
                                 <CheckBox x:Name="Remember" Content="Запомнить API ID и API Hash для этого пользователя Windows"/>
                             </StackPanel>
@@ -366,7 +375,7 @@
                                 <StackPanel Orientation="Horizontal" Spacing="8">
                                     <FontIcon Glyph="&#xE8CB;" FontSize="15" Foreground="{ThemeResource SubtleBrush}"/>
                                     <TextBlock Text="Передачи" VerticalAlignment="Center"/>
-                                    <Grid MinWidth="22" Height="21">
+                                    <Grid x:Name="QueueBadge" MinWidth="22" Height="21">
                                         <Border Background="{ThemeResource IconBrush}" CornerRadius="10"/>
                                         <Border x:Name="QueueAccent" Background="{ThemeResource AccentFillColorDefaultBrush}" CornerRadius="10" Visibility="Collapsed"/>
                                         <TextBlock x:Name="IdleCount" Text="0" FontSize="12" FontWeight="SemiBold" HorizontalAlignment="Center" VerticalAlignment="Center"/>
@@ -374,6 +383,8 @@
                                                    Foreground="{ThemeResource TextOnAccentFillColorPrimaryBrush}" Visibility="Collapsed"
                                                    Typography.NumeralAlignment="Tabular" HorizontalAlignment="Center" VerticalAlignment="Center"/>
                                     </Grid>
+                                    <FontIcon x:Name="QueueAlert" Glyph="&#xE7BA;" FontSize="16" Width="22" Visibility="Collapsed"
+                                              Foreground="{ThemeResource SystemFillColorCriticalBrush}" AutomationProperties.AccessibilityView="Raw"/>
                                 </StackPanel>
                                 <Button.Flyout>
                                     <Flyout x:Name="QueuePopup" Placement="Bottom" ShouldConstrainToRootBounds="True"

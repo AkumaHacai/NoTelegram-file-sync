@@ -415,6 +415,16 @@ Check(sent[4].GetProperty("before").GetInt64() == 80);
 Check(sent[5].GetProperty("path").GetString() == path);
 Check(sent[6].GetProperty("id").GetInt64() == 75);
 var credentials = new Credentials("42", new string('a', 32));
+credentials.Validate();
+foreach(var bad in new [] { credentials with { Id = "0" }, credentials with { Id = "2147483648" },
+    credentials with { Id = "-1" }, credentials with { Id = "4.2" }, credentials with { Hash = "" },
+    credentials with { Hash = new string('G',32) }, credentials with { Hash = new string('f',31) } })
+{
+    Check(!bad.ValidId() || !bad.ValidHash());
+    try { bad.Validate(); throw new Exception("Invalid Telegram API credentials accepted"); }
+    catch(InvalidOperationException) { }
+}
+Check(credentials.ValidId() && credentials.ValidHash() && (credentials with { Hash = new string('F',32) }).ValidHash());
 foreach (bool test in new[] { false, true })
 {
     var config = DriveClient.Options(credentials, test);

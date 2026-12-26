@@ -7,7 +7,11 @@ NoTFS синхронизирует файлы через Telegram без отд�
 NoTFS использует Telegram API и получает доступ к вашим чатам. При синхронизации файлы и пути видны участникам чата. Только резервные копии шифруются перед отправкой.|NoTFS uses the Telegram API and can access your chats. Chat members can read synced files and paths. Only backups are encrypted by NoTFS before upload.|برنامهٔ NoTFS از Telegram API استفاده می‌کند و به گفتگوهایتان دسترسی دارد. اعضای گفتگو می‌توانند فایل‌های همگام‌شده و مسیرهایشان را ببینند. برنامه فقط نسخه‌های پشتیبان را پیش از ارسال رمزگذاری می‌کند.|NoTFS 使用 Telegram API，可访问你的聊天。聊天成员可以查看同步的文件及其路径。只有备份会在上传前由 NoTFS 加密。
 Назад|Back|بازگشت|返回
 Подключение Telegram|Connect to Telegram|اتصال به تلگرام|连接 Telegram
-Числовой идентификатор приложения|Numeric app ID|شناسهٔ عددی برنامه|应用的数字 ID
+Только цифры|Digits only|فقط رقم|仅限数字
+Открыть my.telegram.org|Open my.telegram.org|باز کردن my.telegram.org|打开 my.telegram.org
+Помощь со входом|Sign-in help|راهنمای ورود|登录帮助
+Введите число больше нуля.|Enter a number greater than zero.|عددی بزرگ‌تر از صفر وارد کنید.|请输入大于零的数字。
+Введите 32 символа из цифр 0–9 и букв A–F.|Enter 32 characters using 0–9 and A–F.|۳۲ نویسه از ارقام 0–9 و حروف A–F وارد کنید.|请输入 32 个字符，可使用数字 0–9 和字母 A–F。
 32 символа|32 characters|۳۲ نویسه|32 个字符
 Запомнить API ID и API Hash для этого пользователя Windows|Remember API ID and API Hash for this Windows user|ذخیرهٔ API ID و API Hash برای این کاربر ویندوز|为当前 Windows 用户保存 API ID 和 API Hash
 Забыть сохранённые параметры|Forget saved settings|حذف تنظیمات ذخیره‌شده|清除已保存的设置

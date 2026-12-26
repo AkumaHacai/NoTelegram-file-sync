@@ -72,7 +72,7 @@ public sealed partial class MainWindow
             _used.Remove(id);
             SaveHistory();
             RebuildSidebar();
-            Notify("Чат скрыт. Вернуть его можно через «+».",InfoBarSeverity.Informational);
+            Notify("Чат скрыт. Вернуть его можно через поиск чатов.",InfoBarSeverity.Informational);
         });
         if(e.TryGetPosition(row,out var point)) menu.ShowAt(row,new Microsoft.UI.Xaml.Controls.Primitives.FlyoutShowOptions{Position=point});
         else menu.ShowAt(row);

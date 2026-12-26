@@ -1,5 +1,16 @@
 # NoTFS changes
 
+## 0.7.6-pre.3 · Sign-in help and transfer warnings
+
+[Windows 11 preview](https://github.com/AkumaHacai/NoTelegram-file-sync/releases/tag/v0.7.6-pre.3) · [Test coverage](docs/status.md#076-pre3-preview-checks) · [Changes since pre.2](https://github.com/AkumaHacai/NoTelegram-file-sync/compare/v0.7.6-pre.2...v0.7.6-pre.3)
+
+- Open Telegram’s official application page from the sign-in form. **Sign-in help** includes an offline [guide for CIS users](docs/telegram-sign-in.ru.md) covering site access, API ID creation and connection settings in NoTFS.
+- Invalid API ID and API Hash formats now show separate messages. Focus moves to the first field that needs attention before any Telegram connection starts.
+- Failed transfers and warnings remain visible on the queue button while their entries are in the queue. An active transfer count can appear alongside the warning. The sync status has more room next to progress.
+- After hiding a chat, use chat search to restore it. The “+” menu still adds or downloads folders.
+
+Close NoTFS and install the matching MSI manually or unpack the ZIP in an empty folder. Windows packages are unsigned. Verify the SHA-256, keep independent copies and retain your recovery keys. This preview keeps the existing backup format. Actual API ID issuance and live Telegram forum transfers were outside the offline tests.
+
 ## 0.7.6-pre.2 · Recovering interrupted saves
 
 [Windows 11 preview](https://github.com/AkumaHacai/NoTelegram-file-sync/releases/tag/v0.7.6-pre.2) · [Test coverage](docs/status.md#076-pre2-preview-checks) · [Changes since pre.1](https://github.com/AkumaHacai/NoTelegram-file-sync/compare/v0.7.6-pre.1...v0.7.6-pre.2)

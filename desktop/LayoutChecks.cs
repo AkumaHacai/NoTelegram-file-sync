@@ -47,6 +47,48 @@ public sealed partial class MainWindow
             throw new InvalidDataException($"Feedback clipped or misaligned in {Locale.Codes[Locale.Current]}");
     }
 
+    private void CheckApiHelp()
+    {
+        if(!App.Smoke || _client!=null) throw new InvalidOperationException("Expected offline settings");
+        if(ApiSite.NavigateUri?.AbsoluteUri!="https://my.telegram.org/apps" ||
+            !Equals(ApiSite.Content,T("Открыть my.telegram.org")) || !Equals(ApiHelp.Content,T("Помощь со входом")) ||
+            !ApiSite.IsTabStop || !ApiHelp.IsTabStop || ApiSite.ActualWidth<1 || ApiHelp.ActualWidth<1 ||
+            Math.Max(RootBounds(ApiSite).Left,RootBounds(ApiHelp).Left)<Math.Min(RootBounds(ApiSite).Right,RootBounds(ApiHelp).Right))
+            throw new InvalidDataException("API site and help must be separate, accessible actions");
+        var dialog=ApiHelpDialog();
+        if(!Equals(dialog.Title,T(ApiHelpTitle)) || dialog.CloseButtonText!=T("Закрыть") ||
+           dialog.SecondaryButtonText!=T(CisGuideTitle) ||
+           dialog.Content is not ScrollViewer { Content:StackPanel content } || !string.IsNullOrEmpty(dialog.PrimaryButtonText))
+            throw new InvalidDataException("Local help must close without submitting credentials");
+        string HelpText() => string.Join(" ",content.Children.OfType<TextBlock>().Select(block=>block.Text));
+        var help=HelpText();
+        if(!help.Contains("my.telegram.org") || !help.Contains("API development tools") ||
+           !help.Contains(T("Продолжить вход")) || !help.Contains("WARP"))
+            throw new InvalidDataException("Missing browser instructions");
+        SetApiHelpPage(dialog,true);
+        var regional=HelpText();
+        if(!Equals(dialog.Title,T(CisGuideTitle)) || dialog.SecondaryButtonText!=T("Назад") ||
+           content.Children.Any(child=>child is not TextBlock) ||
+           new[]{"my.telegram.org","zapret","WARP","API ID","API Hash",T("Прокси"),T("Проверить")}.Any(term=>!regional.Contains(term)))
+            throw new InvalidDataException("Missing offline sign-in guide or unexpected interaction");
+        SetApiHelpPage(dialog,false);
+        if(HelpText()!=help || dialog.SecondaryButtonText!=T(CisGuideTitle) || _client!=null)
+            throw new InvalidDataException("Sign-in help did not return to the original page");
+        var valid=new Credentials("42",new string('a',32));
+        if(ValidateManual(new("","")) || AppIdError.Visibility!=Visibility.Visible || AppHashError.Visibility!=Visibility.Visible ||
+           Microsoft.UI.Xaml.Automation.AutomationProperties.GetHelpText(AppId)!=AppIdError.Text ||
+           Microsoft.UI.Xaml.Automation.AutomationProperties.GetHelpText(AppHash)!=AppHashError.Text ||
+           ValidateManual(valid with {Hash=new string('x',32)}) || AppIdError.Visibility!=Visibility.Collapsed ||
+           AppHashError.Visibility!=Visibility.Visible || ValidateManual(valid with {Id="0"}) ||
+           AppIdError.Visibility!=Visibility.Visible || AppHashError.Visibility!=Visibility.Collapsed ||
+           !ValidateManual(valid) || AppIdError.Visibility!=Visibility.Collapsed || AppHashError.Visibility!=Visibility.Collapsed ||
+           !string.IsNullOrEmpty(Microsoft.UI.Xaml.Automation.AutomationProperties.GetHelpText(AppId)) ||
+           !string.IsNullOrEmpty(Microsoft.UI.Xaml.Automation.AutomationProperties.GetHelpText(AppHash)) ||
+           Status.IsOpen || _client!=null)
+            throw new InvalidDataException("API field validation must stay local");
+        App.Record($"API help ready {Locale.Codes[Locale.Current]} {PageRoot.RequestedTheme}");
+    }
+
     private void CheckLoadingGeometry()
     {
         if (!App.Smoke || _client != null) throw new InvalidOperationException("Expected offline smoke mode");
@@ -159,6 +201,11 @@ public sealed partial class MainWindow
                 var waiting = _queueRows[1];
                 job.Report("label", 50);
                 PageRoot.UpdateLayout();
+                var caption=new TextBlock { Text=T("Версии при изменениях"), FontFamily=SyncStatus.FontFamily,
+                    FontSize=SyncStatus.FontSize, Language=PageRoot.Language };
+                caption.Measure(new Size(double.PositiveInfinity,double.PositiveInfinity));
+                if(caption.DesiredSize.Width>SyncStatus.MaxWidth)
+                    throw new InvalidDataException("Transfer hides the sync mode");
                 if(TransferSummary.ActualWidth<100 || TransferSummary.ActualHeight<1 ||
                    RootBounds(TransferSummary).Right>PageRoot.ActualWidth+1 ||
                    RootBounds(TransferSummary).Left<0 || QueueCount.Visibility!=Visibility.Visible)
@@ -189,9 +236,27 @@ public sealed partial class MainWindow
                     throw new InvalidDataException("Active row did not signal the transfer");
                 return Task.FromCanceled(job.Token);
             });
-            if(stopped.State!=TransferState.Cancelled || QueueCount.Text!="0")
+            if(stopped.State!=TransferState.Cancelled || QueueCount.Text!="0" || QueueAlert.Visibility!=Visibility.Collapsed)
                 throw new InvalidDataException("Active cancellation failed");
             _transfers.ClearFinished();
+            var failure=_transfers.Enqueue(0,"Test","failed.txt",_=>Task.FromException(new IOException("test")));
+            if(failure.State!=TransferState.Failed || QueueAlert.Visibility!=Visibility.Visible ||
+               QueueBadge.Visibility!=Visibility.Collapsed || IdleCount.Visibility!=Visibility.Collapsed)
+                throw new InvalidDataException("Failure looks like an idle queue");
+            var warning=_transfers.Enqueue(0,"Test","warning.txt",job=>
+            {
+                if(QueueAlert.Visibility!=Visibility.Visible || QueueBadge.Visibility!=Visibility.Visible ||
+                   QueueCount.Text!="1" || QueueCount.Visibility!=Visibility.Visible)
+                    throw new InvalidDataException("Pending issue hid the active count");
+                job.Warning="test";
+                return Task.CompletedTask;
+            });
+            if(warning.State!=TransferState.Warning || QueueAlert.Visibility!=Visibility.Visible ||
+               !(ToolTipService.GetToolTip(QueueButton) as string ?? "").Contains(T("Требуют внимания ({0})",2)))
+                throw new InvalidDataException("Missing warning or issue count");
+            _transfers.ClearFinished();
+            if(QueueAlert.Visibility!=Visibility.Collapsed || IdleCount.Visibility!=Visibility.Visible || QueueBadge.Visibility!=Visibility.Visible)
+                throw new InvalidDataException("Attention indicator outlived queue history");
             PageRoot.UpdateLayout();
             if (_queueRows.Count != 0 || QueueEmpty.Visibility != Visibility.Visible ||
                 !files.Equals(RootBounds(Files)) || !tabs.Equals((RootBounds(FilesTab), RootBounds(BackupsTab))))

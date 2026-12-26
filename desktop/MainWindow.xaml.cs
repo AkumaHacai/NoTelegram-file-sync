@@ -74,6 +74,8 @@ public sealed partial class MainWindow : Window
         _transfers.Changed+=RenderQueue;
         _transfers.Changed+=FinishWaits;
         _transfers.Describe=ex=>DriveClient.Display(T(ErrorMessage(ex)));
+        AppId.TextChanged+=(_,_)=>FieldError(AppId,AppIdError,false);
+        AppHash.PasswordChanged+=(_,_)=>FieldError(AppHash,AppHashError,false);
         SetupLanguage();
         SetupFolders();
     }
@@ -175,11 +177,11 @@ public sealed partial class MainWindow : Window
         bool env = Credentials.EnvironmentPair() is not null;
         bool saved = SettingsStore.HasSaved;
         EnvironmentLabel.Text = (Test ? Network + "\n" : "") + T(env ? "Параметры из окружения" :
-            saved ? "Параметры сохранены в Windows" : "Нужны API ID и API Hash");
+            saved ? "Параметры сохранены в Windows" : "Сначала укажите API ID и API Hash, затем войдите по QR-коду.");
         SettingsHelp.Text = T(env ? "Параметры API заданы в окружении." :
             saved ? "Параметры защищены Windows. Для замены удалите сохранённые." :
-            "Получите API ID и API Hash на my.telegram.org в разделе API development tools. Храните их в тайне.");
-        InputFields.Visibility = VisibleIf(!env && !saved);
+            "Скопируйте API ID и API Hash с сайта Telegram. Никому их не передавайте.");
+        ApiSite.Visibility = InputFields.Visibility = VisibleIf(!env && !saved);
         Forget.Visibility = VisibleIf(saved);
     }
 
@@ -187,6 +189,8 @@ public sealed partial class MainWindow : Window
     private void BackHome(object sender, RoutedEventArgs e)
     {
         AppId.Text = AppHash.Password = "";
+        FieldError(AppId,AppIdError,false);
+        FieldError(AppHash,AppHashError,false);
         ShowPage(Welcome);
     }
     private void NetworkChanged(object sender, RoutedEventArgs e) => UpdateSettings();
@@ -196,6 +200,78 @@ public sealed partial class MainWindow : Window
         catch { Notify("Не удалось удалить сохранённые параметры.", InfoBarSeverity.Error); }
     }
 
+    private const string ApiHelpTitle="Как получить API ID и API Hash";
+    private const string CisGuideTitle="Памятка для СНГ";
+
+    private ContentDialog ApiHelpDialog()
+    {
+        var body=new StackPanel { Spacing=10, MaxWidth=440 };
+        var dialog=FolderDialog(ApiHelpTitle,body,"");
+        dialog.CloseButtonText=T("Закрыть");
+        bool regional=false;
+        SetApiHelpPage(dialog,regional);
+        dialog.SecondaryButtonClick+=(_,args)=>
+        {
+            args.Cancel=true;
+            regional=!regional;
+            SetApiHelpPage(dialog,regional);
+        };
+        return dialog;
+    }
+
+    private static void SetApiHelpPage(ContentDialog dialog,bool regional)
+    {
+        var scroll=(ScrollViewer)dialog.Content;
+        var body=(StackPanel)scroll.Content;
+        body.Children.Clear();
+        dialog.Title=T(regional?CisGuideTitle:ApiHelpTitle);
+        dialog.SecondaryButtonText=T(regional?"Назад":CisGuideTitle);
+        void Line(string text,bool heading=false) => body.Children.Add(Note(T(text),heading));
+        if(!regional)
+        {
+            Line("1. Войдите на my.telegram.org по номеру телефона. Код придёт в Telegram. Введите его только на этом сайте.");
+            Line("2. Откройте API development tools. Если приложения ещё нет, заполните форму. Скопируйте API ID и API Hash в NoTFS.");
+            Line("3. Нажмите «Продолжить вход». Для сканирования QR-кода в Telegram на телефоне выберите «Настройки → Устройства → Подключить устройство».");
+        }
+        Line("Сайт не открывается?",true);
+        Line(regional
+            ? "Откройте my.telegram.org на телефоне через мобильный интернет. Если на ПК уже настроен zapret, проверьте доступ с ним без WARP."
+            : "Попробуйте другую сеть, например мобильный интернет. Прокси в NoTFS действует только в приложении.");
+        Line("Ошибка при создании приложения?",true);
+        Line("VPN и WARP могут помешать выдаче API ID. Если это безопасно, попробуйте подключиться напрямую.");
+        if(regional)
+        {
+            Line("Если Telegram просит подождать, повторите попытку через указанное время.");
+            Line("Данные получены, но NoTFS не подключается?",true);
+            Line("Сверьте API ID и API Hash. Убедитесь, что тестовая сеть выключена. В NoTFS выберите «Прокси → Автоматически → Проверить». Это не влияет на браузер.");
+            Line("Не отправляйте никому код входа, QR-код, API Hash и пароли.");
+        }
+        if(scroll.IsLoaded) scroll.ChangeView(null,0,null,true);
+    }
+
+    private async void ApiHelpClick(object sender,RoutedEventArgs args)
+    {
+        if(!_busy) await ApiHelpDialog().ShowAsync();
+    }
+
+    private static void FieldError(Control field,TextBlock hint,bool invalid)
+    {
+        hint.Visibility=VisibleIf(invalid);
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetHelpText(field,invalid?hint.Text:"");
+    }
+
+    private bool ValidateManual(Credentials pair)
+    {
+        bool id=pair.ValidId(), hash=pair.ValidHash();
+        FieldError(AppId,AppIdError,!id);
+        FieldError(AppHash,AppHashError,!hash);
+        if(id && hash) return true;
+        Status.IsOpen=false;
+        Control first=id?AppHash:AppId;
+        first.Focus(FocusState.Programmatic);
+        return false;
+    }
+
     private async void BeginLogin(object sender, RoutedEventArgs e)
     {
         if (_busy) return;
@@ -203,6 +279,11 @@ public sealed partial class MainWindow : Window
         bool saved = SettingsStore.HasSaved;
         bool manual = pair is null && !saved;
         if (manual && Settings.Visibility != Visibility.Visible) { ShowPage(Settings); return; }
+        if (manual)
+        {
+            pair=new Credentials(AppId.Text.Trim(),AppHash.Password.Trim());
+            if(!ValidateManual(pair)) return;
+        }
         bool remember = manual && Remember.IsChecked == true;
         LanguagePicker.IsEnabled = false;
         _busy = _authenticating = true;
@@ -217,7 +298,7 @@ public sealed partial class MainWindow : Window
         _loginCheck=check;
         try
         {
-            pair ??= saved ? await SettingsStore.ReadAsync() : new Credentials(AppId.Text.Trim(), AppHash.Password.Trim());
+            pair ??= await SettingsStore.ReadAsync();
             pair.Validate();
             var store=ConnectionStore.ForDesktop(PreferencesDirectory,Test);
             var choice=await store.Load();
@@ -881,6 +962,7 @@ public sealed partial class MainWindow : Window
                 ShowPage(Settings);
                 PageRoot.UpdateLayout();
                 CheckSettingsInfo((Grid)UpdateSettingsRow.Children.Single());
+                CheckApiHelp();
                 CheckManagerLayout();
             }
         }

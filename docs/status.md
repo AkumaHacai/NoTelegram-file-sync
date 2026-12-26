@@ -4,6 +4,14 @@
 
 [Getting started](../README.md) · [Руководство для Windows](desktop.md) · [Проверки на русском](#что-проверяли) · [Release checklist](release.md)
 
+## 0.7.6-pre.3 preview checks
+
+The local Windows x64 release run passed 315 Rust tests. Five opt-in tests were skipped. Formatting, Clippy, the offline desktop adapter suite, nested copies and the recovery fixture with an empty file and directory passed. The stable update check also covers a client displaying 0.7.6-pre.3.
+
+The WinUI smoke checks cover the sign-in URL, separate API ID and API Hash validation, screen reader help text, the [offline CIS guide](telegram-sign-in.ru.md), and returning to the first help page. The queue checks cover idle, running, cancellation, failure, warning, mixed activity and clearing completed entries. All four locales ran in light and dark themes. A separate local capture exercised the help and back buttons in the running app with synthetic input and no Telegram session.
+
+The [installer workflow](https://github.com/AkumaHacai/NoTelegram-file-sync/actions/workflows/installer.yml) checks x64 and ARM64, including replacement of pre.2 and upgrade from the previous stable release with synthetic profiles. The checks do not establish availability of my.telegram.org in any country or test real account registration. No live Telegram transfers, WARP or zapret tests were performed for this preview.
+
 ## 0.7.6-pre.2 preview checks
 
 The local Windows x64 release run passed 315 Rust tests. Five opt-in tests were skipped. The desktop suite used temporary folders and protected test journals. It covered both transient failure responses, the retry sequence with periodic scans off, edits during recovery, cancellation, editor lock files, a mass-edit pause across a journal reload, invalid and duplicate connections, and the transition from preview to stable. The retry test advanced the journal through the 1, 5 and 15 minute intervals without waiting in real time. Nested copies and the recovery sample passed.

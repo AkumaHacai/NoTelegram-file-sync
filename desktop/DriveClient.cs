@@ -15,10 +15,13 @@ internal sealed record Credentials(string Id, string Hash)
         return string.IsNullOrWhiteSpace(id) || string.IsNullOrWhiteSpace(hash) ? null : new(id, hash);
     }
 
+    internal bool ValidId() =>
+        int.TryParse(Id, NumberStyles.None, CultureInfo.InvariantCulture, out int id) && id > 0;
+    internal bool ValidHash() => Hash.Length == 32 && Hash.All(char.IsAsciiHexDigit);
+
     internal void Validate()
     {
-        if (!int.TryParse(Id, NumberStyles.None, CultureInfo.InvariantCulture, out int id) || id < 1 ||
-            Hash.Length != 32 || !Hash.All(char.IsAsciiHexDigit))
+        if (!ValidId() || !ValidHash())
             throw new InvalidOperationException("Проверьте API ID и API Hash. Нужны числовой ID и 32 шестнадцатеричных символа.");
     }
 }

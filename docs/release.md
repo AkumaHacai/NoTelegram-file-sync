@@ -30,7 +30,7 @@ Run **Check Windows installers** manually on the selected commit's branch or an 
 
 For upgrades from 0.7.3 or later, the candidate check uses the installed desktop libraries to write synthetic settings, proxy preferences and schedules before the upgrade and read them back afterwards. It uses no Telegram login.
 
-For 0.7.4 and 0.7.6 the preview and final MSI share a numeric product version. The 0.7.6-pre.2 candidate must replace pre.1 in place. The stable candidate also tests an upgrade from the latest matching preview. The workflow compares installed files with the portable ZIP, checks a synthetic profile and requires a single Windows Installer registration. Install previews manually. Starting with pre.2, the update check offers the stable release with the same numeric version.
+For 0.7.4 and 0.7.6 the preview and final MSI share a numeric product version. Each 0.7.6 preview after the first must replace its immediate predecessor in place. For pre.3 the workflow installs pre.2 first. The stable candidate tests an upgrade from the latest matching preview. The workflow compares installed files with the portable ZIP, checks a synthetic profile and requires a single Windows Installer registration. Install previews manually. Starting with pre.2, the update check offers the stable release with the same numeric version.
 
 Packages stay on the disposable runners unless the optional one-day retention setting is selected. If retained, each architecture has a separate artifact and checksum list. Verify the commit of both runs, preserve each list and compare the extracted packages before assembling a single distribution directory. Use a matching reviewed tag for final builds.
 

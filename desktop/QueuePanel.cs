@@ -69,7 +69,7 @@ public sealed partial class MainWindow
 {
     private readonly ObservableCollection<TransferRow> _queueRows = [];
     private bool _queueShowing;
-    private int _queueCount = -1, _queueLanguage = -1;
+    private int _queueCount = -1, _queueIssues = -1, _queueLanguage = -1;
 
     private void QueueOpening(object sender, object args)
     {
@@ -104,15 +104,20 @@ public sealed partial class MainWindow
     {
         var jobs = _transfers.Jobs;
         int active = jobs.Count(job => job.Active);
-        if (active != _queueCount || _queueLanguage != Locale.Current)
+        int issues = jobs.Count(job => job.State is TransferState.Failed or TransferState.Warning);
+        if (active != _queueCount || issues != _queueIssues || _queueLanguage != Locale.Current)
         {
             _queueCount = active;
+            _queueIssues = issues;
             _queueLanguage = Locale.Current;
             QueueCount.Text = active.ToString();
             QueueCount.Visibility=QueueAccent.Visibility=TransferSummary.Visibility=VisibleIf(active>0);
-            IdleCount.Visibility=VisibleIf(active==0);
-            SyncStatus.MaxWidth=active>0?136:302;
+            IdleCount.Visibility=VisibleIf(active==0 && issues==0);
+            QueueBadge.Visibility=VisibleIf(active>0 || issues==0);
+            QueueAlert.Visibility=VisibleIf(issues>0);
+            SyncStatus.MaxWidth=active>0?212:302;
             var label = T("Активные передачи ({0})", active);
+            if(issues>0) label+="\n"+T("Требуют внимания ({0})",issues);
             AutomationProperties.SetItemStatus(QueueButton, label);
             ToolTipService.SetToolTip(QueueButton, label);
         }
