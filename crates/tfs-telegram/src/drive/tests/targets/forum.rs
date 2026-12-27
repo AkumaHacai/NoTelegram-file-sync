@@ -489,7 +489,7 @@ fn restore_after_restart_reassembles_same_name_in_general_and_neighbor() -> Resu
         replies.extend(scope());
         replies.push(catalog.clone());
         let mut documents = vec![(catalog, data.as_slice())];
-        for (i, part) in bytes.chunks_exact(3).enumerate() {
+        for (i, part) in bytes.as_chunks::<3>().0.iter().enumerate() {
             let mut item = chunk(start + i as i64, n, i);
             item["content"]["document"]["file_name"] =
                 json!(multipart::chunk_name(blake3::hash(bytes), i));

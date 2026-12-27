@@ -12,6 +12,8 @@ NoTFS connects a folder on your PC to **Saved Messages**, a group you administer
 
 **[Preview 0.7.6-pre.4](https://github.com/AkumaHacai/NoTelegram-file-sync/releases/tag/v0.7.6-pre.4)** · The new settings panel keeps your edits while you open other dialogs. Clearing a search restores the full file list. Install the preview manually. [Sign-in guide for CIS users in Russian](docs/telegram-sign-in.ru.md). The downloads below are for stable 0.7.5.
 
+**Upgrading from 0.7.6-pre.1.** Once stable 0.7.6 is available, wait for transfers to finish and close NoTFS. On the [releases page](https://github.com/AkumaHacai/NoTelegram-file-sync/releases), open `v0.7.6` and run the MSI for your PC (x64 or ARM64). If you use the ZIP, extract it to a new folder. The updater in pre.1 can miss the stable release with the same version number.
+
 [Download MSI or ZIP](https://github.com/AkumaHacai/NoTelegram-file-sync/releases/latest) · [Get started](#get-started) · [Schedule](#file-versions-and-full-backups) · [Proxy](#connect-through-a-proxy) · [Restore a backup](#restore-a-backup) · [Test results](docs/status.md) · [Roadmap](ROADMAP.md)
 
 **[What’s new in 0.7.5](https://github.com/AkumaHacai/NoTelegram-file-sync/releases/tag/v0.7.5)** · Restore selected folders to a drive you choose. Temporary downloads use the same location. NoTFS can also find a working Telegram connection automatically.

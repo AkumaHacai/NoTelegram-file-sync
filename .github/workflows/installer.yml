@@ -100,7 +100,11 @@ jobs:
             $pattern = '^v' + [regex]::Escape($version) + '(?:-pre\.[1-9][0-9]*)?$'
             $preview = $releases | Where-Object { $_.isPrerelease -and $_.tagName -cmatch $pattern } |
               Sort-Object { if ($_.tagName -ceq "v$version") { 0 } else { [int]$_.tagName.Split('.')[-1] } } -Descending | Select-Object -First 1
-            if ($preview) { Save-NoTFSRelease $preview.tagName preview $version }
+            if ($version -eq '0.7.6' -and (!$older -or !$preview)) { throw 'Both upgrade sources are required for 0.7.6' }
+            if ($preview) {
+              Save-NoTFSRelease $preview.tagName preview $version
+              "EXPECTED_PREVIEW=$($preview.tagName)" >> $env:GITHUB_ENV
+            }
           }
       - name: Test portable startup, installation, upgrade and removal without an account
         run: |
@@ -110,7 +114,18 @@ jobs:
             $p = Start-Process msiexec.exe -ArgumentList "/$action `"$package`" $ui /norestart /l*v setup.log" -Wait -PassThru -WindowStyle Hidden
             if ($p.ExitCode) { Get-Content setup.log -Tail 60; throw "MSI returned $($p.ExitCode)" }
           }
+          # A per-user MSI may have no per-user Uninstall key. Count the
+          # registered products with the NoTFS UpgradeCode instead.
+          function Get-NoTFSProductCode {
+            $installer = New-Object -ComObject WindowsInstaller.Installer
+            $get = [Reflection.BindingFlags]::GetProperty
+            $products = $installer.GetType().InvokeMember('RelatedProducts', $get, $null, $installer, @('{65A320AF-50EC-49CA-9F52-E6EE7E07BC91}'))
+            $count = $products.GetType().InvokeMember('Count', $get, $null, $products, $null)
+            if ($count -ne 1) { throw "Expected a single NoTFS installation, found $count" }
+            $products.GetType().InvokeMember('Item', $get, $null, $products, @(0))
+          }
           function Confirm-NoTFSApp([string]$folder) {
+            if (!$env:TAG -and $folder -eq $app) { $null = Get-NoTFSProductCode }
             $version = [Reflection.AssemblyName]::GetAssemblyName("$folder\TfsDesktop.dll").Version.ToString(3)
             if ((Split-Path -Leaf $msi) -cne "NoTFS-$version-win-$env:ARCH.msi") { throw 'Wrong installed version' }
             $expected = if ($env:TAG) { $env:TAG } else { $env:CANDIDATE_TAG }
@@ -146,7 +161,7 @@ jobs:
             Invoke-NoTFSInstaller i $msi '/passive'
             if ($testUpgrade) {
               $newVersion = ([xml](Get-Content desktop/TfsDesktop.csproj -Raw)).Project.PropertyGroup.Version
-              dotnet run --project tools/upgrade/Upgrade.csproj -c Release --no-build -- check $app $store $newVersion
+              dotnet run --project tools/upgrade/Upgrade.csproj -c Release --no-build -- check $app $store $newVersion $oldVersion
               if ($LASTEXITCODE) { throw 'Upgrade changed the synthetic profile' }
             }
           } else { Invoke-NoTFSInstaller i }
@@ -167,18 +182,11 @@ jobs:
             if (Test-Path "$app\TfsDesktop.exe") { throw 'Clean uninstall failed' }
           }
           if (Test-Path preview/*.msi) {
-            # The per-user Uninstall registry key need not exist for an MSI.
-            # Ask Windows Installer for all products with the NoTFS UpgradeCode.
-            function Get-NoTFSProductCode {
-              $installer = New-Object -ComObject WindowsInstaller.Installer
-              $get = [Reflection.BindingFlags]::GetProperty
-              $products = $installer.GetType().InvokeMember('RelatedProducts', $get, $null, $installer, @('{65A320AF-50EC-49CA-9F52-E6EE7E07BC91}'))
-              $count = $products.GetType().InvokeMember('Count', $get, $null, $products, $null)
-              if ($count -ne 1) { throw "Expected a single NoTFS installation, found $count" }
-              $products.GetType().InvokeMember('Item', $get, $null, $products, @(0))
-            }
             Invoke-NoTFSInstaller i (Get-Item preview/*.msi).FullName
             $previewCode = Get-NoTFSProductCode
+            $source = (Get-Item "$app\TfsDesktop.dll").VersionInfo.ProductVersion.Split('+')[0]
+            if ($env:EXPECTED_PREVIEW -and "v$source" -cne $env:EXPECTED_PREVIEW) { throw 'Wrong installed preview' }
+            Write-Host "Testing $source -> $env:CANDIDATE_TAG on $env:ARCH"
             $previewVersion = [Reflection.AssemblyName]::GetAssemblyName("$app\TfsDesktop.dll").Version.ToString(3)
             $store = Join-Path $env:RUNNER_TEMP 'NoTFS-preview-settings'
             dotnet run --project tools/upgrade/Upgrade.csproj -c Release -- seed $app $store $previewVersion

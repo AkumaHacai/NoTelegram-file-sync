@@ -4,6 +4,21 @@
 
 [Getting started](../README.md) · [Руководство для Windows](desktop.md) · [Проверки на русском](#что-проверяли) · [Release checklist](release.md)
 
+## 0.7.6 candidate checks
+
+**27 December 2026 · Release pending.** The [0.7.6 acceptance plan](technical-plan.md#076) still requires live transfers in a private Telegram test group. The test client received no reply before the login timeout. No account was authorized and no messages were sent or deleted.
+
+| Check | Result | Evidence |
+| --- | --- | --- |
+| General and another topic | Passed with simulated TDLib responses | 16 tests cover explicit General ID 1, missing or mismatched receipts, changed access, scoped removal and multipart recovery. After reopening the saved topic index, two files with the same name were rebuilt from separate parts and matched their respective inputs. |
+| Live Telegram | Unverified | Send and restore the same filenames, sync parts and scheduled backup volumes. Inspect the messages in a second client. Check permission loss and interrupted removal without affecting another topic, author, archive or local file. |
+| Explorer on Windows x64 | Fixed and retested | Holding a shortcut open without delete sharing reproduced an access error during publication. A bounded retry checks ownership and leaves an occupied destination alone. Eight consecutive runs passed all 40 adapter checks. |
+| Cloud Files on NTFS | Passed | 21 native checks with local synthetic content. The pinned file remained readable with the provider disconnected. Another file was evicted and read back after reconnecting. |
+| Windows packages | Passed on x64 and ARM64 | The [first installer run](https://github.com/AkumaHacai/NoTelegram-file-sync/actions/runs/52157212999) for [205afdf](https://github.com/AkumaHacai/NoTelegram-file-sync/commit/205afdfaa21956f1fbe158e69724909aec866b3e) checked 471 files per architecture, ZIP startup, MSI install, upgrades and removal. A second process recreated a missing shortcut and the Windows Shell opened it through the registered namespace. |
+| UI and local recovery | Passed on Windows 11 Home x64, build 26300 | WinUI checked four languages in both themes. A separate instrumented build passed 11 Russian WinApp scenarios per theme. An archive over 8 GiB restored from five parts and from three parts at the two size limits. SQL Server LocalDB restored a committed transaction with both rows and the expected total. |
+
+The [candidate checks](https://github.com/AkumaHacai/NoTelegram-file-sync/actions/workflows/ci.yml?query=branch%3Acodex%2F0.7.6-rc-checks) and [installer runs](https://github.com/AkumaHacai/NoTelegram-file-sync/actions/workflows/installer.yml?query=branch%3Acodex%2F0.7.6-rc-checks) record the exact revision for each attempt. The first CI run flagged a Clippy warning in the new test. The next revision uses fixed-size array chunks and extends the upgrade checks to recovery paths, topic bindings and paused edits.
+
 ## 0.7.6-pre.4 preview checks
 
 The local Windows x64 run passed 315 Rust tests, formatting and Clippy. Five opt-in Rust tests were skipped. The desktop adapter suite, nested copy check and recovery fixture passed. The update tests cover the transition from pre.4 to stable 0.7.6.
