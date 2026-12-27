@@ -192,8 +192,6 @@ public sealed partial class MainWindow
             _recentPages.Remove(target.PhysicalId);
             if(_destination.Id==target.Id || _destination.Id==target.PhysicalId)
             {
-                _listingVersion++;
-                _readingPage=false;
                 Files.SelectedItem=null;
                 ClearListing();
                 RequestReload(_destination.Id);

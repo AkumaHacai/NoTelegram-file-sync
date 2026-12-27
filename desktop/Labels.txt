@@ -2,15 +2,14 @@
 Неофициальный клиент для синхронизации папок с Telegram|An unofficial client for syncing folders with Telegram|برنامهٔ غیررسمی همگام‌سازی پوشه‌ها با تلگرام|用于同步文件夹的非官方 Telegram 客户端
 Войти в Telegram|Log in to Telegram|ورود به تلگرام|登录 Telegram
 Настройки|Settings|تنظیمات|设置
-Обратная связь|Send feedback|ارسال بازخورد|发送反馈
-NoTFS синхронизирует файлы через Telegram без отдельного сервера NoTFS.|NoTFS syncs files through Telegram without a separate NoTFS server.|برنامهٔ NoTFS فایل‌ها را از طریق تلگرام و بدون نیاز به سرور جداگانهٔ NoTFS همگام می‌کند.|NoTFS 通过 Telegram 同步文件，无需单独的 NoTFS 服务器。
+Telegram-бот обратной связи|Telegram feedback bot|ربات بازخورد تلگرام|Telegram 反馈机器人
 NoTFS использует Telegram API и получает доступ к вашим чатам. При синхронизации файлы и пути видны участникам чата. Только резервные копии шифруются перед отправкой.|NoTFS uses the Telegram API and can access your chats. Chat members can read synced files and paths. Only backups are encrypted by NoTFS before upload.|برنامهٔ NoTFS از Telegram API استفاده می‌کند و به گفتگوهایتان دسترسی دارد. اعضای گفتگو می‌توانند فایل‌های همگام‌شده و مسیرهایشان را ببینند. برنامه فقط نسخه‌های پشتیبان را پیش از ارسال رمزگذاری می‌کند.|NoTFS 使用 Telegram API，可访问你的聊天。聊天成员可以查看同步的文件及其路径。只有备份会在上传前由 NoTFS 加密。
 Назад|Back|بازگشت|返回
 Подключение Telegram|Connect to Telegram|اتصال به تلگرام|连接 Telegram
 Только цифры|Digits only|فقط رقم|仅限数字
 Открыть my.telegram.org|Open my.telegram.org|باز کردن my.telegram.org|打开 my.telegram.org
 Помощь со входом|Sign-in help|راهنمای ورود|登录帮助
-Введите число больше нуля.|Enter a number greater than zero.|عددی بزرگ‌تر از صفر وارد کنید.|请输入大于零的数字。
+Введите число от 1 до 2147483647.|Enter a number between 1 and 2147483647.|عددی بین 1 و 2147483647 وارد کنید.|请输入 1 到 2147483647 之间的整数。
 Введите 32 символа из цифр 0–9 и букв A–F.|Enter 32 characters using 0–9 and A–F.|۳۲ نویسه از ارقام 0–9 و حروف A–F وارد کنید.|请输入 32 个字符，可使用数字 0–9 和字母 A–F。
 32 символа|32 characters|۳۲ نویسه|32 个字符
 Запомнить API ID и API Hash для этого пользователя Windows|Remember API ID and API Hash for this Windows user|ذخیرهٔ API ID و API Hash برای این کاربر ویندوز|为当前 Windows 用户保存 API ID 和 API Hash

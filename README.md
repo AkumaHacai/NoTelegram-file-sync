@@ -6,13 +6,11 @@
 
 NoTFS connects a folder on your PC to **Saved Messages**, a group you administer or a private channel you manage. Sync changes on weekdays, make an encrypted backup every evening or open files on demand in File Explorer.
 
-NoTFS uses **ServerLess Telegram**. Sync and backups use the Telegram API without a separate NoTFS server.
-
-[Send feedback on Telegram — @ReplyForMe_app](https://t.me/ReplyForMe_app)
+[Telegram feedback bot](https://t.me/ReplyForMe_app)
 
 **Windows 11 x64 and ARM64 · NoTFS 0.7.5 · Apache-2.0**
 
-**[Preview 0.7.6-pre.3](https://github.com/AkumaHacai/NoTelegram-file-sync/releases/tag/v0.7.6-pre.3)** · Install manually for sign-in help and visible transfer warnings. [Sign-in guide for CIS users in Russian](docs/telegram-sign-in.ru.md). The downloads below are for stable 0.7.5.
+**[Preview 0.7.6-pre.4](https://github.com/AkumaHacai/NoTelegram-file-sync/releases/tag/v0.7.6-pre.4)** · The new settings panel keeps your edits while you open other dialogs. Clearing a search restores the full file list. Install the preview manually. [Sign-in guide for CIS users in Russian](docs/telegram-sign-in.ru.md). The downloads below are for stable 0.7.5.
 
 [Download MSI or ZIP](https://github.com/AkumaHacai/NoTelegram-file-sync/releases/latest) · [Get started](#get-started) · [Schedule](#file-versions-and-full-backups) · [Proxy](#connect-through-a-proxy) · [Restore a backup](#restore-a-backup) · [Test results](docs/status.md) · [Roadmap](ROADMAP.md)
 
@@ -73,6 +71,8 @@ NoTFS checks `telegram.org` directly. If needed, it tries the enabled manual Win
 Windows protects the saved settings for your user account. NoTFS leaves Telegram Desktop and Windows network settings unchanged. [How connection data is stored](PRIVACY.md#telegram-connection-settings)
 
 ## Choose how to use a folder
+
+NoTFS uses **ServerLess Telegram**. Sync and backups use the Telegram API without a separate NoTFS server.
 
 | Goal | Command | What happens |
 | --- | --- | --- |

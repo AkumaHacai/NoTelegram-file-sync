@@ -4,6 +4,16 @@
 
 [Getting started](../README.md) · [Руководство для Windows](desktop.md) · [Проверки на русском](#что-проверяли) · [Release checklist](release.md)
 
+## 0.7.6-pre.4 preview checks
+
+The local Windows x64 run passed 315 Rust tests, formatting and Clippy. Five opt-in Rust tests were skipped. The desktop adapter suite, nested copy check and recovery fixture passed. The update tests cover the transition from pre.4 to stable 0.7.6.
+
+The WinUI startup test checks all four languages in both themes, including button alignment, accessible settings controls, the feedback link, the API ID range and the explanation of which credentials are active. It also delays a search response while clearing the query, with and without another operation in progress. The settings test checks that opening file settings and joining a pending update check preserve the draft. Cancel leaves the saved choices unchanged.
+
+A separate instrumented x64 build ran on a private Windows desktop. Microsoft WinApp CLI checked 11 scenarios in Russian with both light and dark main windows. In the dark run the CLI toggled tips, opened file settings, invoked the child dialog’s Cancel button and verified the pending value before cancelling the parent. The test used synthetic files and no Telegram account.
+
+The [installer workflow](https://github.com/AkumaHacai/NoTelegram-file-sync/actions/workflows/installer.yml) checks x64 and ARM64, including replacement of pre.3 and upgrade from stable 0.7.5 with synthetic profiles. Live Telegram transfers and account registration were outside these checks.
+
 ## 0.7.6-pre.3 preview checks
 
 The local Windows x64 release run passed 315 Rust tests. Five opt-in tests were skipped. Formatting, Clippy, the offline desktop adapter suite, nested copies and the recovery fixture with an empty file and directory passed. The stable update check also covers a client displaying 0.7.6-pre.3.
@@ -182,6 +192,8 @@ dotnet run --project desktop/tests/AdapterSmoke.csproj -c Release -- --database-
 ```
 
 ## Что проверяли
+
+В [0.7.6-pre.4](#076-pre4-preview-checks) проверили настройки на четырёх языках в светлой и тёмной темах. WinApp подтвердил, что после закрытия «Работы с файлами» черновик остаётся в настройках, а «Отмена» сохраняет прежние значения. Отдельно проверили очистку поиска до получения ответа, в том числе во время другой операции. Для этих проверок использовали тестовые данные без входа в Telegram.
 
 **Версия 0.7.5.** На Windows 11 x64 провели [проверку автоподбора и обновлений](#automatic-connection-and-update-checks). Напрямую сайт не ответил, системный прокси не получил ответ Telegram. NoTFS выбрал TG WS Proxy, подключился к сохранённому аккаунту и повторно проверил связь. Во время поиска с GitHub загрузили и проверили установщик 0.7.4 без запуска.
 

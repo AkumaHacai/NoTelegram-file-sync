@@ -85,6 +85,7 @@ internal static class UpdateTest
         Check(final.IsNewerThan(current,"0.7.6-pre.1"));
         Check(final.IsNewerThan(current,"0.7.6-pre.2"));
         Check(final.IsNewerThan(current,"0.7.6-pre.3"));
+        Check(final.IsNewerThan(current,"0.7.6-pre.4"));
         Check(!final.IsNewerThan(current,"0.7.6"));
         Check(!final.IsNewerThan(current,"0.7.5-pre.1"));
         Check(!new AppRelease(new(0,7,5),null).IsNewerThan(current,"0.7.6-pre.1"));

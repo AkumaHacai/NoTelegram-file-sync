@@ -1,5 +1,16 @@
 # NoTFS changes
 
+## 0.7.6-pre.4 · Settings and file search
+
+[Windows 11 preview](https://github.com/AkumaHacai/NoTelegram-file-sync/releases/tag/v0.7.6-pre.4) · [Test coverage](docs/status.md#076-pre4-preview-checks) · [Changes since pre.3](https://github.com/AkumaHacai/NoTelegram-file-sync/compare/v0.7.6-pre.3...v0.7.6-pre.4)
+
+- Settings commands now line up in two columns. **Apply** is highlighted and the [Telegram feedback bot](https://t.me/ReplyForMe_app) has its own link below the buttons.
+- Language, tips and key storage choices stay in the settings panel when you return from a child dialog. **Apply** saves these choices and **Cancel** discards them. If a startup update check is still running, a manual check waits for its result.
+- Clearing file search restores the unfiltered list even if a previous request finishes late or another operation is busy.
+- The sign-in form shows the valid API ID range. When both environment variables and Windows settings exist, it explains which credentials are in use and what the remove button clears.
+
+Close NoTFS and install the matching MSI manually or unpack the ZIP in an empty folder. Windows packages are unsigned. Check the SHA-256, keep independent copies and retain your recovery keys. The backup format is unchanged. This preview was tested with synthetic data without a live Telegram session.
+
 ## 0.7.6-pre.3 · Sign-in help and transfer warnings
 
 [Windows 11 preview](https://github.com/AkumaHacai/NoTelegram-file-sync/releases/tag/v0.7.6-pre.3) · [Test coverage](docs/status.md#076-pre3-preview-checks) · [Changes since pre.2](https://github.com/AkumaHacai/NoTelegram-file-sync/compare/v0.7.6-pre.2...v0.7.6-pre.3)

@@ -48,7 +48,7 @@ public sealed partial class MainWindow
             {
                 panel.Children.Add(Note(owner.FolderStatus(backupItem),true));
                 panel.Children.Add(Note(owner.Paused(backupItem) ? owner.PauseReason(backupItem) : owner.DueText(backup!.DueAt)));
-                panel.Children.Add(CommandPair(Configure,Disable));
+                panel.Children.Add(ControlPair(Configure,Disable));
             }
             else panel.Children.Add(Configure);
             Dialog=owner.FolderDialog(FolderSettingsTitle,panel,paused?"Возобновить":"Применить");

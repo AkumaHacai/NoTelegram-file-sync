@@ -11,7 +11,7 @@ public sealed partial class MainWindow
         internal DateTimeOffset? Due=>Sync?.DueAt??Backup?.DueAt;
     }
 
-    private static Grid CommandPair(Button first,Button second)
+    private static Grid ControlPair(FrameworkElement first,FrameworkElement second)
     {
         var grid=new Grid{ColumnSpacing=8};
         grid.ColumnDefinitions.Add(new ColumnDefinition());

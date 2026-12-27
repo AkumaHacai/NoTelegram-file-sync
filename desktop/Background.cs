@@ -8,7 +8,15 @@ public sealed partial class MainWindow
     private readonly TransferQueue _transfers=new();
     private readonly Dictionary<long,Listing> _recentPages=[];
     private long _listingVersion;
-    private bool _readingPage;
+    // The visible list still belongs to _query until the new request finishes.
+    private string? _readingQuery;
+    private string RequestedQuery=>_readingQuery??_query;
+
+    private void InvalidateListing()
+    {
+        _listingVersion++;
+        _readingQuery=null;
+    }
 
     private TaskCompletionSource? _dialogReady;
     private async Task WaitForDialog(CancellationToken token)
@@ -57,6 +65,7 @@ public sealed partial class MainWindow
 
     private void BrowseChat(Target target)
     {
+        InvalidateListing();
         ResetComparison();
         ResetCloudView();
         _destination=target;
@@ -85,7 +94,7 @@ public sealed partial class MainWindow
     {
         // Detach UI refreshes from the finishing job's cancellation scope.
         using(ExecutionContext.SuppressFlow())
-            DispatcherQueue.TryEnqueue(()=>{ if(_session!=null && _destination.Id==id) _=BrowsePage(false,_query,paths:paths,preserve:true); });
+            DispatcherQueue.TryEnqueue(()=>{ if(_session!=null && _destination.Id==id) _=BrowsePage(false,RequestedQuery,paths:paths,preserve:true); });
     }
 
     private async Task BrowsePage(bool append,string query,bool refresh=false,string[]? paths=null,bool preserve=false)
@@ -96,10 +105,16 @@ public sealed partial class MainWindow
         bool Current()=>version==_listingVersion && client==_client && _session!=null && target.Id==_destination.Id;
         preserve=(preserve || refresh) && !append && query==_query && _visibleChat==target.Id && _files.Count>0;
         var prior=preserve?_files.ToArray():Array.Empty<DriveFile>();
-        _readingPage=true;
+        _readingQuery=query;
         if(_files.Count==0) Empty.Text=T("Загружаем список документов…");
         try
         {
+            // Supersede a stale request immediately, even while Run owns the adapter.
+            if(_busy && !_authenticating)
+            {
+                await WaitForDialog(CancellationToken.None);
+                if(!Current() || _stopping) return;
+            }
             var page=await ReadPage(target.Id,append?_next:null,query);
             if(!Current()) return;
             var first=page;
@@ -130,7 +145,7 @@ public sealed partial class MainWindow
         }
         finally
         {
-            if(Current()) _readingPage=false;
+            if(version==_listingVersion) _readingQuery=null;
         }
     }
 

@@ -1,5 +1,9 @@
 using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Automation;
+using Microsoft.UI.Xaml.Automation.Peers;
+using Microsoft.UI.Xaml.Automation.Provider;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Media;
 using Windows.Foundation;
 
 namespace TfsDesktop;
@@ -23,15 +27,67 @@ public sealed partial class MainWindow
         }
     }
 
-    private static void CheckFeedback(UIElement? content)
+    private sealed class DelayedSearch : TextReader
     {
-        if (content is not StackPanel info || info.Children.Count!=2 ||
-            info.Children[0] is not TextBlock { Text:"ServerLess Telegram" } service ||
-            ToolTipService.GetToolTip(service) as string!=T("NoTFS синхронизирует файлы через Telegram без отдельного сервера NoTFS.") ||
-            info.Children[1] is not HyperlinkButton link || !Equals(link.Content,T("Обратная связь")) ||
+        internal readonly TaskCompletionSource<string?> Reply=new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public override Task<string?> ReadLineAsync()=>!Reply.Task.IsCompleted ? Reply.Task :
+            Task.FromResult<string?>("""{"ok":true,"files":[{"id":91,"name":"report.pdf","size":1000,"date":100000},{"id":92,"name":"notes.txt","size":12,"date":100000}],"next":null}""");
+    }
+
+    private async Task CheckClearSearch(bool busy)
+    {
+        if(!App.Smoke || _client!=null || _session!=null) throw new InvalidOperationException("Expected offline search");
+        var delayed=new DelayedSearch();
+        using var limit=new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        using var log=new StringWriter();
+        var gate=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        _client=new DriveClient(delayed,log);
+        _session=new(42,1_990_000_000);
+        try
+        {
+            Search.Text="report";
+            var search=BrowsePage(false,Search.Text);
+            var operation=busy ? Run("Обновляем список…",()=>gate.Task) : Task.CompletedTask;
+            var cleared=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            void Clear(object sender,TextChangedEventArgs args) { if(Search.Text=="") cleared.TrySetResult(); }
+            Search.TextChanged+=Clear;
+            try
+            {
+                Search.Text="";
+                await cleared.Task.WaitAsync(limit.Token);
+            }
+            finally { Search.TextChanged-=Clear; }
+            delayed.Reply.SetResult("""{"ok":true,"files":[{"id":91,"name":"report.pdf","size":1000,"date":100000}],"next":null}""");
+            await search.WaitAsync(limit.Token);
+            if(busy && (_query!="" || log.ToString().Count(c=>c=='\n')!=1))
+                throw new InvalidDataException("A stale search committed or a reload interrupted a foreground operation");
+            gate.SetResult();
+            await operation.WaitAsync(limit.Token);
+            while(_readingQuery!=null) await Task.Delay(10,limit.Token);
+            if(_query!="" || Search.Text!="" || Files.Items.Count!=2 || Files.Items[1] is not DriveFile { Id:92 } ||
+                log.ToString().Count(c=>c=='\n')!=2)
+                throw new InvalidDataException("A late search response replaced the full chat after clearing the input");
+            App.Record($"Offline search clear with a pending response ready, busy={busy}");
+        }
+        finally
+        {
+            gate.TrySetResult();
+            _client.Dispose();
+            _client=null;
+            _session=null;
+        }
+    }
+
+    private static HyperlinkButton CheckFeedback(UIElement? content)
+    {
+        if (content is not HyperlinkButton link || link.ContentTemplate==null || link.Content is not string title ||
+            title!=T("Telegram-бот обратной связи") || AutomationProperties.GetName(link)!=title ||
+            ToolTipService.GetToolTip(link) as string!="@ReplyForMe_app" ||
+            AutomationProperties.GetHelpText(link)!="@ReplyForMe_app" ||
             link.NavigateUri?.AbsoluteUri!="https://t.me/ReplyForMe_app" || !link.IsEnabled || !link.IsTabStop ||
-            link.ActualWidth<=0 || link.ActualHeight<24 || service.ActualWidth<=0)
+            link.ActualWidth<=0 || link.ActualHeight<32)
             throw new InvalidDataException($"Missing or incorrect Telegram feedback link in {Locale.Codes[Locale.Current]}");
+        return link;
     }
 
     private static void CheckSettingsInfo(Grid row)
@@ -39,17 +95,35 @@ public sealed partial class MainWindow
         if (row.Children.Count!=2 || row.Children[1] is not Button check ||
             !Equals(check.Content,T("Проверить обновления")))
             throw new InvalidDataException("Missing update button next to feedback");
-        CheckFeedback(row.Children[0]);
-        var info=(StackPanel)row.Children[0];
-        info.Measure(new Size(double.PositiveInfinity,double.PositiveInfinity));
-        if (info.DesiredSize.Width>row.ColumnDefinitions[0].ActualWidth ||
-            Math.Abs(info.ActualWidth-info.DesiredSize.Width)>1)
+        var link=CheckFeedback(row.Children[0]);
+        link.Measure(new Size(double.PositiveInfinity,double.PositiveInfinity));
+        if (Math.Abs(link.ActualWidth-link.DesiredSize.Width)>1 || check.ActualWidth<=0 ||
+            link.ActualWidth+check.ActualWidth+row.ColumnSpacing>row.ActualWidth+1 ||
+            Grid.GetColumn(link)==Grid.GetColumn(check))
             throw new InvalidDataException($"Feedback clipped or misaligned in {Locale.Codes[Locale.Current]}");
+        App.Record($"Feedback ready {Locale.Codes[Locale.Current]} {row.ActualWidth}: {link.ActualWidth} x {link.ActualHeight}");
     }
 
     private void CheckApiHelp()
     {
         if(!App.Smoke || _client!=null) throw new InvalidOperationException("Expected offline settings");
+        ShowCredentialSource(env:true,saved:true);
+        if(InputFields.Visibility!=Visibility.Collapsed || Forget.Visibility!=Visibility.Visible ||
+            EnvironmentLabel.Text!=T("Параметры из окружения") || !Locale.Known(EnvironmentAndSavedHelp) ||
+            SettingsHelp.Text!=T(EnvironmentAndSavedHelp))
+            throw new InvalidDataException("Forgetting Windows credentials must not imply removing environment settings");
+        ShowCredentialSource(env:true,saved:false);
+        if(InputFields.Visibility!=Visibility.Collapsed || Forget.Visibility!=Visibility.Collapsed ||
+            SettingsHelp.Text!=T("Параметры API заданы в окружении."))
+            throw new InvalidDataException("Environment overrides manual sign-in");
+        ShowCredentialSource(env:false,saved:true);
+        if(InputFields.Visibility!=Visibility.Collapsed || Forget.Visibility!=Visibility.Visible ||
+            EnvironmentLabel.Text!=T("Параметры сохранены в Windows"))
+            throw new InvalidDataException("Missing saved credentials action");
+        ShowCredentialSource(env:false,saved:false);
+        PageRoot.UpdateLayout();
+        if(InputFields.Visibility!=Visibility.Visible || ApiSite.Visibility!=Visibility.Visible || Forget.Visibility!=Visibility.Collapsed)
+            throw new InvalidDataException("Manual sign-in must be available without credentials");
         if(ApiSite.NavigateUri?.AbsoluteUri!="https://my.telegram.org/apps" ||
             !Equals(ApiSite.Content,T("Открыть my.telegram.org")) || !Equals(ApiHelp.Content,T("Помощь со входом")) ||
             !ApiSite.IsTabStop || !ApiHelp.IsTabStop || ApiSite.ActualWidth<1 || ApiHelp.ActualWidth<1 ||
@@ -81,6 +155,8 @@ public sealed partial class MainWindow
            ValidateManual(valid with {Hash=new string('x',32)}) || AppIdError.Visibility!=Visibility.Collapsed ||
            AppHashError.Visibility!=Visibility.Visible || ValidateManual(valid with {Id="0"}) ||
            AppIdError.Visibility!=Visibility.Visible || AppHashError.Visibility!=Visibility.Collapsed ||
+           ValidateManual(valid with {Id="2147483648"}) || !AppIdError.Text.Contains("2147483647") ||
+           AutomationProperties.GetHelpText(AppId)!=AppIdError.Text || !ValidateManual(valid with {Id="2147483647"}) ||
            !ValidateManual(valid) || AppIdError.Visibility!=Visibility.Collapsed || AppHashError.Visibility!=Visibility.Collapsed ||
            !string.IsNullOrEmpty(Microsoft.UI.Xaml.Automation.AutomationProperties.GetHelpText(AppId)) ||
            !string.IsNullOrEmpty(Microsoft.UI.Xaml.Automation.AutomationProperties.GetHelpText(AppHash)) ||
@@ -1293,7 +1369,7 @@ public sealed partial class MainWindow
         picker=new ComboBox();
         storage=StorageDialog(null,[],picker,new TextBox(),new CheckBox());
         if(picker.Items.Count!=2 || storage.IsPrimaryButtonEnabled) throw new InvalidDataException("Create from picker");
-        if(SettingsFlyout().Content is not StackPanel settings || settings.Children.Last() is not Grid {Children.Count:2})
+        if(SettingsFlyout().Content is not StackPanel settings || settings.Children[^2] is not Grid {Children.Count:2})
             throw new InvalidDataException("Settings need visible actions without scrolling");
         // WinUI resolves native button templates only in a visual tree.
         Grid.SetRow(settings,1);
@@ -1308,23 +1384,103 @@ public sealed partial class MainWindow
 
     private static void CheckSettingsLayout(StackPanel settings)
     {
-        CheckSettingsInfo((Grid)settings.Children[^2]);
-        if(settings.Children[0] is not Grid header || header.Children[1] is not StackPanel tools ||
-            tools.Children[0] is not Button openExplorer || !Equals(openExplorer.Content,T("Проводник…")))
-            throw new InvalidDataException("Explorer settings inaccessible after login");
-        header.Measure(new Size(368,double.PositiveInfinity));
-        header.Arrange(new Rect(0,0,368,header.DesiredSize.Height));
-        if(header.ColumnDefinitions[0].ActualWidth<80 || header.DesiredSize.Height>48)
-            throw new InvalidDataException($"Settings title overflow {header.DesiredSize} {Locale.Codes[Locale.Current]}");
+        var link=CheckFeedback(settings.Children.Last());
+        var rows=settings.Children.OfType<Grid>().ToArray();
+        var buttons=rows.SelectMany(row=>row.Children.OfType<Button>()).ToArray();
+        string[] labels=[CheckUpdatesTitle,"Работа с файлами…",FoldersTitle,"Проводник…","Прокси","Применить","Отмена"];
+        if(rows.Length!=5 || !buttons.Select(b=>b.Content).SequenceEqual(labels.Select(label=>T(label))))
+            throw new InvalidDataException("Missing or misplaced settings commands");
+        string[] ids=["SettingsUpdates","SettingsLanguage","SettingsTips","SettingsKeyStorage","SettingsFiles",
+            "SettingsFolders","SettingsExplorer","SettingsProxy","SettingsApply","SettingsCancel","SettingsFeedback"];
+        var commands=rows.SelectMany(row=>row.Children.OfType<Control>()).Concat(settings.Children.OfType<Control>());
+        if(!commands.Select(c=>AutomationProperties.GetAutomationId(c)).Order().SequenceEqual(ids.Order()))
+            throw new InvalidDataException("Missing, duplicate or localized settings automation ID");
+        Rect Bounds(FrameworkElement element)=>element.TransformToVisual(settings).TransformBounds(
+            new Rect(0,0,element.ActualWidth,element.ActualHeight));
+        var width=(settings.ActualWidth-8)/2;
+        foreach(var row in rows)
+        {
+            var cells=row.Children.Cast<FrameworkElement>().Select(Bounds).OrderBy(r=>r.Left).ToArray();
+            if(cells.Length!=2 || Math.Abs(cells[0].Left)>1 || Math.Abs(cells[1].Left-width-8)>1 ||
+                cells.Any(r=>r.Width<1 || r.Width>width+1) || row.ActualHeight>48 ||
+                row.Children.OfType<Button>().Any(b=>Math.Abs(b.ActualWidth-width)>1))
+                throw new InvalidDataException($"Uneven settings columns in {Locale.Codes[Locale.Current]}");
+        }
+        var footer=Bounds(link);
+        link.Measure(new Size(double.PositiveInfinity,double.PositiveInfinity));
+        if(Math.Abs(footer.Left+footer.Right-settings.ActualWidth)>2 || footer.Width+1<link.DesiredSize.Width ||
+            footer.Top<Bounds(rows[^1]).Bottom)
+            throw new InvalidDataException($"Feedback must be centered below the buttons in {Locale.Codes[Locale.Current]}");
         var mode=settings.Children.OfType<ComboBox>().Last();
+        var actionsTop=Bounds(rows[^1]).Top;
         foreach(var index in Enumerable.Range(0,Modes.Length))
         {
             mode.SelectedIndex=index;
-            settings.Measure(new Size(368,double.PositiveInfinity));
-            if(settings.DesiredSize.Height>460 || !settings.Children.OfType<TextBlock>().Any(t=>t.Text.Contains(ModeDescription(Modes[index]))))
+            settings.UpdateLayout();
+            settings.Measure(new Size(settings.Width,double.PositiveInfinity));
+            if(Math.Abs(Bounds(rows[^1]).Top-actionsTop)>1 || settings.DesiredSize.Height>460 ||
+                !settings.Children.OfType<TextBlock>().Any(t=>t.Text.Contains(ModeDescription(Modes[index]))))
                 throw new InvalidDataException($"Settings overflow or missing description {settings.DesiredSize}");
         }
         App.Record($"Folder commands and settings ready {Locale.Codes[Locale.Current]} {settings.DesiredSize.Height}");
+    }
+
+    private async Task CheckSettingsDraft()
+    {
+        if(!App.Smoke || _client!=null) throw new InvalidOperationException("Expected offline settings");
+        using var limit=new CancellationTokenSource(TimeSpan.FromSeconds(8));
+        var saved=(_keyMode,_showTips,Locale.Current);
+        var popup=SettingsFlyout();
+        var panel=(StackPanel)popup.Content;
+        var controls=panel.Children.OfType<Grid>().SelectMany(row=>row.Children.OfType<Control>())
+            .Concat(panel.Children.OfType<Control>()).ToDictionary(c=>AutomationProperties.GetAutomationId(c));
+        var language=(ComboBox)controls["SettingsLanguage"];
+        var tips=(CheckBox)controls["SettingsTips"];
+        var mode=(ComboBox)controls["SettingsKeyStorage"];
+        void Invoke(string id)
+        {
+            if(FrameworkElementAutomationPeer.CreatePeerForElement(controls[id])?.GetPattern(PatternInterface.Invoke)
+                is not IInvokeProvider action) throw new InvalidDataException($"Cannot invoke {id}");
+            action.Invoke();
+        }
+        int opened=0,closed=0;
+        popup.Opened+=(_,_)=>opened++;
+        popup.Closed+=(_,_)=>closed++;
+        popup.ShowAt(ManagerSettings);
+        while(opened==0) await Task.Delay(10,limit.Token);
+        int nextLanguage=(Locale.Current+1)%Locale.Codes.Length;
+        bool nextTips=!_showTips;
+        language.SelectedIndex=nextLanguage;
+        mode.SelectedIndex=2;
+        tips.IsChecked=nextTips;
+        void CheckDraft(string source)
+        {
+            if(!popup.IsOpen || !panel.IsLoaded || language.SelectedIndex!=nextLanguage ||
+                mode.SelectedIndex!=2 || tips.IsChecked!=nextTips || (_keyMode,_showTips,Locale.Current)!=saved)
+                throw new InvalidDataException($"Settings draft lost or committed after {source}");
+        }
+        Invoke("SettingsFiles");
+        ContentDialog? Child()=>VisualTreeHelper.GetOpenPopupsForXamlRoot(PageRoot.XamlRoot)
+            .Select(p=>p.Child).OfType<ContentDialog>().FirstOrDefault();
+        ContentDialog? child;
+        while((child=Child()) is not { IsLoaded:true }) await Task.Delay(10,limit.Token);
+        child.Hide();
+        while(opened<2) await Task.Delay(10,limit.Token);
+        CheckDraft("file settings");
+        var checking=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        _updateCheck=checking.Task;
+        Invoke("SettingsUpdates");
+        while(closed<2) await Task.Delay(10,limit.Token);
+        if(popup.IsOpen || opened!=2 || CheckUpdates(manual:true)!=checking.Task)
+            throw new InvalidDataException("Settings blocked an update check already in progress");
+        checking.SetResult();
+        while(opened<3) await Task.Delay(10,limit.Token);
+        CheckDraft("update check");
+        Invoke("SettingsCancel");
+        while(closed<3) await Task.Delay(10,limit.Token);
+        if((_keyMode,_showTips,Locale.Current)!=saved)
+            throw new InvalidDataException("Cancel committed the settings draft");
+        App.Record("Offline settings draft survived file and update dialogs and was cancelled");
     }
 
     // Measure rendered template content, including the native ListViewItem insets.

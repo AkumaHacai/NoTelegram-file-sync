@@ -172,13 +172,16 @@ public sealed partial class MainWindow : Window
         }
     }
 
-    private void UpdateSettings()
+    private const string EnvironmentAndSavedHelp="Для входа используются переменные окружения. Кнопка ниже удалит только данные, сохранённые в Windows.";
+
+    private void UpdateSettings() => ShowCredentialSource(Credentials.EnvironmentPair() is not null, SettingsStore.HasSaved);
+
+    private void ShowCredentialSource(bool env,bool saved)
     {
-        bool env = Credentials.EnvironmentPair() is not null;
-        bool saved = SettingsStore.HasSaved;
         EnvironmentLabel.Text = (Test ? Network + "\n" : "") + T(env ? "Параметры из окружения" :
             saved ? "Параметры сохранены в Windows" : "Сначала укажите API ID и API Hash, затем войдите по QR-коду.");
-        SettingsHelp.Text = T(env ? "Параметры API заданы в окружении." :
+        SettingsHelp.Text = T(env && saved ? EnvironmentAndSavedHelp :
+            env ? "Параметры API заданы в окружении." :
             saved ? "Параметры защищены Windows. Для замены удалите сохранённые." :
             "Скопируйте API ID и API Hash с сайта Telegram. Никому их не передавайте.");
         ApiSite.Visibility = InputFields.Visibility = VisibleIf(!env && !saved);
@@ -484,8 +487,7 @@ public sealed partial class MainWindow : Window
 
     private async Task SwitchChatAsync(long chat)
     {
-        _listingVersion++;
-        _readingPage=false;
+        InvalidateListing();
         var selected = await Client.SelectAsync(chat);
         ResetComparison();
         // The adapter now targets this chat. Keep the previous title and list
@@ -599,7 +601,7 @@ public sealed partial class MainWindow : Window
     {
         if (Files is null) return;
         Filter();
-        if (Search.Text.Length == 0 && _query.Length != 0 && !_busy && _session != null)
+        if (string.IsNullOrWhiteSpace(Search.Text) && RequestedQuery.Length != 0 && _session != null && !_authenticating)
             await BrowsePage(false,"");
     }
 
@@ -632,7 +634,7 @@ public sealed partial class MainWindow : Window
         timer.Interval=TimeSpan.FromMilliseconds(160);
         timer.Tick+=async (_,_) =>
         {
-            if(_busy || _readingPage) return;
+            if(_busy || _readingQuery!=null) return;
             timer.Stop();
             _pageQueued=false;
             if(_session==null || _next==null || _query!=Search.Text.Trim() || Manager.Visibility!=Visibility.Visible) return;
@@ -955,7 +957,7 @@ public sealed partial class MainWindow : Window
             App.Record($"Title bar icon {theme}: {tile.Color} / {glyph.Color}");
             for (int language=0; language<Locale.Codes.Length; language++)
             {
-                ApplyLanguage(language,false);
+                LanguagePicker.SelectedIndex=language;
                 ShowPage(Welcome);
                 PageRoot.UpdateLayout();
                 CheckFeedback(WelcomeInfo.Child);
@@ -968,6 +970,9 @@ public sealed partial class MainWindow : Window
         }
         PageRoot.RequestedTheme=ElementTheme.Default;
         await CheckSaveDispatch();
+        await CheckClearSearch(busy:false);
+        await CheckClearSearch(busy:true);
+        await CheckSettingsDraft();
         StartPreview();
         PrepareTargets(TargetPicker,EventArgs.Empty);
         TargetSearch.Text="  STUDIO ";

@@ -6,13 +6,11 @@
 
 NoTFS 可以将电脑上的文件夹连接到 Telegram 的**收藏夹**、你管理的群组或有发帖权限的私密频道。你可以在工作日同步文档，每晚创建加密备份，也可以在文件资源管理器中打开文件时按需下载。
 
-NoTFS 使用 **ServerLess Telegram**，通过 Telegram API 同步和备份文件，无需单独的 NoTFS 服务器。
-
-[在 Telegram 上反馈 — @ReplyForMe_app](https://t.me/ReplyForMe_app)
+[Telegram 反馈机器人](https://t.me/ReplyForMe_app)
 
 **Windows 11 x64 和 ARM64 · NoTFS 0.7.5 · Apache-2.0**
 
-**[预览版 0.7.6-pre.3](https://github.com/AkumaHacai/NoTelegram-file-sync/releases/tag/v0.7.6-pre.3)** · 请手动安装此版本，查看登录帮助和传输警告。下方链接指向稳定版 0.7.5。
+**[预览版 0.7.6-pre.4](https://github.com/AkumaHacai/NoTelegram-file-sync/releases/tag/v0.7.6-pre.4)** · 打开其他对话框时，设置面板会保留尚未应用的更改。清空搜索框后会恢复完整的文件列表。请手动安装此预览版。下方链接指向稳定版 0.7.5。
 
 [下载 MSI 或 ZIP](https://github.com/AkumaHacai/NoTelegram-file-sync/releases/latest) · [快速上手](#快速上手) · [定时任务](#文件版本和完整备份) · [代理](#通过代理连接) · [恢复备份](#恢复加密备份) · [测试记录](docs/status.md) · [开发计划](ROADMAP.md)
 
@@ -73,6 +71,8 @@ NoTFS 会先尝试直连 `telegram.org`。必要时会同时测试 Windows 中�
 Windows 为当前用户保护已保存的设置。NoTFS 不会修改 Windows 或 Telegram Desktop 的网络设置。[代理数据的存储方式](PRIVACY.md#telegram-connection-settings)
 
 ## 选择文件夹模式
+
+NoTFS 使用 **ServerLess Telegram**，通过 Telegram API 同步和备份文件，无需单独的 NoTFS 服务器。
 
 | 目标 | 操作 | 结果 |
 | --- | --- | --- |

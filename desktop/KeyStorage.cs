@@ -1,4 +1,5 @@
 using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
 
 namespace TfsDesktop;
@@ -41,38 +42,47 @@ public sealed partial class MainWindow
 
     private Flyout SettingsFlyout()
     {
-        var panel = new StackPanel { Spacing = 8,Width=368,FlowDirection=Manager.FlowDirection };
-        var title=new Grid{ColumnSpacing=8};
-        title.ColumnDefinitions.Add(new ColumnDefinition());
-        title.ColumnDefinitions.Add(new ColumnDefinition{Width=GridLength.Auto});
-        title.Children.Add(new TextBlock{Text=T("Настройки"),FontSize=20,FontWeight=Microsoft.UI.Text.FontWeights.SemiBold,
-            TextWrapping=TextWrapping.Wrap,VerticalAlignment=VerticalAlignment.Center});
-        var proxy=new Button {Content=T("Прокси"),IsEnabled=!_busy};
-        var explorer=new Button {Content=T("Проводник…"),IsEnabled=!_busy};
-        var tools=new StackPanel{Spacing=6,Orientation=Orientation.Horizontal,HorizontalAlignment=HorizontalAlignment.Right};
-        tools.Children.Add(explorer);
-        tools.Children.Add(proxy);
-        Grid.SetColumn(tools,1);
-        title.Children.Add(tools);
-        panel.Children.Add(title);
+        var panel = new StackPanel { Spacing=8,Width=416,FlowDirection=Manager.FlowDirection };
+        var popup=new Flyout{Content=panel};
+        var title=new TextBlock{Text=T("Настройки"),FontSize=20,FontWeight=Microsoft.UI.Text.FontWeights.SemiBold,
+            TextWrapping=TextWrapping.Wrap,VerticalAlignment=VerticalAlignment.Center};
         var language=new ComboBox { ItemsSource=LanguagePicker.ItemsSource,SelectedIndex=Locale.Current,
             HorizontalAlignment=HorizontalAlignment.Stretch,HorizontalContentAlignment=HorizontalAlignment.Stretch };
-        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(language,T("Язык"));
+        AutomationProperties.SetAutomationId(language,"SettingsLanguage");
+        AutomationProperties.SetName(language,T("Язык"));
         ToolTipService.SetToolTip(language,T("Язык"));
         var tips=new CheckBox { Content=T("Показывать подсказки"),IsChecked=_showTips };
-        var general=new Grid{ColumnSpacing=12};
-        general.ColumnDefinitions.Add(new ColumnDefinition());
-        general.ColumnDefinitions.Add(new ColumnDefinition{Width=GridLength.Auto});
-        Grid.SetColumn(tips,1);
-        general.Children.Add(language);
-        general.Children.Add(tips);
-        panel.Children.Add(general);
-        var files=new Button {Content=T("Работа с файлами…"),HorizontalAlignment=HorizontalAlignment.Stretch};
         var mode=new ComboBox {Header=T("Где хранить ключи новых копий?"),ItemsSource=Modes.Select(ModeText).ToArray(),
             SelectedIndex=Array.IndexOf(Modes,_keyMode),HorizontalAlignment=HorizontalAlignment.Stretch};
+
+        AutomationProperties.SetAutomationId(tips,"SettingsTips");
+        AutomationProperties.SetAutomationId(mode,"SettingsKeyStorage");
+
+        Button Section(string id,string name,Func<Task> open)
+        {
+            var button=new Button{Content=T(name),HorizontalAlignment=HorizontalAlignment.Stretch,IsEnabled=!_busy};
+            AutomationProperties.SetAutomationId(button,id);
+            button.Click+=async (_,_)=>
+            {
+                // A child dialog temporarily takes the flyout's place. Only Apply commits its draft.
+                var anchor=popup.Target;
+                bool edited=language.SelectedIndex!=Locale.Current || tips.IsChecked!=_showTips ||
+                    mode.SelectedIndex!=Array.IndexOf(Modes,_keyMode);
+                popup.Hide();
+                await open();
+                if(edited && !_stopping && !_updateLifetime.IsCancellationRequested &&
+                    anchor is { IsLoaded:true, Visibility:Visibility.Visible })
+                    popup.ShowAt(anchor);
+            };
+            return button;
+        }
+
+        panel.Children.Add(ControlPair(title,Section("SettingsUpdates",CheckUpdatesTitle,()=>CheckUpdates(manual:true))));
+        panel.Children.Add(ControlPair(language,tips));
         panel.Children.Add(mode);
         var detail=Note("");
         detail.FontSize=13;
+        detail.MinHeight=36; // Reserve two lines so the commands stay put when the key mode changes.
         panel.Children.Add(detail);
         void ExplainKey()
         {
@@ -82,27 +92,24 @@ public sealed partial class MainWindow
         }
         mode.SelectionChanged+=(_,_)=>ExplainKey();
         ExplainKey();
-        var popup=new Flyout{Content=panel};
-        proxy.Click+=async (_,_)=>{ popup.Hide(); await ManageConnection(); };
-        explorer.Click+=async (_,_)=>{ popup.Hide(); await OpenExplorerSettings(); };
-        var schedules=new Button {Content=T(FoldersTitle),HorizontalAlignment=HorizontalAlignment.Stretch,IsEnabled=!_busy};
-        schedules.Click+=async (_,_)=>{ popup.Hide(); await ManageSchedules(); };
-        panel.Children.Add(CommandPair(files,schedules));
-        panel.Children.Add(UpdateSettingsControl(popup));
-        var actionStyle=(Style)Application.Current.Resources["ManagerCommand"];
-        var apply=new Button{Content=T("Применить"),Style=actionStyle,FontWeight=Microsoft.UI.Text.FontWeights.SemiBold};
-        var cancel=new Button{Content=T("Отмена"),Style=actionStyle};
+        panel.Children.Add(ControlPair(Section("SettingsFiles","Работа с файлами…",OpenFileSettings),
+            Section("SettingsFolders",FoldersTitle,ManageSchedules)));
+        panel.Children.Add(ControlPair(Section("SettingsExplorer","Проводник…",OpenExplorerSettings),
+            Section("SettingsProxy","Прокси",ManageConnection)));
+        var apply=new Button{Content=T("Применить"),Style=(Style)Application.Current.Resources["Primary"],
+            HorizontalAlignment=HorizontalAlignment.Stretch,Height=38,Padding=new Thickness(11,0,11,0)};
+        var cancel=new Button{Content=T("Отмена"),Style=(Style)Application.Current.Resources["ManagerCommand"]};
+        AutomationProperties.SetAutomationId(apply,"SettingsApply");
+        AutomationProperties.SetAutomationId(cancel,"SettingsCancel");
         ToolTipService.SetToolTip(apply,T("Сохранить язык, подсказки и способ хранения новых ключей"));
         ToolTipService.SetToolTip(cancel,T("Закрыть без сохранения изменений"));
-        var actions=new Grid{ColumnSpacing=8};
-        actions.ColumnDefinitions.Add(new ColumnDefinition());
-        actions.ColumnDefinitions.Add(new ColumnDefinition());
-        Grid.SetColumn(cancel,1);
-        actions.Children.Add(apply);
-        actions.Children.Add(cancel);
+        var actions=ControlPair(apply,cancel);
+        actions.Margin=new Thickness(0,4,0,0);
         panel.Children.Add(actions);
-        files.IsEnabled=!_busy;
-        files.Click+=async (_,_)=>{ popup.Hide(); await OpenFileSettings(); };
+        var feedback=FeedbackLink();
+        AutomationProperties.SetAutomationId(feedback,"SettingsFeedback");
+        feedback.HorizontalAlignment=HorizontalAlignment.Center;
+        panel.Children.Add(feedback);
         cancel.Click+=(_,_)=>popup.Hide();
         apply.Click+=(_,_)=>
         {

@@ -11,41 +11,37 @@ public sealed partial class MainWindow
 {
     private static string SkippedRelease => Path.Combine(PreferencesDirectory,"skip-version.txt");
     private readonly CancellationTokenSource _updateLifetime = new();
-    private bool _checkingUpdates, _manualUpdate;
+    private Task _updateCheck=Task.CompletedTask;
+    private bool _manualUpdate;
 
-    private static StackPanel FeedbackInfo(Orientation orientation)
+    private HyperlinkButton FeedbackLink()
     {
-        var info = new StackPanel { Orientation=orientation, Spacing=orientation==Orientation.Horizontal ? 16 : 0,
-            HorizontalAlignment=HorizontalAlignment.Left };
-        var service = new TextBlock { Text="ServerLess Telegram", FontSize=13, Opacity=0.75,
-            VerticalAlignment=VerticalAlignment.Center, FlowDirection=FlowDirection.LeftToRight };
-        var summary = T("NoTFS синхронизирует файлы через Telegram без отдельного сервера NoTFS.");
-        ToolTipService.SetToolTip(service,summary);
-        AutomationProperties.SetHelpText(service,summary);
         const string bot = "ReplyForMe_app";
-        var feedback = new HyperlinkButton { Content=T("Обратная связь"), NavigateUri=new Uri($"https://t.me/{bot}"),
-            Padding=new Thickness(0,2,0,2), MinHeight=24, HorizontalAlignment=HorizontalAlignment.Left };
-        ToolTipService.SetToolTip(feedback,$"Telegram @{bot}");
-        AutomationProperties.SetHelpText(feedback,$"Telegram @{bot}");
-        info.Children.Add(service);
-        info.Children.Add(feedback);
-        return info;
+        var title = T("Telegram-бот обратной связи");
+        var link = new HyperlinkButton
+        {
+            Content=title, ContentTemplate=(DataTemplate)PageRoot.Resources["FeedbackContent"],
+            NavigateUri=new Uri($"https://t.me/{bot}"), Padding=new Thickness(0,4,0,4), MinHeight=32,
+            HorizontalAlignment=HorizontalAlignment.Left, VerticalAlignment=VerticalAlignment.Center
+        };
+        ToolTipService.SetToolTip(link,$"@{bot}");
+        AutomationProperties.SetName(link,title);
+        AutomationProperties.SetHelpText(link,$"@{bot}");
+        return link;
     }
 
-    private Grid UpdateSettingsControl(Flyout? flyout)
+    private const string CheckUpdatesTitle="Проверить обновления";
+
+    private Grid UpdateSettingsControl()
     {
         var row = new Grid { ColumnSpacing=8 };
         row.ColumnDefinitions.Add(new ColumnDefinition());
         row.ColumnDefinitions.Add(new ColumnDefinition { Width=GridLength.Auto });
-        row.Children.Add(FeedbackInfo(Orientation.Vertical));
-        var check = new Button { Content=T("Проверить обновления"),VerticalAlignment=VerticalAlignment.Center };
+        row.Children.Add(FeedbackLink());
+        var check = new Button { Content=T(CheckUpdatesTitle),VerticalAlignment=VerticalAlignment.Center };
         Grid.SetColumn(check,1);
         row.Children.Add(check);
-        check.Click += async (_,_) =>
-        {
-            flyout?.Hide();
-            await CheckUpdates(manual:true);
-        };
+        check.Click += async (_,_) => await CheckUpdates(manual:true);
         return row;
     }
 
@@ -79,16 +75,23 @@ public sealed partial class MainWindow
         return dialog;
     }
 
-    internal async Task CheckUpdates(bool manual=false)
+    internal Task CheckUpdates(bool manual=false)
     {
-        if (App.Smoke || App.Preview || _updateLifetime.IsCancellationRequested) return;
-        if (manual)
+        if (_updateLifetime.IsCancellationRequested) return Task.CompletedTask;
+        if (manual && !App.Smoke && !App.Preview)
         {
             _manualUpdate=true;
             Notify("Проверяем обновления…",InfoBarSeverity.Informational);
         }
-        if (_checkingUpdates) return;
-        _checkingUpdates=true;
+        // A manual check joins the startup check. Its caller must wait for the results
+        // dialog to close before restoring a settings flyout, which would block it.
+        if (_updateCheck.IsCompleted) _updateCheck=RunUpdateCheck();
+        return _updateCheck;
+    }
+
+    private async Task RunUpdateCheck()
+    {
+        if (App.Smoke || App.Preview) return;
         var token=_updateLifetime.Token;
         using var client=Updates.CreateClient();
         try
@@ -143,7 +146,7 @@ public sealed partial class MainWindow
             }
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested) { }
-        finally { _manualUpdate=_checkingUpdates=false; }
+        finally { _manualUpdate=false; }
     }
 
     private async Task<FileStream?> DownloadUpdate(HttpClient client, AppRelease release)

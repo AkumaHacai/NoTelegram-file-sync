@@ -10,6 +10,7 @@
 Параметры сохранены в Windows|Settings saved in Windows|تنظیمات در ویندوز ذخیره شده است|设置已保存在 Windows 中
 Сначала укажите API ID и API Hash, затем войдите по QR-коду.|Enter your API ID and API Hash, then scan a QR code to sign in.|ابتدا API ID و API Hash را وارد کنید، سپس با کد QR وارد شوید.|先输入 API ID 和 API Hash，再扫码登录。
 Параметры API заданы в окружении.|API credentials are set in the environment.|مشخصات API در محیط تنظیم شده‌اند.|已通过环境变量设置 API 凭据。
+Для входа используются переменные окружения. Кнопка ниже удалит только данные, сохранённые в Windows.|Sign-in uses environment variables. The button below only removes credentials saved in Windows.|برای ورود از متغیرهای محیطی استفاده می‌شود. دکمهٔ زیر فقط اطلاعات ذخیره‌شده در ویندوز را حذف می‌کند.|登录使用环境变量。下方按钮只会删除保存在 Windows 中的凭据。
 Параметры защищены Windows. Для замены удалите сохранённые.|Windows protects your settings. Forget them to enter new ones.|ویندوز از تنظیمات محافظت می‌کند. برای تغییر، اول آن‌ها را حذف کنید.|Windows 已保护这些设置。如需更改，请先清除已保存的设置。
 Скопируйте API ID и API Hash с сайта Telegram. Никому их не передавайте.|Copy the API ID and API Hash from Telegram’s website. Keep them private.|API ID و API Hash را از سایت تلگرام کپی کنید. آن‌ها را در اختیار کسی نگذارید.|从 Telegram 网站复制 API ID 和 API Hash。请勿分享给他人。
 Как получить API ID и API Hash|How to get an API ID and API Hash|چگونه API ID و API Hash بگیرم؟|如何获取 API ID 和 API Hash

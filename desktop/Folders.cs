@@ -137,8 +137,7 @@ public sealed partial class MainWindow
         _used.Clear();
         _readTopics.Clear();
         _recentPages.Clear();
-        _listingVersion++;
-        _readingPage=false;
+        InvalidateListing();
         _targets.Clear();
         _targets.Add(Saved);
         RebuildPicker();
@@ -190,6 +189,7 @@ public sealed partial class MainWindow
 
     private void ClearListing()
     {
+        InvalidateListing();
         _files.Clear();
         _next=null;
         _query=Search.Text="";

@@ -32,6 +32,7 @@ internal static class Locale
     internal static int Current { get; private set; } = ReadLanguage();
     private static int ReadLanguage()
     {
+        if(App.Smoke) return 0;
         try
         {
             var code=File.Exists(FileName) ? File.ReadAllText(FileName).Trim() : CultureInfo.CurrentUICulture.TwoLetterISOLanguageName;
@@ -129,9 +130,9 @@ public sealed partial class MainWindow
         foreach(var label in _labels) label();
         if(AppIdError.Visibility==Visibility.Visible) FieldError(AppId,AppIdError,true);
         if(AppHashError.Visibility==Visibility.Visible) FieldError(AppHash,AppHashError,true);
-        WelcomeInfo.Child=FeedbackInfo(Orientation.Horizontal);
+        WelcomeInfo.Child=FeedbackLink();
         UpdateSettingsRow.Children.Clear();
-        UpdateSettingsRow.Children.Add(UpdateSettingsControl(null));
+        UpdateSettingsRow.Children.Add(UpdateSettingsControl());
         RenderQueue();
         Status.IsOpen=false;
         if (!App.Smoke && !App.Preview) UpdateSettings();
