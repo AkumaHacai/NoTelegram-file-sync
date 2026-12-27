@@ -111,6 +111,16 @@ public sealed partial class MainWindow : Window
 
     private static string ErrorMessage(Exception error) => error switch
     {
+        _ when RestoreProblem.From(error) is {Part:>0} problem => T(problem.RestoreFailure switch
+        {
+            "missing" => "Часть №{0} не найдена.",
+            "changed" => "Часть №{0} изменилась.",
+            "corrupt" => "Часть №{0} повреждена.",
+            "access" => "Нет доступа к части №{0}.",
+            "network" => "Не удалось получить часть №{0}. Повторите попытку.",
+            "throttled" => "Telegram ограничил запросы. Проверьте часть №{0} позже.",
+            _ => "Часть №{0} недоступна."
+        },problem.Part.Value),
         TemporaryDriveException {Message:"истекло время ожидания TDLib"} => T("Telegram не ответил. Проверьте сеть и прокси."),
         InvalidOperationException or InvalidDataException when Locale.Current==0 || Locale.Known(error.Message) => T(error.Message),
         InvalidOperationException when error.Message.StartsWith("ошибка TDLib ",StringComparison.Ordinal)
@@ -973,6 +983,7 @@ public sealed partial class MainWindow : Window
         await CheckClearSearch(busy:false);
         await CheckClearSearch(busy:true);
         await CheckSettingsDraft();
+        await RestoreDialog.ExerciseAsync(this);
         StartPreview();
         PrepareTargets(TargetPicker,EventArgs.Empty);
         TargetSearch.Text="  STUDIO ";

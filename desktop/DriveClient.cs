@@ -475,7 +475,7 @@ internal sealed partial class DriveClient : IDisposable
         {
             // Cancellation is scoped to the current pipe owner. Always drain the
             // terminal reply before the next request, including after Cancel.
-            using var registration=job!=null && _cancelEvent!=null
+            using var registration=token.CanBeCanceled && _cancelEvent!=null
                 ? token.Register(()=>_cancelEvent.Set()) : default;
             token.ThrowIfCancellationRequested();
             await WriteAsync(request).ConfigureAwait(false);
@@ -631,10 +631,10 @@ internal sealed partial class DriveClient : IDisposable
         return sent;
     }
 
-    internal async Task<DriveFile> CheckFileAsync(long chat,long id)
+    internal async Task<DriveFile> CheckFileAsync(long chat,long id,CancellationToken cancel=default)
     {
         if (chat > 0 || id <= 0) throw new InvalidDataException();
-        var file = (await RequestAsync(new { op = "locate", chat, id })).GetProperty("file").Deserialize<DriveFile>(Json);
+        var file = (await RequestAsync(new { op = "locate", chat, id },cancel)).GetProperty("file").Deserialize<DriveFile>(Json);
         return file is { Visible:true } && file.Id == id ? file : throw new InvalidDataException();
     }
 
@@ -736,11 +736,12 @@ internal sealed partial class DriveClient : IDisposable
         BackupOperation(KeyRequest(new { op = "backup", folder=SourceRequest(folder,chat,SelectionMode.Backup), key, chat, token,verify,pre_skipped=preSkipped,live_sqlite=liveSqlite,rules=(selection??FileRules.Backup).Wire(true) },key,mode,password), chat, progress,checkpoint);
 
     internal async Task<RestorePreview> CheckBackupAsync(long id,string key,string dest,long chat,Action<BackupProgress> progress,
-        string mode="local",string password="")
+        string mode="local",string password="",CancellationToken cancel=default)
     {
         if(chat>0 || id<=0) throw new InvalidDataException();
         var reply=await RequestAsync(KeyRequest(new {op="restorebackup",step="check",id,key,dest,chat},
-            key,mode,password),backup:progress);
+            key,mode,password),cancel,backup:progress);
+        cancel.ThrowIfCancellationRequested();
         return reply.Deserialize<RestorePreview>(Json) is {Valid:true} plan ? plan : throw new InvalidDataException();
     }
 

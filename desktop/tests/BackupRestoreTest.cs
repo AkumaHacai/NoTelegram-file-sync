@@ -11,6 +11,19 @@ internal static class BackupRestoreTest
     private static DriveClient Fake(StringWriter sink,params object[] replies) =>
         new(new StringReader(string.Join('\n',replies.Select(r=>JsonSerializer.Serialize(r)))),sink);
 
+    private sealed class DelayedCheck(string reply) : TextReader
+    {
+        internal readonly TaskCompletionSource<string?> First=new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private int reads;
+        public override Task<string?> ReadLineAsync()=>++reads==1 ? First.Task : Task.FromResult<string?>(reply);
+    }
+
+    private static async Task Cancelled(Task request)
+    {
+        try { await request.WaitAsync(TimeSpan.FromSeconds(4)); throw new Exception("Check was not cancelled."); }
+        catch(OperationCanceledException) {}
+    }
+
     private static async Task Invalid(Func<Task> call)
     {
         try { await call(); throw new Exception("Invalid restore report accepted."); }
@@ -95,6 +108,31 @@ internal static class BackupRestoreTest
                 Check((e is OperationCanceledException)==(reason=="cancel"));
             }
         }
-        Console.WriteLine("Passed: backup preflight, resume, disk deficits and confirmation boundaries.");
+        // A foreground dialog can wait behind a running transfer. It must signal
+        // only its own request and drain its reply before the next request.
+        var pipe=new DelayedCheck(JsonSerializer.Serialize(plan));
+        using var signal=new EventWaitHandle(false,EventResetMode.ManualReset);
+        using var checking=new CancellationTokenSource();
+        using var waiting=new CancellationTokenSource();
+        sink=new StringWriter();
+        using(var client=new DriveClient(pipe,sink,signal))
+        {
+            var active=client.CheckBackupAsync(101,"",dest,topic,_=>{},"saved","offline sample",checking.Token);
+            var queued=client.CheckBackupAsync(101,key,dest,topic,_=>{},cancel:waiting.Token);
+            waiting.Cancel();
+            await Cancelled(queued);
+            Check(!signal.WaitOne(0) && !active.IsCompleted);
+            checking.Cancel();
+            Check(signal.WaitOne(0) && !active.IsCompleted);
+            var next=client.CheckBackupAsync(101,"",dest,topic,_=>{},"chat","offline sample");
+            Check(sink.ToString().Trim().Split('\n').Length==1);
+            pipe.First.SetResult(JsonSerializer.Serialize(plan)); // A late reply cannot confirm a cancelled restore.
+            await Cancelled(active);
+            Check((await next.WaitAsync(TimeSpan.FromSeconds(4))).Valid && !signal.WaitOne(0));
+            var keys=sink.ToString().Trim().Split('\n').Select(x=>JsonSerializer.Deserialize<JsonElement>(x)).ToArray();
+            Check(keys.Length==2 && keys[0].GetProperty("key_mode").GetString()=="saved" &&
+                keys[1].GetProperty("key_mode").GetString()=="chat" && keys.All(k=>k.GetProperty("step").GetString()=="check"));
+        }
+        Console.WriteLine("Passed: backup preflight, resume, disk deficits, scoped cancellation and confirmation boundaries.");
     }
 }

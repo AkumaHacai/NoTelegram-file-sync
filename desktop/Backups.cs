@@ -535,75 +535,57 @@ public sealed partial class MainWindow
     {
         if (!DestinationActive) throw new InvalidOperationException(AccessChanged);
         Progress.Visibility = Visibility.Collapsed;
-        long chat = _destination.Id;
-        string? dest = null;
-        var panel = new StackPanel { Spacing = 12 };
-        panel.Children.Add(Note(file.DisplayName,true));
-        panel.Children.Add(Note(TargetLabel(_destination)));
-        panel.Children.Add(Note(T("1. Укажите ключ или пароль копии.")));
-        var dialog = FolderDialog("Восстановление из копии", panel, "Восстановить");
-        KeyInput? input = null;
-        void CheckReady() => dialog.IsPrimaryButtonEnabled = input?.Ready == true && dest != null;
-        CheckReady();
-        // A catalog caption can be edited in another client. Keep its suggested
-        // location selectable so the user can recover even without the hint.
-        var location = new ComboBox
+        var target = _destination;
+        long chat = target.Id;
+        void CheckPath(string path)
         {
-            ItemsSource = Modes.Select(mode => T("Ключ ({0})", ModeText(mode))).ToList(),
-            SelectedIndex = Math.Max(0,Array.IndexOf(Modes,file.KeyMode)),
-            HorizontalAlignment = HorizontalAlignment.Stretch
-        };
-        AutomationProperties.SetName(location,T("Ключи копий"));
-        var fields = new StackPanel { Spacing = 8 };
-        panel.Children.Add(location);
-        panel.Children.Add(fields);
-        void ChangeLocation()
-        {
-            if (location.SelectedIndex < 0) return;
-            input?.TakePassword();
-            fields.Children.Clear();
-            input = new KeyInput(fields,Modes[location.SelectedIndex],true,PickKey,CheckReady);
-            CheckReady();
+            if (Inside(SpaceRoot,path) || CloudNative.IsCloudPath(Path.GetDirectoryName(path)!) ||
+                CloudRoots().Concat(_folders.Values).Any(root=>Inside(root,path)))
+                throw new InvalidOperationException("Выберите место вне синхронизируемой папки.");
         }
-        ChangeLocation();
-        location.SelectionChanged += (_,_) => ChangeLocation();
-        panel.Children.Add(Note(T("2. Выберите папку для восстановления.")));
-        panel.Children.Add(Note(T("Файлы появятся в новой папке. Существующие файлы останутся на месте.")));
-        AddPathPicker(panel, "Где создать папку…", () => PickNewPath(), path => { dest = path; CheckReady(); });
-        if (await dialog.ShowAsync() != ContentDialogResult.Primary || input?.Ready != true || dest == null || App.Preview)
+
+        async Task<RestorePreview> Check(KeyInput key, string dest, CancellationToken cancel)
         {
-            input?.TakePassword();
-            return;
+            if (App.Preview) throw new InvalidOperationException(AccessChanged);
+            await VerifySelection(target,file,cancel);
+            cancel.ThrowIfCancellationRequested();
+            CheckPath(dest);
+            return await Client.CheckBackupAsync(file.Id,key.Path,dest,chat,_=>{},key.Mode,key.Password,cancel);
         }
-        var target=_destination;
-        var mode=input.Mode;
-        var key=input.Path;
-        var password=input.TakePassword();
+
+        var editor = new RestoreDialog(this,file,PickKey,()=>PickNewPath(),Check);
+        if (!await editor.ShowAsync()) return;
+        var mode = editor.Key.Mode;
+        var key = editor.Key.Path;
+        var dest = editor.Destination!;
+        var plan = editor.Preview!;
+        var password = editor.Key.TakePassword();
         Schedule(target,WithName("Восстановление из копии",file.DisplayName),async job=>
         {
             try
             {
                 await VerifySelection(target,file);
-                void CheckPath()
-                {
-                    if(CloudRoots().Concat(_folders.Values).Any(root=>Inside(root,dest)))
-                        throw new InvalidOperationException("Выберите место вне синхронизируемой папки.");
-                }
-                CheckPath();
+                CheckPath(dest);
                 var result=await Client.RestoreBackupAsync(file.Id,key,dest,chat,p=>ShowBackupProgress(job,p),mode,password,async paths=>
                 {
                     await WaitForDialog(job.Token);
                     var choice=await RestrictedFilesDialog(chat,_session!.Account,paths).ShowAsync();
                     job.Token.ThrowIfCancellationRequested();
-                    CheckPath();
+                    CheckPath(dest);
                     return choice==ContentDialogResult.Primary;
-                });
+                },preview:plan);
                 Notify((result.Skipped>0?T("Пропущено при создании копии {0}",result.Skipped)+". ":"")+
                     (result.Declined>0?T("Пропущено при восстановлении {0}",result.Declined)+". ":"")+T("Сохранено в {0}",dest),
                     result.Skipped+result.Declined>0?InfoBarSeverity.Warning:InfoBarSeverity.Success,
                     T("Восстановлено файлов {0} ({1})",result.Files,DriveFile.Bytes(result.Bytes)));
             }
+            catch(Exception ex) when(RestoreProblem.From(ex)?.Retained is {Parts:>0} saved)
+            {
+                Notify(T("Для продолжения выберите ту же копию и папку."),InfoBarSeverity.Warning,
+                    T("Сохранено частей {0} из {1}",saved.Parts,plan.Parts));
+                throw;
+            }
             finally { password=""; }
-        });
+        },()=>password="");
     }
 }

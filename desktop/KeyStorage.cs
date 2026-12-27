@@ -141,6 +141,7 @@ public sealed partial class MainWindow
         internal string Path { get; private set; } = "";
         private readonly PasswordBox _password = new() { MaxLength = 256, PasswordRevealMode = PasswordRevealMode.Peek };
         private readonly PasswordBox _repeat = new() { MaxLength = 256, PasswordRevealMode = PasswordRevealMode.Peek };
+        internal string Password => _password.Password;
         internal bool Ready => Mode == "local" ? Path.Length > 0 :
             _password.Password.EnumerateRunes().Count() >= 12 && !string.IsNullOrWhiteSpace(_password.Password)
             && (_repeat.Visibility == Visibility.Collapsed || _repeat.Password == _password.Password);
@@ -166,7 +167,14 @@ public sealed partial class MainWindow
                 return;
             }
             if (!restore) panel.Children.Add(Note(ModeDescription(mode)));
-            _password.Header = T(restore ? "Пароль резервной копии" : "Пароль копии (не менее 12 символов)");
+            _password.Header = T(restore ? "Пароль копии" : "Пароль копии (не менее 12 символов)");
+            if (restore)
+            {
+                AutomationProperties.SetAutomationId(_password,"RestorePassword");
+                string rule=T("Пароль копии (не менее 12 символов)");
+                AutomationProperties.SetHelpText(_password,rule);
+                ToolTipService.SetToolTip(_password,rule);
+            }
             _repeat.Header = T("Повторите пароль");
             _repeat.Visibility = VisibleIf(!restore);
             var warning = Note(T("Пароли не совпадают."));

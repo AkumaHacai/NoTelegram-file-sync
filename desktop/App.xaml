@@ -48,6 +48,19 @@
                     <SolidColorBrush x:Key="IconBrush" Color="{ThemeResource SystemColorWindowColor}" />
                 </ResourceDictionary>
             </ResourceDictionary.ThemeDictionaries>
+            <Style x:Key="RestoreAvailable" TargetType="FontIcon">
+                <Setter Property="Glyph" Value="&#xE73E;"/>
+                <Setter Property="FontSize" Value="15"/>
+                <Setter Property="Foreground" Value="{ThemeResource SystemFillColorSuccessBrush}"/>
+            </Style>
+            <Style x:Key="RestoreWarning" TargetType="FontIcon">
+                <Setter Property="Glyph" Value="&#xE7BA;"/>
+                <Setter Property="FontSize" Value="19"/>
+                <Setter Property="Foreground" Value="{ThemeResource SystemFillColorCautionBrush}"/>
+            </Style>
+            <Style x:Key="RestoreDivider" TargetType="Ellipse">
+                <Setter Property="Fill" Value="{ThemeResource TextFillColorSecondaryBrush}"/>
+            </Style>
             <Style x:Key="Panel" TargetType="Border">
                 <Setter Property="Background" Value="{ThemeResource PanelBrush}"/>
                 <Setter Property="BorderBrush" Value="{ThemeResource PanelEdge}"/>
