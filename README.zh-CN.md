@@ -4,21 +4,17 @@
 
 # 将 Windows 文件夹同步并备份到 Telegram
 
-NoTFS 可以将电脑上的文件夹连接到 Telegram 的**收藏夹**、你管理的群组或有发帖权限的私密频道。你可以在工作日同步文档，每晚创建加密备份，也可以在文件资源管理器中打开文件时按需下载。
+NoTFS 可以将电脑上的文件夹连接到 Telegram 的**收藏夹**、你管理的群组或有发帖权限的私密频道。文件内容更改时会保存新版本。你也可以定时创建加密备份，或在文件资源管理器中打开云端文件时按需下载。
 
 [Telegram 反馈机器人](https://t.me/ReplyForMe_app)
 
-**Windows 11 x64 和 ARM64 · NoTFS 0.7.5 · Apache-2.0**
+**Windows 11 x64 和 ARM64 · NoTFS 0.7.6 · Apache-2.0**
 
-**[预览版 0.7.6-pre.4](https://github.com/AkumaHacai/NoTelegram-file-sync/releases/tag/v0.7.6-pre.4)** · 打开其他对话框时，设置面板会保留尚未应用的更改。清空搜索框后会恢复完整的文件列表。请手动安装此预览版。下方链接指向稳定版 0.7.5。
-
-**从 0.7.6-pre.1 升级。** 稳定版 0.7.6 发布后，请先等待所有传输完成并关闭 NoTFS。在[发布页面](https://github.com/AkumaHacai/NoTelegram-file-sync/releases)打开 `v0.7.6`，下载并运行与电脑架构匹配的 MSI（x64 或 ARM64）。如果使用 ZIP，请将其解压到新文件夹。pre.1 内置的更新检查可能无法识别版本号相同的稳定版。
+**[0.7.6 更新内容](https://github.com/AkumaHacai/NoTelegram-file-sync/releases/tag/v0.7.6)** · 连接文件夹后即可自动保存文件版本，还能在同一文件夹的设置中安排完整备份。你可以选择群组话题，也可以先核对再从聊天中删除某个文件夹的同步版本。
 
 [下载 MSI 或 ZIP](https://github.com/AkumaHacai/NoTelegram-file-sync/releases/latest) · [快速上手](#快速上手) · [定时任务](#文件版本和完整备份) · [代理](#通过代理连接) · [恢复备份](#恢复加密备份) · [测试记录](docs/status.md) · [开发计划](ROADMAP.md)
 
-**[0.7.5 更新内容](https://github.com/AkumaHacai/NoTelegram-file-sync/releases/tag/v0.7.5)** · 恢复时可以选择文件夹和目标磁盘。临时文件也保存在所选位置。NoTFS 还能自动选择可用的 Telegram 连接方式。
-
-[MSI x64](https://github.com/AkumaHacai/NoTelegram-file-sync/releases/download/v0.7.5/NoTFS-0.7.5-win-x64.msi) · [MSI ARM64](https://github.com/AkumaHacai/NoTelegram-file-sync/releases/download/v0.7.5/NoTFS-0.7.5-win-arm64.msi) · [ZIP x64](https://github.com/AkumaHacai/NoTelegram-file-sync/releases/download/v0.7.5/NoTFS-0.7.5-win-x64.zip) · [ZIP ARM64](https://github.com/AkumaHacai/NoTelegram-file-sync/releases/download/v0.7.5/NoTFS-0.7.5-win-arm64.zip) · [SHA-256](https://github.com/AkumaHacai/NoTelegram-file-sync/releases/download/v0.7.5/SHA256SUMS.txt)
+[MSI x64](https://github.com/AkumaHacai/NoTelegram-file-sync/releases/download/v0.7.6/NoTFS-0.7.6-win-x64.msi) · [MSI ARM64](https://github.com/AkumaHacai/NoTelegram-file-sync/releases/download/v0.7.6/NoTFS-0.7.6-win-arm64.msi) · [ZIP x64](https://github.com/AkumaHacai/NoTelegram-file-sync/releases/download/v0.7.6/NoTFS-0.7.6-win-x64.zip) · [ZIP ARM64](https://github.com/AkumaHacai/NoTelegram-file-sync/releases/download/v0.7.6/NoTFS-0.7.6-win-arm64.zip) · [SHA-256](https://github.com/AkumaHacai/NoTelegram-file-sync/releases/download/v0.7.6/SHA256SUMS.txt)
 
 > 请先用几个文件的副本试用，并单独保留重要数据。NoTFS 是使用 Telegram API 的非官方客户端，登录后可访问你的账号。**只有备份模式会在上传前加密数据。** 普通上传、同步和按需下载模式下，聊天成员能看到文件内容和相对路径。
 
@@ -35,7 +31,7 @@ NoTFS 可以将电脑上的文件夹连接到 Telegram 的**收藏夹**、你管
 
 关闭窗口会保留登录状态。选择 **退出登录** 结束会话，另用 **清除已保存的设置** 移除保存的 API 参数。也可在官方 Telegram 的 **设置 → 设备** 中撤销会话。[数据与隐私](PRIVACY.md)
 
-**带话题的群组。** 发送前请明确选择话题，包括常规话题（General）。使用**话题**按钮切换。恢复时请选择同一话题。
+**带话题的群组。** 请在 Telegram 中创建话题。发送前，使用 NoTFS 的**话题**按钮明确选择目标话题，包括常规话题（General）。恢复时请选择同一话题。[0.7.6 的话题测试](docs/status.md#076-release-checks)使用模拟的 Telegram 响应验证发送和删除。建议先在单独的群组中用测试文件尝试。
 
 **删除单个文件夹。** 右键点击聊天或已同步的文件，选择**从聊天中删除文件夹**，核对文件夹和版本。确认后，所有成员都将无法再看到你为此文件夹发送的消息。本地文件和加密备份会保留。
 
@@ -131,7 +127,9 @@ NoTFS 使用 **ServerLess Telegram**，通过 Telegram API 同步和备份文件
 
 ## 更新与开发
 
-**升级到 0.7.5。** 在 0.7.4（包括预发布版）中打开 **设置 → 检查更新**。GitHub 更新检查和安装包下载使用单独的 HTTP 客户端，遵循系统默认设置。选择 TG WS Proxy 只影响 Telegram 连接。
+**升级到 0.7.6。** 在 0.7.5 或 0.7.6-pre.2 至 pre.4 中选择 **设置 → 检查更新**。请等待传输完成。GitHub 更新检查和安装包下载使用系统的 HTTP 设置。TG WS Proxy 只影响 Telegram 连接。
+
+**如果使用 0.7.6-pre.1**，请等待传输完成，关闭 NoTFS，然后手动安装[适合电脑架构的 MSI](https://github.com/AkumaHacai/NoTelegram-file-sync/releases/tag/v0.7.6)。pre.1 可能无法识别版本号相同的稳定版。使用便携版时，请将 ZIP 解压到新文件夹。
 
 **从 0.7.0 升级。** NotTelegram File Sync 现已更名为 NoTFS。已有用户配置、备份和按小时间隔运行的任务会保留。回退到 0.7.0 或 0.7.1 前，请先在 0.7.3 中将指定时间的备份改为按小时间隔运行，或移除这些任务。旧版无法读取含指定时间的备份计划，也可能直接连接 Telegram。
 

@@ -1,5 +1,19 @@
 # NoTFS changes
 
+## 0.7.6 · File versions, Telegram topics and folder management
+
+[Windows 11 stable release](https://github.com/AkumaHacai/NoTelegram-file-sync/releases/tag/v0.7.6) · [Test results](docs/status.md#076-release-checks) · [Changes since 0.7.5](https://github.com/AkumaHacai/NoTelegram-file-sync/compare/v0.7.5...v0.7.6)
+
+- Connect a folder through **+** and keep NoTFS running and signed in. File changes create versions automatically. Use the same folder settings to schedule a full encrypted backup. Existing timed sync jobs keep their schedules.
+- A failed save leaves a folder check pending. Large batches of edits pause for review. Regular sync preserves empty files and directories. Update both PCs to use the new metadata.
+- Choose an existing group topic, including General. Review and remove your synced versions of a single folder for everyone in a chat. Disconnect other devices syncing that folder first. Local files and encrypted backups stay in place.
+- File Explorer shows connected folders and optional menu commands. NoTFS retries when a temporary read lock prevents it from creating a shortcut.
+- Sign-in help is available offline. The transfer queue shows warnings. Clearing a search restores the full list and child dialogs preserve pending settings.
+
+**Upgrade.** In 0.7.5 and 0.7.6-pre.2 through pre.4, use **Settings → Check for updates**. On pre.1, finish transfers, close NoTFS and install the matching MSI manually. For portable use, extract the ZIP to a fresh folder. Windows packages are unsigned. Compare the SHA-256 with the published checksum list. The backup format is unchanged. Keep your recovery keys and an independent copy of important files.
+
+**Limits of testing.** The x64 and ARM64 installation and upgrade checks passed. The 16 topic tests used simulated TDLib responses. Live delivery, multipart recovery, permission changes and scoped deletion in a Telegram test group remain unverified.
+
 ## 0.7.6-pre.4 · Settings and file search
 
 [Windows 11 preview](https://github.com/AkumaHacai/NoTelegram-file-sync/releases/tag/v0.7.6-pre.4) · [Test coverage](docs/status.md#076-pre4-preview-checks) · [Changes since pre.3](https://github.com/AkumaHacai/NoTelegram-file-sync/compare/v0.7.6-pre.3...v0.7.6-pre.4)
