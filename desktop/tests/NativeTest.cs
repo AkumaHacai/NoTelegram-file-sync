@@ -1,8 +1,13 @@
 using TfsDesktop;
 using System.Security.Cryptography;
+using System.Runtime.InteropServices;
+using Microsoft.Win32.SafeHandles;
 
 internal static class NativeTest
 {
+    [DllImport("cldapi.dll")]
+    private static extern int CfSetPinState(SafeFileHandle file,int state,int flags,nint overlapped);
+
     internal static async Task Run()
     {
         var temp=Directory.CreateTempSubdirectory("tfs-cloud-");
@@ -12,9 +17,19 @@ internal static class NativeTest
         File.WriteAllBytes(original,data);
         string key=new('A',64);
         string file=Path.Combine(root,"Тест.txt");
-        int reads=0;
+        string pinned=Path.Combine(root,"Закреплено.txt");
+        string pinnedKey=new('C',64);
+        string offlineSource=Path.Combine(temp.FullName,"offline-source");
+        var offlineData=RandomNumberGenerator.GetBytes(4119);
+        File.WriteAllBytes(offlineSource,offlineData);
+        int reads=0,pinnedReads=0;
         Task Download(string id,long size,Func<string,Task> consume,CancellationToken token)
         {
+            if(id==pinnedKey && size==offlineData.Length)
+            {
+                Interlocked.Increment(ref pinnedReads);
+                return consume(offlineSource);
+            }
             if(id!=key || size!=data.Length) throw new InvalidDataException();
             Interlocked.Increment(ref reads);
             return consume(original);
@@ -43,6 +58,16 @@ internal static class NativeTest
                 }
                 Console.WriteLine("Passed: separate process read exact file bytes.");
                 Console.WriteLine(CloudNative.Inspect(file));
+                CloudNative.Create(root,Path.GetFileName(pinned),pinnedKey,offlineData.Length,DateTimeOffset.Now.ToUnixTimeSeconds());
+                using(var handle=CloudNative.OpenForTransfer(pinned))
+                    CloudNative.Check(CfSetPinState(handle,1,0,0)); // CF_PIN_STATE_PINNED
+                if(!(await File.ReadAllBytesAsync(pinned)).SequenceEqual(offlineData) || !CloudNative.Inspect(pinned).Pinned)
+                    throw new Exception("pin or hydrate");
+                using(var local=CloudNative.Exclusive(pinned))
+                {
+                    try { CloudNative.Evict(local.SafeFileHandle,pinnedKey); throw new Exception("evicted pinned file"); }
+                    catch(IOException) {}
+                }
                 File.WriteAllBytes(file,data);
                 if(CloudNative.Inspect(file).InSync) throw new Exception("dirty");
                 key=new('B',64);
@@ -54,8 +79,17 @@ internal static class NativeTest
                 }
                 if(!CloudNative.Inspect(file).Offline) throw new Exception("evict");
             }
+            int before=pinnedReads;
+            // Hydrated files may appear as ordinary files while the provider
+            // is disconnected. Check the actual bytes before reconnecting.
+            if(before==0 || !(await File.ReadAllBytesAsync(pinned)).SequenceEqual(offlineData) || pinnedReads!=before)
+                throw new Exception("pinned file unavailable without provider");
             using(var provider=new CloudConnection(root,"test",Download,Console.WriteLine))
             {
+                if(CloudNative.Inspect(pinned) is not {Pinned:true,Offline:false} ||
+                    !File.ReadAllBytes(pinned).SequenceEqual(offlineData) || pinnedReads!=before)
+                    throw new Exception("pinned file changed across reconnect");
+                Console.WriteLine("Passed: pinned bytes available without provider after evicting a different file.");
                 if(!(await File.ReadAllBytesAsync(file)).SequenceEqual(data) || reads<2) throw new Exception("reconnect");
                 string replacement=Path.Combine(temp.FullName,"edit");
                 File.WriteAllBytes(replacement,data);

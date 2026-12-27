@@ -364,11 +364,21 @@ fn flood_wait_stops_saved_removal_without_replaying_the_write() -> Result<()> {
 }
 
 fn joined_message(id: i64, topic_id: i32, path: &str) -> Result<(Value, Vec<u8>)> {
-    let full = blake3::hash(b"abcdef");
+    joined_document(id, topic_id, path, 71, b"abcdef")
+}
+
+fn joined_document(
+    id: i64,
+    topic_id: i32,
+    path: &str,
+    first: i64,
+    bytes: &[u8; 6],
+) -> Result<(Value, Vec<u8>)> {
+    let full = blake3::hash(bytes);
     let caption = format!("#TFS1 {full}\n{path}/{NAME}");
     let parts = vec![
-        (71, 3, blake3::hash(b"abc").to_string()),
-        (72, 3, blake3::hash(b"def").to_string()),
+        (first, 3, blake3::hash(&bytes[..3]).to_string()),
+        (first + 1, 3, blake3::hash(&bytes[3..]).to_string()),
     ];
     let data = serde_json::to_vec(&(NAME, &caption, 6, parts))?;
     let mut m = tagged(id, topic_id);
@@ -443,6 +453,95 @@ fn removal_checks_real_manifests_across_topics_without_downloading_payloads() ->
         2
     );
     assert!(!sent.borrow().iter().any(|q| kind(q) == "deleteMessages"));
+    Ok(())
+}
+
+#[test]
+fn restore_after_restart_reassembles_same_name_in_general_and_neighbor() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let cache = dir.path().join("cache");
+    fs::create_dir(&cache)?;
+    let (mut first, _) = fake(vec![
+        supergroup(),
+        forum(),
+        listing(&[1, 2], 0),
+        supergroup(),
+        forum(),
+        topic(1),
+        supergroup(),
+        forum(),
+        topic(2),
+    ]);
+    first.topics = crate::topics::TopicBook::load(&cache, ME)?;
+    let targets = first.drive_topics(GROUP, false)?;
+    for target in &targets {
+        first.drive_select(target.id)?;
+    }
+    drop(first);
+
+    let mut replies = Vec::new();
+    let cases = [(1, 71, b"ABC123"), (2, 81, b"xyz456")];
+    for (n, start, bytes) in cases {
+        let (catalog, data) = joined_document(start + 2, n, "Фото", start, bytes)?;
+        let scope = || [supergroup(), forum(), topic(n)];
+        replies.extend(scope());
+        replies.push(json!({"@type":"messages","messages":[catalog]}));
+        replies.extend(scope());
+        replies.push(catalog.clone());
+        let mut documents = vec![(catalog, data.as_slice())];
+        for (i, part) in bytes.chunks_exact(3).enumerate() {
+            let mut item = chunk(start + i as i64, n, i);
+            item["content"]["document"]["file_name"] =
+                json!(multipart::chunk_name(blake3::hash(bytes), i));
+            documents.push((item, part));
+        }
+        for (doc, payload) in documents {
+            let file = cache.join(format!("document-{}", doc["id"]));
+            for _ in 0..2 {
+                replies.extend(scope());
+                replies.push(doc.clone());
+            }
+            replies.extend(scope());
+            replies.push(cache_manifest(&file, payload)?);
+            replies.extend(scope());
+        }
+    }
+    let (mut client, sent) = fake(replies);
+    client.cache = cache.canonicalize()?;
+    client.topics = crate::topics::TopicBook::load(&cache, ME)?;
+    assert_eq!(targets.len(), cases.len());
+    for (target, (n, _, expected)) in targets.iter().zip(cases) {
+        let (items, _) = client.restore_page(target.id, None)?;
+        let [(author, file)] = items.as_slice() else {
+            panic!("expected one document in topic {n}")
+        };
+        assert_eq!(
+            (*author, file.chat_id, file.name.as_str()),
+            (ME, target.id, NAME)
+        );
+        let folder = dir.path().join(n.to_string());
+        fs::create_dir(&folder)?;
+        let path = folder.join(NAME);
+        assert_eq!(
+            client.restore_read(*author, file, &path)?,
+            blake3::hash(expected)
+        );
+        assert_eq!(fs::read(path)?, expected);
+    }
+    let sent = sent.borrow();
+    assert_eq!(
+        sent.iter()
+            .filter(|q| kind(q) == "getForumTopicHistory")
+            .map(|q| q["forum_topic_id"].as_i64().unwrap())
+            .collect::<Vec<_>>(),
+        [1, 2]
+    );
+    assert_eq!(sent.iter().filter(|q| kind(q) == "downloadFile").count(), 6);
+    assert!(
+        !sent
+            .iter()
+            .any(|q| matches!(kind(q), "sendMessage" | "deleteMessages"))
+    );
     Ok(())
 }
 

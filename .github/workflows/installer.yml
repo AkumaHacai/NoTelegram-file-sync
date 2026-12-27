@@ -157,7 +157,13 @@ jobs:
           if (Test-Path "$app\TfsDesktop.exe") { throw 'Uninstall failed' }
           if (!$env:TAG) {
             Invoke-NoTFSInstaller i
-            try { Confirm-NoTFSApp $app } finally { Invoke-NoTFSInstaller x }
+            try {
+              Confirm-NoTFSApp $app
+              foreach ($stage in 'create','repair') {
+                dotnet run --project desktop/tests/AdapterSmoke.csproj -c Release --no-build -- --explorer-installed $stage
+                if ($LASTEXITCODE) { throw "Installed Explorer check failed during $stage" }
+              }
+            } finally { Invoke-NoTFSInstaller x }
             if (Test-Path "$app\TfsDesktop.exe") { throw 'Clean uninstall failed' }
           }
           if (Test-Path preview/*.msi) {
@@ -190,6 +196,11 @@ jobs:
             } finally { Invoke-NoTFSInstaller x }
             if (Test-Path "$app\TfsDesktop.exe") { throw 'Preview upgrade uninstall failed' }
           }
+      - name: Check Cloud Files on a clean Windows 11 profile
+        if: env.TAG == '' && matrix.os == 'windows-11-arm'
+        run: |
+          dotnet run --project desktop/tests/AdapterSmoke.csproj -c Release --no-build -- --cloud-native
+          if ($LASTEXITCODE) { throw 'Native Cloud Files check failed' }
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: env.TAG == '' && inputs.keep_packages
         with:

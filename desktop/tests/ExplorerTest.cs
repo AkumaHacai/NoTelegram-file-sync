@@ -159,6 +159,89 @@ internal static class ExplorerTest
         Console.WriteLine("Passed: private registry, missing namespace recovery, partial registration, independent switches and ownership.");
     }
 
+    // This check needs the actual merged Shell registry. It runs only in an
+    // empty, disposable GitHub-hosted profile, never in the default suite.
+    internal static void Installed(string stage)
+    {
+        Check(Environment.GetEnvironmentVariable("GITHUB_ACTIONS")=="true" &&
+            Environment.GetEnvironmentVariable("RUNNER_ENVIRONMENT")=="github-hosted" &&
+            stage is "create" or "repair","requires a disposable hosted runner");
+        string app=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"Programs","NoTFS");
+        string exe=Path.Combine(app,"TfsDesktop.exe");
+        string temp=Path.Combine(Environment.GetEnvironmentVariable("RUNNER_TEMP")!,"NoTFS-Explorer-smoke");
+        string root=Path.Combine(temp,"Library"),source=Path.Combine(temp,"Фото");
+        string entry=Path.Combine(root,"Фото"),link=Path.Combine(entry,"target.lnk");
+        var editor=new ExplorerRegistration(Registry.CurrentUser,exe,Path.Combine(app,"Brand","NoTFS.ico"),root,app,x=>x);
+        ExplorerSource[] entries=[new(source)];
+        bool create=stage=="create";
+        if(create)
+        {
+            Check(!Path.Exists(temp) && editor.ReadOptions()==null && !editor.Pinned,"expected clean Explorer profile");
+            Directory.CreateDirectory(source);
+            File.WriteAllText(Path.Combine(source,"original.txt"),"keep");
+            Check(editor.Apply(ExplorerOptions.Legacy),"register installed copy");
+        }
+        else
+        {
+            Check(editor.ReadOptions()==ExplorerOptions.Legacy && editor.Pinned && !editor.IsOtherCopy() &&
+                !File.Exists(link) && Directory.Exists(entry),"expected the previous process's broken shortcut");
+        }
+        Check(editor.Pinned && ExplorerFolders.Update(root,entries) && File.Exists(link) &&
+            Directory.GetDirectories(root).Length==1 && ExplorerFolders.Resolve(root,entry,entries)==source,
+            "registered shortcut missing or duplicated");
+        foreach(string type in new[]{"Directory","*"})
+        {
+            using var command=Registry.ClassesRoot.OpenSubKey($@"{type}\shell\TelegramFileSync\shell\01Action\command");
+            Check(command?.GetValue(null) as string==ExplorerIntegration.Command(exe,type),"installed verb "+type);
+        }
+        if(create)
+        {
+            File.Delete(link);
+            Console.WriteLine("Passed: installed Explorer node, folder and file verbs. Removed one synthetic shortcut.");
+            return;
+        }
+        dynamic shell=Activator.CreateInstance(Type.GetTypeFromProgID("Shell.Application",true)!)!;
+        dynamic library=shell.NameSpace("::"+ExplorerRegistration.ClassId);
+        Check(library is not null && library.ParseName("Фото").GetFolder.ParseName("original.txt") is not null,
+            "Shell could not open the repaired shortcut through the NoTFS namespace");
+        Check(ExplorerFolders.Update(root,[]) && editor.Apply(default) && !editor.Pinned &&
+            File.ReadAllText(Path.Combine(source,"original.txt"))=="keep","detach damaged source");
+        Console.WriteLine("Passed: new process repaired the shortcut and Shell resolved it through the installed namespace.");
+    }
+
+    private static void BusyShortcut(string temp)
+    {
+        string root=Directory.CreateDirectory(Path.Combine(temp,"BusyRoot")).FullName;
+        string source=Directory.CreateDirectory(Path.Combine(temp,"BusySource")).FullName;
+        ExplorerSource[] entries=[new(source)];
+        Check(ExplorerFolders.Update(root,entries),"missing shortcut for sharing test");
+        string staging=Path.Combine(root,"BusySource"),destination=Path.Combine(root,"Published");
+        string owner;
+        using(var pin=CloudNative.LockRoot(staging)) owner=CloudNative.RootIdentity(pin);
+        // A reader without FILE_SHARE_DELETE blocks renaming the parent on NTFS.
+        using(var reader=File.OpenRead(Path.Combine(staging,"target.lnk")))
+        {
+            var release=new Thread(()=>{ Thread.Sleep(55); reader.Dispose(); });
+            release.Start();
+            try { ExplorerFolders.Publish(staging,destination,owner); }
+            finally { release.Join(); }
+        }
+        Check(!Directory.Exists(staging) && ExplorerFolders.Resolve(root,destination,entries)==source,
+            "temporary read lock prevented shortcut publication");
+        Directory.CreateDirectory(staging);
+        File.WriteAllText(Path.Combine(staging,"user.txt"),"keep");
+        bool collision=false;
+        try { ExplorerFolders.Publish(destination,staging,owner); } catch(IOException) { collision=true; }
+        Check(collision && File.ReadAllText(Path.Combine(staging,"user.txt"))=="keep" &&
+            ExplorerFolders.Resolve(root,destination,entries)==source,"publish overwrote another folder");
+        bool replaced=false;
+        try { ExplorerFolders.Publish(destination,Path.Combine(root,"Wrong"),"replaced"); }
+        catch(InvalidDataException) { replaced=true; }
+        Check(replaced && ExplorerFolders.Resolve(root,destination,entries)==source,
+            "published a shortcut from a different staging directory");
+        Console.WriteLine("Passed: shortcut publication after a temporary NTFS lock and destination collision.");
+    }
+
     private static void Folders(string temp)
     {
         string root=Directory.CreateDirectory(Path.Combine(temp,"Library")).FullName;
@@ -238,6 +321,7 @@ internal static class ExplorerTest
         try
         {
             Registration(temp.FullName);
+            BusyShortcut(temp.FullName);
             Folders(temp.FullName);
         }
         finally

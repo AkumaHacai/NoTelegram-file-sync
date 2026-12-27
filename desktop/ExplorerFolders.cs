@@ -73,6 +73,29 @@ internal static class ExplorerFolders
         return digest.All(char.IsAsciiHexDigit) && text==Stamp(id,identity,digest) ? (id,hasLink) : null;
     }
 
+    internal static void Publish(string staging,string destination,string owner)
+    {
+        // A brief read of target.lnk without FILE_SHARE_DELETE can make NTFS
+        // deny the parent rename. Never overwrite an occupied destination.
+        for(int delay=15;;delay*=2)
+        {
+            try
+            {
+                using(var pin=CloudNative.LockRoot(staging))
+                {
+                    if(!Same.Equals(CloudNative.FinalPath(pin),staging) || CloudNative.RootIdentity(pin)!=owner ||
+                        ReadOwner(staging,owner) is not {HasLink:true}) throw new InvalidDataException(Problem);
+                }
+                Directory.Move(staging,destination);
+                return;
+            }
+            catch(IOException e) when(delay<=120 && (e.HResult&0xffff) is 5 or 32 or 33 && !Path.Exists(destination))
+            {
+                Thread.Sleep(delay);
+            }
+        }
+    }
+
     private static void Create(string root,string name,string path,string id)
     {
         // Stage under a fresh name, publish only after both files are complete.
@@ -80,30 +103,36 @@ internal static class ExplorerFolders
         if(!CreateDirectoryW(staging,0)) throw new IOException(Problem);
         string link=Path.Combine(staging,Link);
         string ini=Path.Combine(staging,Meta);
+        string? owner=null;
         try
         {
             using(var pin=CloudNative.LockRoot(staging))
             {
                 if(!Same.Equals(CloudNative.FinalPath(pin),staging)) throw new IOException();
+                owner=CloudNative.RootIdentity(pin);
                 ShellLink.Save(path,link);
                 string digest=Convert.ToHexString(SHA256.HashData(ReadFile(link,1024*1024)));
                 using(var output=new FileStream(ini,FileMode.CreateNew,FileAccess.Write,FileShare.None))
                 using(var writer=new StreamWriter(output,Encoding.Unicode))
-                    writer.Write(Stamp(id,CloudNative.RootIdentity(pin),digest));
+                    writer.Write(Stamp(id,owner,digest));
                 File.SetAttributes(ini,FileAttributes.Hidden|FileAttributes.System);
                 File.SetAttributes(staging,FileAttributes.ReadOnly);
             }
-            Directory.Move(staging,Path.Combine(root,name));
+            Publish(staging,Path.Combine(root,name),owner);
         }
         catch
         {
             // No recursive cleanup, even for an unpublished directory.
-            if(Directory.Exists(staging) && !File.GetAttributes(staging).HasFlag(FileAttributes.ReparsePoint))
+            if(owner!=null && Directory.Exists(staging) && !File.GetAttributes(staging).HasFlag(FileAttributes.ReparsePoint))
             {
-                File.Delete(link);
-                File.Delete(ini);
-                File.SetAttributes(staging,FileAttributes.Normal);
-                Directory.Delete(staging);
+                using(var pin=CloudNative.LockRoot(staging))
+                {
+                    if(!Same.Equals(CloudNative.FinalPath(pin),staging) || CloudNative.RootIdentity(pin)!=owner) throw;
+                    File.Delete(link);
+                    File.Delete(ini);
+                    File.SetAttributes(staging,FileAttributes.Normal);
+                }
+                Directory.Delete(staging,recursive:false);
             }
             throw;
         }
