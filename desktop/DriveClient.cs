@@ -110,8 +110,35 @@ internal sealed record BackupPlan(long Files,long Bytes,long Skipped,long Limit,
     internal bool ComparePremium => !Premium && PremiumLimit>Limit && PremiumParts>0 && PremiumParts<MaxParts;
 }
 internal sealed record BackupProgress(string Stage, long Files, long Bytes, long Parts);
+internal sealed record RestoreProgress(long Parts,long Bytes);
+internal sealed record RestoreDisk(string Role,string Disk,long Required,long Available,long Shortfall);
+internal sealed record RestoreSpace(bool Ready,RestoreDisk[] Disks)
+{
+    internal bool Valid =>
+        Disks is [{Role:"both"}] or [{Role:"cache"},{Role:"output"}] &&
+        Disks.All(d=>d is {Disk.Length:>0,Required:>=0,Available:>=0} &&
+            d.Shortfall==Math.Max(0,d.Required-d.Available)) &&
+        Ready==Disks.All(d=>d.Shortfall==0);
+}
+internal sealed record RestorePreview(string Status,string Plan,long Files,long Bytes,long Parts,long Skipped,
+    long TransferBytes,long TemporaryBytes,RestoreProgress Retained,RestoreSpace Space,
+    string[]? Restricted=null,string? Token=null)
+{
+    internal static bool ValidToken(string? value) => value is {Length:64} && value.All(char.IsAsciiHexDigit);
+    internal bool Valid => Status=="partsAvailable" && ValidToken(Plan) &&
+        Files>=0 && Bytes>=0 && Parts>=0 && Skipped>=0 && TransferBytes>=0 && TemporaryBytes>=0 &&
+        Retained is {Parts:>=0,Bytes:>=0} && Retained.Parts<=Parts && Retained.Bytes<=TemporaryBytes &&
+        (Retained.Parts==Parts)==(TransferBytes==0) && Space is {Valid:true} &&
+        (Restricted==null ? Token==null : Restricted.Length>0 && Restricted.All(p=>!string.IsNullOrEmpty(p)) && ValidToken(Token));
+}
+internal sealed record RestoreProblem(string? RestoreFailure,long? Part,string? Status,RestoreProgress? Retained,
+    string? Retry,RestoreSpace? Space,bool CleanupPending=false)
+{
+    internal static RestoreProblem? From(Exception error) => error.Data[typeof(RestoreProblem)] as RestoreProblem;
+}
 internal sealed record BackupResult(long Files, long Bytes, long Parts, long Skipped, string Catalog, DriveFile? File = null,
-    long Stored = 0,long Declined=0,string[]? Busy=null,bool? Verified=null);
+    long Stored = 0,long Declined=0,string[]? Busy=null,bool? Verified=null,string? Status=null,
+    string[]? DeclinedPaths=null,RestoreProgress? Reused=null,RestoreProgress? Retained=null);
 internal sealed record RecentFiles(long Chat, List<DriveFile> Files);
 internal sealed record UsedChats(List<Target> Targets, long[] Checked, bool Partial, List<RecentFiles> Recent);
 internal sealed record Target(long Id, string Title, string Kind, bool Forum=false, long GroupId=0,
@@ -333,20 +360,28 @@ internal sealed partial class DriveClient : IDisposable
         if (line is null) throw new IOException("Соединение с NoTFS закрыто. Повторите вход.");
         var response = JsonSerializer.Deserialize<JsonElement>(line);
         if (response.TryGetProperty("event", out _)) return response;
+        // Keep the existing exception types for queue cancellation, access
+        // revocation and retries. The caller can inspect the recovery report.
+        T WithRestore<T>(T error) where T:Exception
+        {
+            if(response.TryGetProperty("restoreFailure",out _) || response.TryGetProperty("retained",out _))
+                error.Data[typeof(RestoreProblem)]=response.Deserialize<RestoreProblem>(Json);
+            return error;
+        }
         if(response.TryGetProperty("cancelled",out var cancelled) && cancelled.ValueKind==JsonValueKind.True)
-            throw new OperationCanceledException();
+            throw WithRestore(new OperationCanceledException());
         if (!response.GetProperty("ok").GetBoolean())
         {
             string message=response.TryGetProperty("error",out var error) ? Display(error.GetString()) : "NoTFS не смог выполнить операцию.";
             if(response.TryGetProperty("stop",out var stop) && stop.GetString() is "access" or "throttled")
-                throw new RejectedDriveException(message,stop.GetString()=="throttled");
+                throw WithRestore(new RejectedDriveException(message,stop.GetString()=="throttled"));
             if(stop.ValueKind==JsonValueKind.String && stop.GetString()=="massEdit")
                 throw new MassEditException(message);
             if(response.TryGetProperty("backupFailure",out var reason) && reason.GetString() is "changed" or "pending" or "storage")
                 throw new BackupDeliveryException(reason.GetString()!,message);
             if(response.TryGetProperty("transient",out var temporary) && temporary.ValueKind==JsonValueKind.True)
-                throw new TemporaryDriveException(message);
-            throw new InvalidOperationException(message);
+                throw WithRestore(new TemporaryDriveException(message));
+            throw WithRestore(new InvalidOperationException(message));
         }
         return response;
     }
@@ -700,20 +735,38 @@ internal sealed partial class DriveClient : IDisposable
         BackupCheckpoint? checkpoint=null) =>
         BackupOperation(KeyRequest(new { op = "backup", folder=SourceRequest(folder,chat,SelectionMode.Backup), key, chat, token,verify,pre_skipped=preSkipped,live_sqlite=liveSqlite,rules=(selection??FileRules.Backup).Wire(true) },key,mode,password), chat, progress,checkpoint);
 
-    internal async Task<BackupResult> RestoreBackupAsync(long id,string key,string dest,long chat,Action<BackupProgress> progress,
-        string mode="local",string password="",Func<string[],Task<bool>>? confirm=null)
+    internal async Task<RestorePreview> CheckBackupAsync(long id,string key,string dest,long chat,Action<BackupProgress> progress,
+        string mode="local",string password="")
     {
-        if(chat>0) throw new InvalidDataException();
-        Task<JsonElement> Restore(object? decision)=>RequestAsync(
-            KeyRequest(new { op="restorebackup",id,key,dest,chat,decision },key,mode,password),backup:progress);
-        var reply=await Restore(null);
+        if(chat>0 || id<=0) throw new InvalidDataException();
+        var reply=await RequestAsync(KeyRequest(new {op="restorebackup",step="check",id,key,dest,chat},
+            key,mode,password),backup:progress);
+        return reply.Deserialize<RestorePreview>(Json) is {Valid:true} plan ? plan : throw new InvalidDataException();
+    }
+
+    internal async Task<BackupResult> RestoreBackupAsync(long id,string key,string dest,long chat,Action<BackupProgress> progress,
+        string mode="local",string password="",Func<string[],Task<bool>>? confirm=null,RestorePreview? preview=null)
+    {
+        if(chat>0 || id<=0 || preview is not (null or {Valid:true,Space.Ready:true})) throw new InvalidDataException();
+        Task<JsonElement> Restore(object? decision,string? plan)
+        {
+            object request=plan==null ? new { op="restorebackup",id,key,dest,chat,decision } :
+                new { op="restorebackup",id,key,dest,chat,decision,step=new { confirm=plan } };
+            return RequestAsync(KeyRequest(request,key,mode,password),backup:progress);
+        }
+        object? decision=null;
+        if(preview?.Restricted is {} restricted)
+            decision=new { token=preview.Token,allow=confirm!=null && await confirm(restricted) };
+        var reply=await Restore(decision,preview?.Plan);
         if(reply.TryGetProperty("restricted",out var list))
         {
             var token=reply.GetProperty("token").GetString();
-            if(token is not {Length:64} || list.Deserialize<string[]>() is not {Length:>0} paths)
+            string? plan=reply.TryGetProperty("plan",out var fingerprint) ? fingerprint.GetString() : null;
+            if(preview!=null || !RestorePreview.ValidToken(token) || plan!=null && !RestorePreview.ValidToken(plan) ||
+                list.Deserialize<string[]>() is not {Length:>0} paths)
                 throw new InvalidDataException();
             bool allow=confirm!=null && await confirm(paths);
-            reply=await Restore(new {token,allow});
+            reply=await Restore(new {token,allow},plan);
         }
         return ReadBackupResult(reply);
     }
@@ -748,6 +801,15 @@ internal sealed partial class DriveClient : IDisposable
         var result=reply.Deserialize<BackupResult>(Json);
         return result is { Files: >= 0, Bytes: >= 0, Parts: >= 0, Skipped: >= 0, Declined:>=0, Catalog.Length: > 0 }
             && (result.Busy==null || result.Busy.Length<=result.Skipped && result.Busy.All(p=>p is {Length:>0}))
+            && (result.DeclinedPaths==null || result.DeclinedPaths.LongLength==result.Declined && result.DeclinedPaths.All(p=>!string.IsNullOrEmpty(p)))
+            && (result.Reused==null || result.Reused is {Bytes:>=0,Parts:>=0} && result.Reused.Parts<=result.Parts)
+            && result.Status switch {
+                null => true, // pre-0.8 reply
+                "contentVerified" => result.Verified==true,
+                "restored" => result.Skipped==0 && result.Declined==0,
+                "restoredWithSkips" => (result.Skipped>0 || result.Declined>0) && (result.Declined==0 || result.DeclinedPaths!=null),
+                _ => false
+            }
             ? result : throw new InvalidDataException();
     }
 

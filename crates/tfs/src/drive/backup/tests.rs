@@ -1,6 +1,7 @@
 use super::*;
 use tempfile::tempdir;
 
+mod restore08;
 mod resume;
 mod review;
 
@@ -266,6 +267,8 @@ fn cloud_key_is_encrypted_before_upload_and_restores_without_local_key() -> Resu
             .is_err()
         );
         assert!(!dest.exists());
+        let mut expected = result;
+        expected["status"] = json!("restored");
         assert_eq!(
             job.restore(
                 &mut store,
@@ -275,7 +278,7 @@ fn cloud_key_is_encrypted_before_upload_and_restores_without_local_key() -> Resu
                 None,
                 &mut |_| Ok(())
             )?,
-            result
+            expected
         );
         assert_eq!(fs::read(dest.join("input.txt"))?, b"content");
         assert_eq!(fs::read_dir(&profile)?.count(), 0);
@@ -364,9 +367,11 @@ fn database_export_roundtrip() -> Result<()> {
         &mut |_| Ok(()),
     )?;
     job.verify(&mut store, &root, cloud(true), &mut |_| Ok(()))?;
+    let mut expected = result;
+    expected["status"] = json!("restored");
     assert_eq!(
         job.restore(&mut store, &root, cloud(true), &dest, None, &mut |_| Ok(()))?,
-        result
+        expected
     );
     let file = fs::read_dir(source)?.next().unwrap()?;
     assert_eq!(
@@ -469,7 +474,10 @@ fn boundaries_nested_empty_and_tamper() -> Result<()> {
         None,
         &mut |_| Ok(()),
     )?;
-    assert_eq!(restored, result);
+    let mut expected = result;
+    expected["status"] = json!("restoredWithSkips");
+    expected["reused"] = json!({"parts":1,"bytes":remote.files[0].0.size});
+    assert_eq!(restored, expected);
     assert_eq!(restored["skipped"], 3);
     assert_eq!(fs::read(dest.join("01/测试.bin"))?, random);
     assert!(dest.join("01/empty").is_dir());
@@ -1204,6 +1212,13 @@ fn backup_review_skip_and_consent_preserve_other_entries() -> Result<()> {
         assert_eq!(fs::read(dest.join("plain.txt"))?, b"normal file");
         assert_eq!(result["files"], if allow { 8 } else { 3 });
         assert_eq!(result["bytes"], if allow { 75 } else { 31 });
+        if !allow {
+            let paths = result["declinedPaths"].as_array().unwrap();
+            assert_eq!(result["declined"], restricted.len());
+            assert_eq!(paths.len(), restricted.len());
+            assert!(restricted.iter().all(|name| paths.contains(&json!(name))));
+            assert_eq!(result["status"], "restoredWithSkips");
+        }
     }
     Ok(())
 }

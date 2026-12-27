@@ -81,6 +81,18 @@ impl std::error::Error for Unavailable {}
 // Only static labels are allowed. The request can contain paths, account IDs,
 // captions and search terms. The server error may echo any of them.
 const SENDER_SEARCH: &str = "Не удалось найти свои сообщения";
+const OPEN_MESSAGE: &str = "Не удалось открыть сообщение";
+
+/// A failed access check for a chat or topic is not a missing backup part.
+/// Keep the original TDLib classification for callers that require a 404.
+#[derive(Debug)]
+pub struct MissingMessage;
+impl std::fmt::Display for MissingMessage {
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        out.write_str("Сообщение недоступно. Обновите список.")
+    }
+}
+impl std::error::Error for MissingMessage {}
 
 fn operation(request: &Value) -> &'static str {
     match kind(request) {
@@ -96,7 +108,7 @@ fn operation(request: &Value) -> &'static str {
             "Не удалось подтвердить удаление. Проверьте права и обновите список."
         }
         "getChat" | "getSupergroup" | "getBasicGroup" => "Не удалось проверить доступ к чату",
-        "getMessage" => "Не удалось открыть сообщение",
+        "getMessage" => OPEN_MESSAGE,
         "downloadFile" => "Не удалось загрузить документ",
         _ => "Telegram отклонил запрос",
     }
@@ -226,6 +238,20 @@ fn error(event: &Value, operation: &'static str) -> anyhow::Error {
             transient: matches!(code, 500..=599),
             throttled: matches!(code, 420 | 429),
         });
+    }
+    if operation == OPEN_MESSAGE
+        && matches!(
+            err.downcast_ref::<Unavailable>(),
+            Some(Unavailable::Request { .. })
+        )
+        && (code == 404
+            || code == 400
+                && matches!(
+                    event["message"].as_str(),
+                    Some("Message not found" | "MESSAGE_ID_INVALID" | "MSG_ID_INVALID")
+                ))
+    {
+        return err.context(MissingMessage);
     }
     err
 }
@@ -531,6 +557,31 @@ impl Drop for Client {
 mod sync_tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn missing_backup_message_requires_a_message_lookup_and_a_specific_rejection() {
+        for (request, code, message, missing) in [
+            ("getMessage", 404, "Not Found", true),
+            ("getMessage", 400, "Message not found", true),
+            ("getMessage", 400, "MESSAGE_ID_INVALID", true),
+            ("getMessage", 400, "malformed call", false),
+            ("getMessage", 403, "CHANNEL_PRIVATE", false),
+            ("getMessage", 500, "timeout", false),
+            ("getForumTopic", 404, "TOPIC_DELETED", false),
+            ("getChat", 404, "Not Found", false),
+        ] {
+            let err = error(
+                &json!({"code":code,"message":message}),
+                operation(&json!({"@type":request})),
+            );
+            assert_eq!(err.is::<MissingMessage>(), missing, "{request} {message}");
+            if missing {
+                assert!(
+                    matches!(err.downcast_ref::<Unavailable>(),Some(Unavailable::Request{code:c,..}) if *c==code)
+                );
+            }
+        }
+    }
     #[test]
     fn scope_of_sync_errors_does_not_depend_on_translated_text() {
         for (code, message, fatal, transient) in [

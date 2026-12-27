@@ -9,6 +9,7 @@ const SMALL: &[u8] = b"small file after the multi-volume file\n";
 struct LinkedDocuments {
     root: PathBuf,
     documents: Vec<DriveFile>,
+    downloaded: Vec<i64>,
 }
 
 impl Transport for LinkedDocuments {
@@ -72,7 +73,12 @@ impl Transport for LinkedDocuments {
                 .starts_with(&self.root)
         );
         ensure!(&self.info(file.id)? == file);
-        fs::hard_link(self.root.join(file.id.to_string()), dest)?;
+        // Like TDLib, give the reader a private copy that can be retained
+        // safely. A hard link back to a "remote" document would hide writes.
+        fs::copy(self.root.join(file.id.to_string()), dest)?;
+        if file.name.ends_with(".tfspart") {
+            self.downloaded.push(file.id);
+        }
         Ok(())
     }
 }
@@ -101,7 +107,7 @@ fn digest(path: &Path) -> Result<blake3::Hash> {
 }
 
 #[test]
-#[ignore = "requires 21 GiB free in the temporary directory and hard link support; use --release"]
+#[ignore = "requires 27 GiB free in the temporary directory and hard link support; use --release"]
 fn backup_over_8_gib() -> Result<()> {
     let (limit, expected_parts) = if std::env::var_os("TFS_TEST_FREE").is_some() {
         (FREE_LIMIT, 5)
@@ -110,7 +116,7 @@ fn backup_over_8_gib() -> Result<()> {
     };
     let temp = tempfile::tempdir()?;
     let root = temp.path().canonicalize()?;
-    tfs_agent::check_space(&root, 21 << 30)?;
+    tfs_agent::check_space(&root, 27 << 30)?;
     let profile = root.join("profile");
     let folder = root.join("documents");
     let key = root.join("recovery.tfskey");
@@ -134,6 +140,7 @@ fn backup_over_8_gib() -> Result<()> {
     let mut transport = LinkedDocuments {
         root,
         documents: Vec::new(),
+        downloaded: Vec::new(),
     };
     let preview = job.preview(&folder)?;
     let total = LARGE_SIZE + SMALL.len() as u64;
@@ -182,6 +189,10 @@ fn backup_over_8_gib() -> Result<()> {
         },
     )?;
     assert_eq!(transport.documents[..2], previous);
+    // Upload reconciliation independently downloads the receipt lost above.
+    // Count only recovery traffic from here on.
+    assert_eq!(transport.downloaded, [2]);
+    transport.downloaded.clear();
     eprintln!("create {} ms", start.elapsed().as_millis());
     let (catalog, parts) = transport
         .documents
@@ -207,6 +218,25 @@ fn backup_over_8_gib() -> Result<()> {
     fs::remove_file(source)?;
     fs::remove_file(folder.join("small.txt"))?;
     let start = std::time::Instant::now();
+    let first_bytes = parts[0].size;
+    let interrupted = job
+        .restore(
+            &mut transport,
+            &catalog,
+            key::Key::Local(key.clone()),
+            &dest,
+            None,
+            &mut |event| {
+                if event["stage"] == "restore" && event["parts"] == 1 {
+                    anyhow::bail!(tfs_telegram::transfer::Cancelled);
+                }
+                Ok(())
+            },
+        )
+        .unwrap_err();
+    assert!(interrupted.is::<tfs_telegram::transfer::Cancelled>());
+    assert_eq!(transport.downloaded, [1]);
+    assert!(!dest.try_exists()?);
     let restored = Job {
         limit: FREE_LIMIT,
         ..job
@@ -221,6 +251,11 @@ fn backup_over_8_gib() -> Result<()> {
     )?;
     eprintln!("restore {} ms", start.elapsed().as_millis());
     assert_eq!(restored["parts"], expected_parts);
+    assert_eq!(restored["reused"], json!({"parts":1,"bytes":first_bytes}));
+    assert_eq!(
+        transport.downloaded,
+        (1..=expected_parts as i64).collect::<Vec<_>>()
+    );
     assert_eq!(restored["bytes"], total);
     assert_eq!(digest(&dest.join("large.bin"))?, expected);
     assert_eq!(fs::read(dest.join("small.txt"))?, SMALL);
@@ -266,6 +301,7 @@ fn local_snapshot_round_trip() -> Result<()> {
     let mut store = LinkedDocuments {
         root,
         documents: vec![],
+        downloaded: Vec::new(),
     };
     let (created, catalog) = job.create(
         &mut store,
@@ -290,7 +326,9 @@ fn local_snapshot_round_trip() -> Result<()> {
         None,
         &mut |_| Ok(()),
     )?;
-    assert_eq!(restored, created);
+    let mut expected = created;
+    expected["status"] = json!("restored");
+    assert_eq!(restored, expected);
     let output = job.scan(&dest)?;
     assert_eq!(output.items.len(), plan.items.len());
     for (before, after) in plan.items.iter().zip(output.items.iter()) {

@@ -795,6 +795,7 @@ Check(JsonSerializer.Deserialize<JsonElement>(readLog.ToString()).GetProperty("a
 Check(JsonSerializer.Deserialize<JsonElement>(readLog.ToString()).GetProperty("folder").GetString()==treeDestination);
 Console.WriteLine("Passed: recover across empty history pages with an independent destination.");
 await RecoveryTest.Run();
+await BackupRestoreTest.Run();
 await TopicRemovalTest.Run();
 #if WINDOWS
 ExplorerTest.Run();

@@ -163,6 +163,63 @@ pub fn available_space(path: &Path) -> Result<u64> {
     os::available(dir.path())
 }
 
+/// Stable across writes and same-volume renames. A path alone cannot identify
+/// a directory selected before a network request or an interrupted download.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct FileIdentity {
+    pub volume: u64,
+    pub id: [u8; 16],
+    pub created: u64,
+}
+
+pub fn file_identity(file: &File) -> Result<FileIdentity> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        let info = recovery::file_id(file)?;
+        ensure!(info.FileId.Identifier != [0; 16], "missing file identity");
+        Ok(FileIdentity {
+            volume: info.VolumeSerialNumber,
+            id: info.FileId.Identifier,
+            created: file.metadata()?.creation_time(),
+        })
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let md = file.metadata()?;
+        Ok(FileIdentity {
+            volume: md.dev(),
+            id: u128::from(md.ino()).to_le_bytes(),
+            created: md
+                .created()
+                .ok()
+                .and_then(|v| v.duration_since(UNIX_EPOCH).ok())
+                .map_or(0, |v| v.as_nanos() as u64),
+        })
+    }
+}
+
+/// Discard one previously identified ciphertext file in the locked profile.
+/// Never follow a replacement link or recursively clean a cache directory.
+pub fn discard_part(path: &Path, expected: FileIdentity) -> Result<()> {
+    #[cfg(windows)]
+    {
+        recovery::discard_part(path, expected)
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let md = fs::symlink_metadata(path)?;
+        ensure!(
+            md.is_file() && md.nlink() == 1 && file_identity(&File::open(path)?)? == expected,
+            "cache identity changed"
+        );
+        fs::remove_file(path)?;
+        Ok(())
+    }
+}
+
 pub fn check_space(path: &Path, bytes: u64) -> Result<()> {
     let free = available_space(path)?;
     ensure!(
@@ -263,6 +320,20 @@ impl Restore {
             let _ = profile;
             Ok(work)
         }
+    }
+
+    /// A failed transaction can leave plaintext waiting for an external
+    /// reader. Inspect the profile without touching a stage or following links.
+    pub fn cleanup_pending(profile: &Path) -> Result<bool> {
+        #[cfg(windows)]
+        for item in fs::read_dir(profile)? {
+            if item?.file_name().to_str().is_some_and(recovery::is_ticket) {
+                return Ok(true);
+            }
+        }
+        #[cfg(unix)]
+        let _ = profile;
+        Ok(false)
     }
 
     /// Sweep only registered stages. A busy or ambiguous entry stays pending.
