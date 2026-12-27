@@ -11,6 +11,7 @@ The four guides above cover installation, sign-in, a first transfer, folder sche
 | Save file versions, schedule backups or connect via a proxy | [Folder settings](../README.md#file-versions-and-full-backups) · [Telegram proxy](../README.md#connect-through-a-proxy) · [Live test](status.md#live-telegram-test) |
 | Understand access and storage | [Account, files, keys and network requests](../PRIVACY.md) · [Report a security problem](../SECURITY.md) |
 | Check whether a workflow has been tested | [Current results and limits](status.md) · [Clean-profile recovery test](recovery-test.md) |
+| Plan a change or test a release | [Technical plan through 1.0 in Russian](technical-plan.md) · [How to record test results](technical-plan.md#протокол-проверки) |
 | See what changed or help out | [Changelog](../CHANGELOG.md) · [Roadmap](../ROADMAP.md) · [Contributing](../CONTRIBUTING.md) · [Code of conduct](../CODE_OF_CONDUCT.md) |
 | Build and verify Windows packages | [Build](../CONTRIBUTING.md#build-on-windows) · [Release checklist](release.md) · [Component notices](../THIRD_PARTY_NOTICES.md) |
 
@@ -23,6 +24,8 @@ The four guides above cover installation, sign-in, a first transfer, folder sche
 - [Расписание](desktop.md#расписание-и-проверка-копий) · [SQLite](desktop.md#открытая-sqlite) · [Серверные базы](desktop.md#экспорт-работающей-серверной-базы)
 
 ## Устройство и проверка
+
+В [техническом плане до 1.0](technical-plan.md) для каждой версии собраны готовые функции, оставшиеся задачи и тесты с ожидаемыми результатами.
 
 | Тема | Документы |
 | --- | --- |
