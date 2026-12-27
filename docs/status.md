@@ -1,6 +1,6 @@
 # NoTFS alpha test results
 
-**21 December 2026 UTC · Windows 11** · [NoTFS 0.7.5](https://github.com/AkumaHacai/NoTelegram-file-sync/releases/tag/v0.7.5) · [Regular channel](https://github.com/AkumaHacai/NoTelegram-file-sync/releases/latest) · [Changes](../CHANGELOG.md). Use disposable files for a first test. Keep an independent backup and recovery keys outside the source folder.
+**27 December 2026 UTC · Windows 11** · [NoTFS 0.7.5](https://github.com/AkumaHacai/NoTelegram-file-sync/releases/tag/v0.7.5) · [Regular channel](https://github.com/AkumaHacai/NoTelegram-file-sync/releases/latest) · [Changes](../CHANGELOG.md). Use disposable files for a first test. Keep an independent backup and recovery keys outside the source folder.
 
 [Getting started](../README.md) · [Руководство для Windows](desktop.md) · [Проверки на русском](#что-проверяли) · [Release checklist](release.md)
 
@@ -17,7 +17,9 @@
 | Windows packages | Passed on x64 and ARM64 | The [first installer run](https://github.com/AkumaHacai/NoTelegram-file-sync/actions/runs/52157212999) for [205afdf](https://github.com/AkumaHacai/NoTelegram-file-sync/commit/205afdfaa21956f1fbe158e69724909aec866b3e) checked 471 files per architecture, ZIP startup, MSI install, upgrades and removal. A second process recreated a missing shortcut and the Windows Shell opened it through the registered namespace. |
 | UI and local recovery | Passed on Windows 11 Home x64, build 26300 | WinUI checked four languages in both themes. A separate instrumented build passed 11 Russian WinApp scenarios per theme. An archive over 8 GiB restored from five parts and from three parts at the two size limits. SQL Server LocalDB restored a committed transaction with both rows and the expected total. |
 
-The [candidate checks](https://github.com/AkumaHacai/NoTelegram-file-sync/actions/workflows/ci.yml?query=branch%3Acodex%2F0.7.6-rc-checks) and [installer runs](https://github.com/AkumaHacai/NoTelegram-file-sync/actions/workflows/installer.yml?query=branch%3Acodex%2F0.7.6-rc-checks) record the exact revision for each attempt. The first CI run flagged a Clippy warning in the new test. The next revision uses fixed-size array chunks and extends the upgrade checks to recovery paths, topic bindings and paused edits.
+At [2a1b652](https://github.com/AkumaHacai/NoTelegram-file-sync/commit/2a1b6526f9ab898b87e0c1f5f88856dbd0636b9a), [CI](https://github.com/AkumaHacai/NoTelegram-file-sync/actions/runs/52158366971) passed after the new test switched to fixed-size array chunks to satisfy Clippy. The standard Rust suite passed 316 tests. All five opt-in tests passed separately on x64. The independent archive reader verified four files across two volumes, including a file over 4 GiB. All 30 additional Explorer runs passed.
+
+The [x64 and ARM64 upgrades](https://github.com/AkumaHacai/NoTelegram-file-sync/actions/runs/52158367905) preserved the selected recovery location and NTFS identity, the 0.7.5 timed schedule and the pre.4 General binding with a pause for bulk edits. The [installer workflow](https://github.com/AkumaHacai/NoTelegram-file-sync/actions/workflows/installer.yml?query=branch%3Acodex%2F0.7.6-rc-checks) now logs package SHA-256 values and compares each ZIP file with its installed copy on clean installs and both upgrade paths.
 
 ## 0.7.6-pre.4 preview checks
 
@@ -207,6 +209,8 @@ dotnet run --project desktop/tests/AdapterSmoke.csproj -c Release -- --database-
 ```
 
 ## Что проверяли
+
+Кандидат [0.7.6](#076-candidate-checks) прошёл 316 обычных и 5 дополнительных тестов Rust. В Проводнике исправили сбой создания ярлыка при краткой блокировке файла. На x64 и ARM64 прошли установка, обновления с 0.7.5 и pre.4 и удаление. В 16 проверках тем ответы Telegram имитировали. До стабильного выпуска остаётся [проверить доставку, восстановление и границы удаления в тестовой группе](technical-plan.md#076).
 
 В [0.7.6-pre.4](#076-pre4-preview-checks) проверили настройки на четырёх языках в светлой и тёмной темах. WinApp подтвердил, что после закрытия «Работы с файлами» черновик остаётся в настройках, а «Отмена» сохраняет прежние значения. Отдельно проверили очистку поиска до получения ответа, в том числе во время другой операции. Для этих проверок использовали тестовые данные без входа в Telegram.
 

@@ -73,6 +73,7 @@ jobs:
             if ((Get-Content -LiteralPath "$($file.DirectoryName)/SHA256SUMS.txt") -notcontains "$sha  $($file.Name)") {
               throw "Checksum mismatch for $name"
             }
+            Write-Host "SHA256 $name $sha"
           }
           function Save-NoTFSRelease([string]$tag, [string]$folder, [string]$productVersion=$tag.Substring(1)) {
             gh release download $tag --repo "$env:GITHUB_REPOSITORY" -D $folder -p "NoTFS-$productVersion-win-$env:ARCH.msi" -p SHA256SUMS.txt
@@ -124,8 +125,22 @@ jobs:
             if ($count -ne 1) { throw "Expected a single NoTFS installation, found $count" }
             $products.GetType().InvokeMember('Item', $get, $null, $products, @(0))
           }
+          function Confirm-NoTFSPayload([string]$folder, [hashtable]$expected) {
+            if (!$expected.Count) { throw 'Empty portable package' }
+            foreach ($path in $expected.Keys) {
+              $file = Join-Path $folder $path
+              if (!(Test-Path -LiteralPath $file -PathType Leaf) -or
+                  (Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash -cne $expected[$path]) {
+                throw "Installed file differs from ZIP: $path"
+              }
+            }
+            Write-Host "PASS all $($expected.Count) ZIP files match installed SHA256 on $env:ARCH"
+          }
           function Confirm-NoTFSApp([string]$folder) {
-            if (!$env:TAG -and $folder -eq $app) { $null = Get-NoTFSProductCode }
+            if (!$env:TAG -and $folder -eq $app) {
+              $null = Get-NoTFSProductCode
+              Confirm-NoTFSPayload $folder $payload
+            }
             $version = [Reflection.AssemblyName]::GetAssemblyName("$folder\TfsDesktop.dll").Version.ToString(3)
             if ((Split-Path -Leaf $msi) -cne "NoTFS-$version-win-$env:ARCH.msi") { throw 'Wrong installed version' }
             $expected = if ($env:TAG) { $env:TAG } else { $env:CANDIDATE_TAG }
@@ -147,7 +162,14 @@ jobs:
           }
           if (!$env:TAG) {
             Expand-Archive -LiteralPath (Get-Item current/*.zip).FullName -DestinationPath portable
-            Confirm-NoTFSApp (Resolve-Path portable).Path
+            # Capture only distributed files, before the startup test writes its log.
+            $portable = (Resolve-Path -LiteralPath portable).Path
+            $payload = @{}
+            foreach ($file in Get-ChildItem -LiteralPath $portable -Recurse -File -Force) {
+              $path = [IO.Path]::GetRelativePath($portable, $file.FullName)
+              $payload.Add($path, (Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash)
+            }
+            Confirm-NoTFSApp $portable
           }
           if (Test-Path previous/*.msi) {
             Invoke-NoTFSInstaller i (Get-Item previous/*.msi).FullName
@@ -194,9 +216,6 @@ jobs:
             Invoke-NoTFSInstaller i $msi
             try {
               Confirm-NoTFSApp $app
-              foreach ($file in 'TfsDesktop.dll','tfs.exe') {
-                if ((Get-FileHash "$app\$file").Hash -ne (Get-FileHash "portable\$file").Hash) { throw "Preview file remains: $file" }
-              }
               if ((Get-NoTFSProductCode) -eq $previewCode) { throw 'Preview registration was not replaced' }
               dotnet run --project tools/upgrade/Upgrade.csproj -c Release --no-build -- check $app $store $previewVersion
               if ($LASTEXITCODE) { throw 'Upgrade changed the preview profile' }
