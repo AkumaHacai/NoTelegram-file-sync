@@ -4,6 +4,12 @@
 
 [Getting started](../README.md) · [Руководство для Windows](desktop.md) · [Проверки на русском](#что-проверяли) · [Release checklist](release.md)
 
+## 0.9.0-pre.2 forum checks
+
+On 28 December 2026 a private Telegram forum was tested through TG WS. General and two topics with the same name received one synthetic document each. A fourth, closed topic rejected an upload. Two separate folders were synchronized to the first of the matching topics.
+
+The first candidate missed the file in General. With an empty query and the document filter, Telegram returned no messages. A request for the same topic without that filter returned the document and a service message. After the fix, the client showed the five expected files in their respective topics and restored them byte for byte. The closed topic stayed empty. Regression tests also cover text-only pages, cursor progression, other authors and neighboring topics.
+
 ## 0.7.6 release checks
 
 **[Stable 0.7.6](https://github.com/AkumaHacai/NoTelegram-file-sync/releases/tag/v0.7.6) · 27 December 2026.** The release went ahead with the [live Telegram test](technical-plan.md#076) deferred. The Test DC client received no reply before QR sign-in. No account was authorized and no messages were sent or deleted. Test topic delivery and removal with disposable data before relying on them.
