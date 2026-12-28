@@ -54,6 +54,7 @@ public sealed partial class MainWindow : Window
             args.ItemContainer.FlowDirection=Files.FlowDirection;
             if(args.ItemIndex+3>=Files.Items.Count) QueueNextPage();
         };
+        Status.CloseButtonClick+=(_,_)=>AcknowledgeNotice();
         _dismissStatus = DispatcherQueue.CreateTimer();
         _dismissStatus.Interval = TimeSpan.FromSeconds(7);
         _dismissStatus.IsRepeating = false;
@@ -105,7 +106,8 @@ public sealed partial class MainWindow : Window
         if (changed && page != Manager) Viewport.ChangeView(0, 0, null, true);
     }
 
-    private void Notify(string message, InfoBarSeverity severity = InfoBarSeverity.Success, string? title = null)
+    private void Notify(string message, InfoBarSeverity severity = InfoBarSeverity.Success, string? title = null,
+        [System.Runtime.CompilerServices.CallerMemberName] string command="",long? chat=null)
     {
         _dismissStatus.Stop();
         bool manager = Manager.Visibility == Visibility.Visible;
@@ -116,8 +118,14 @@ public sealed partial class MainWindow : Window
         Status.Title = title == null ? "" : DriveClient.Display(title,120);
         Status.Message = DriveClient.Display(T(message));
         Status.IsOpen = true;
-        if(severity==InfoBarSeverity.Error) _trayError=Status.Message;
-        if(severity is InfoBarSeverity.Error or InfoBarSeverity.Warning) RefreshTray();
+        _shownError=null;
+        if(TransferJob.Current.Value==null)
+        {
+            var key=(chat??_destination.Id,command);
+            if(severity==InfoBarSeverity.Error) { _noticeErrors.Add(key); _shownError=key; }
+            if(severity==InfoBarSeverity.Success) _noticeErrors.Remove(key);
+        }
+        RefreshTray();
         if (severity is InfoBarSeverity.Success or InfoBarSeverity.Informational) _dismissStatus.Start();
     }
 
@@ -162,9 +170,11 @@ public sealed partial class MainWindow : Window
         }
     }
 
-    private async Task Run(string label, Func<Task> task)
+    private async Task Run(string label, Func<Task> task,
+        [System.Runtime.CompilerServices.CallerMemberName] string command="")
     {
         if (_busy) return;
+        long chat=_destination.Id;
         _busy = true;
         SetTransferControls(true);
         if(label!="Загружаем ещё…") Status.IsOpen = false;
@@ -181,8 +191,13 @@ public sealed partial class MainWindow : Window
         Activity.IsActive=true;
         Activity.Value=0;
         Activity.IsIndeterminate = true;
-        try { await task(); }
-        catch (Exception ex) { Notify(ErrorMessage(ex), InfoBarSeverity.Error); }
+        try
+        {
+            await task();
+            if((!Status.IsOpen || Status.Severity!=InfoBarSeverity.Error) && _noticeErrors.Remove((chat,command)))
+                RefreshTray();
+        }
+        catch (Exception ex) { Notify(ErrorMessage(ex),InfoBarSeverity.Error,command:command,chat:chat); }
         finally
         {
             reveal.Stop();
@@ -405,7 +420,8 @@ public sealed partial class MainWindow : Window
 
         _resumeLogin=false;
         PlanRecovery();
-        _trayError=null;
+        _noticeErrors.Clear();
+        _shownError=null;
         RefreshTray();
         _stopping=false;
         ReadHistory();
@@ -932,7 +948,8 @@ public sealed partial class MainWindow : Window
         _client?.Dispose();
         _client = null;
         _session = null;
-        _trayError=null;
+        _noticeErrors.Clear();
+        _shownError=null;
         RefreshTray();
         _connectedProxy = null;
         _automatic = false;

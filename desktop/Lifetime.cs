@@ -12,7 +12,10 @@ public sealed partial class MainWindow
     internal event Action? QuitStarted;
     private TrayHost? _tray;
     private bool _background,_signIn,_quitting,_confirming,_resumeLogin;
-    private string? _trayError;
+    // Never put file names, chat names or exception text in the notification
+    // area. A command in another chat cannot acknowledge this one.
+    private readonly HashSet<(long Chat,string Command)> _noticeErrors=[];
+    private (long Chat,string Command)? _shownError;
     private Microsoft.UI.Dispatching.DispatcherQueueTimer? _wakeTimer;
     private Microsoft.UI.Dispatching.DispatcherQueueTimer? _recoveryTimer;
     private int _recoveryStep;
@@ -112,28 +115,25 @@ public sealed partial class MainWindow
         if(_transfers.Paused) yield return T("Задания приостановлены");
         else if(_transfers.Jobs.Any(j=>j.State==TransferState.Running)) yield return T("Идёт передача");
         if(_transfers.Offline) yield return T("Нет подключения к Telegram");
-        else if(_trayError!=null)
-            // Only project-owned messages are safe outside the application.
-            yield return Locale.Known(_trayError) ? T(_trayError) : T("Не удалось выполнить операцию. Повторите попытку.");
-        else if(_session==null) yield return T("Сначала войдите в Telegram.");
-        else if(_resumeWaitPrompt || _pendingFiles.Values.Any(NeedsChoice))
+        if(_session!=null && (_resumeWaitPrompt || _pendingTrees.Count!=0 || _pendingFiles.Values.Any(NeedsChoice)))
             yield return T("Требуется решение");
         else if(_pausedSyncReasons.Count!=0 || _pausedBackups.Count!=0 || _directoryUnavailable ||
             _history is {Ready:false} || _syncStore?.Skipped>0 ||
             _explorerReady && (_history==null || _ruleStore==null || _syncStore==null || _waitJournal==null))
             yield return T("Требуется внимание");
+        else if(_noticeErrors.Count!=0 || _transfers.HasFailure)
+            yield return T("Не удалось выполнить операцию. Повторите попытку.");
+        else if(_session==null && !_transfers.Offline) yield return T("Сначала войдите в Telegram.");
     }
 
-    private string? _lastFailure;
+    private void AcknowledgeNotice()
+    {
+        if(_shownError is {} key && _noticeErrors.Remove(key)) RefreshTray();
+        _shownError=null;
+    }
+
     private void RefreshTray()
     {
-        // The tray must never retain a cleared job and its restore receipt.
-        var failure=_transfers.Jobs.LastOrDefault(j=>j.State==TransferState.Failed)?.Detail;
-        if(failure!=_lastFailure)
-        {
-            if(failure!=null || _trayError==_lastFailure) _trayError=failure;
-            _lastFailure=failure;
-        }
         if(_tray==null || !_background) return;
         _tray.Update(string.Join("\n",TrayLines()));
     }

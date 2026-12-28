@@ -107,7 +107,7 @@ public sealed partial class MainWindow
                 job.Receipt=receipt;
                 return Task.FromException(new IOException("fixture"));
             });
-            Check(failed.State==TransferState.Failed && _lastFailure!=null,"tray records transfer failure");
+            Check(failed.State==TransferState.Failed && _transfers.HasFailure,"tray records transfer failure");
             TrayCommand(2);
             int runs=0;
             var work=_transfers.Enqueue(1,"fixture","pending",_=>{ runs++;return Task.CompletedTask; });
@@ -136,7 +136,7 @@ public sealed partial class MainWindow
             Check(_pendingPath==new ExplorerRequest(ExplorerRequest.Sync,Path.TrimEndingDirectorySeparator(AppContext.BaseDirectory)),"Explorer request retained during sign-in");
             Check(_transfers.Jobs.Single(j=>j.Receipt!=null).Receipt==receipt,"receipt retained across hide and second launch");
             _transfers.ClearFinished();
-            Check(_lastFailure==null && _transfers.Jobs.SequenceEqual([work]),"clear removes receipt and preserves paused work");
+            Check(!_transfers.HasFailure && _transfers.Jobs.SequenceEqual([work]),"clear removes receipt and preserves paused work");
             _pendingPath=null;
             _busy=false;
             Check(PostMessageW(handle,0x218,18,0) && PostMessageW(handle,0x1e,0,0),"resume and clock notifications");

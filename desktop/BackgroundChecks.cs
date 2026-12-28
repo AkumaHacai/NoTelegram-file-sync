@@ -215,10 +215,10 @@ public sealed partial class MainWindow
                 Check(CloudFolder.MayHaveOfflineFiles(gate,path,[new string('a',33000)]),"unreadable attributes warn");
             }
             _transfers.SetAvailability(false,false);
-            _trayError=@"Access denied C:\private\secret.txt";
+            Notify(@"Access denied C:\private\secret.txt",Microsoft.UI.Xaml.Controls.InfoBarSeverity.Error);
             Check(TrayLines().Last()==T("Не удалось выполнить операцию. Повторите попытку.") &&
                 !TrayLines().Any(line=>line.Contains("private")),"no private path in tray");
-            _trayError=null;
+            AcknowledgeNotice();
             // A paused folder is a stopped backup. The tray is the only surface
             // the user sees after a hidden sign-in launch.
             _syncRules[target.Id]=rule;
@@ -238,9 +238,57 @@ public sealed partial class MainWindow
             await ResumeWaits();
             Check(_resumeWaitPrompt && !OpenDialog && !Connected(target.Id) && TrayLines().Last()==T("Требуется решение"),
                 "hidden launch defers consent without reconnecting the folder");
+            Notify(@"raw C:\private\old.log",Microsoft.UI.Xaml.Controls.InfoBarSeverity.Error);
+            Check(TrayLines().Last()==T("Требуется решение") && !TrayLines().Any(line=>line.Contains("private")),
+                "stale status cannot cover pending choice or show a path");
+            _transfers.SetAvailability(true,true);
+            Check(TrayLines().Contains(T("Задания приостановлены")) && TrayLines().Contains(T("Нет подключения к Telegram")) &&
+                TrayLines().Last()==T("Требуется решение"),"pause, offline and pending decision coexist");
+            _transfers.SetAvailability(false,false);
+            var priorTarget=_destination;
+            _destination=new Target(-64323,"other","group");
+            Notify("Готово");
+            _destination=priorTarget;
             _unmounted.Clear();
             WaitsChanged();
             Check(!_resumeWaitPrompt,"removing a saved wait clears the deferred prompt");
+            Check(TrayLines().Last()==T("Не удалось выполнить операцию. Повторите попытку."),
+                "unrelated chat success cannot clear a pending operation error");
+            _pausedBackups.Add(Guid.NewGuid());
+            Check(TrayLines().Last()==T("Требуется внимание"),"current attention precedes old operation errors");
+            _pausedBackups.Clear();
+            Notify("Готово");
+            Check(TrayLines().Count()==2,"success of the same command resolves its own error");
+            TransferJob Attempt(string key,bool fail)=>_transfers.Enqueue(target.Id,"same","sync",job=>
+            {
+                job.BindingKey=key;
+                return fail ? Task.FromException(new IOException("private")) : Task.CompletedTask;
+            });
+            var first=Attempt("A",true);
+            var second=Attempt("B",true);
+            Attempt("A",false);
+            Check(first.Resolved && !second.Resolved && _transfers.HasFailure && !TrayLines().Any(line=>line.Contains("private")),
+                "successful sync only resolves the matching folder");
+            Attempt("B",false);
+            Check(!_transfers.HasFailure && TrayLines().Count()==2 && _transfers.Jobs.Count==4,
+                "retry clears the last tray issue and keeps job history");
+            TransferJob RestoreAttempt(long chat,long message,string folder,bool fail)=>_transfers.Enqueue(chat,"same","restore",job=>
+            {
+                job.RestoreMessage=message;
+                job.Receipt=fail ? new RestoreReport.Interrupted("same",folder,"network",1,2,null,[],false) :
+                    new RestoreReport.Completed("same",folder,1,1,0,[],0,false);
+                return fail ? Task.FromException(new IOException("private")) : Task.CompletedTask;
+            });
+            var previous=RestoreAttempt(-41,1,"p",true);
+            RestoreAttempt(-42,1,"p",false);
+            RestoreAttempt(-41,1,"q",false);
+            RestoreAttempt(-41,2,"p",false);
+            Check(!previous.Resolved && _transfers.HasFailure,"other backup, chat or folder cannot hide interrupted restore");
+            RestoreAttempt(-41,1,"p",false);
+            Check(previous.Resolved && !_transfers.HasFailure && previous.Receipt!=null,"same restore resolved without losing receipt");
+            Attempt("C",true);
+            _transfers.ClearFinished();
+            Check(!_transfers.HasFailure && TrayLines().Count()==2,"clearing completed jobs removes the final tray issue");
             // The default busy-file choice is Ask. A question nobody can see
             // must not hold the owner of every scheduled job.
             _folders[target.Id]=path;

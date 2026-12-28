@@ -69,6 +69,7 @@ public sealed partial class MainWindow
     private async Task TrackJob(TransferJob job,JobBinding binding,JobStart start,DateTimeOffset? due,
         bool resumable,JobRun? retry,Func<JobAttempt?,Task> work)
     {
+        job.BindingKey=binding.Key;
         if(_history==null && (App.Preview || App.Smoke)) { await work(null); return; }
         var history=_history??throw new JobHistoryException();
         var trace=await history.Begin(binding,start,due,resumable,retry);

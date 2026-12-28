@@ -16,6 +16,14 @@ internal sealed class TransferJob(long chat,string chatTitle,string title,Action
     internal string Detail {get;private set;}="";
     internal string? Warning {get;set;}
     internal RestoreReport? Receipt {get;set;}
+    internal string? BindingKey {get;set;}
+    internal long? RestoreMessage {get;set;}
+    internal bool Resolved {get;set;}
+    internal bool Resolves(TransferJob failed) => Chat==failed.Chat && (
+        BindingKey!=null && BindingKey==failed.BindingKey ||
+        RestoreMessage!=null && RestoreMessage==failed.RestoreMessage &&
+        Receipt is RestoreReport.Completed done && failed.Receipt is RestoreReport.Interrupted stopped &&
+        done.Folder==stopped.Folder);
     internal double? Percent {get;private set;}
     internal TransferState State {get;set;}=TransferState.Queued;
     internal void OnOwner(Action action)
@@ -102,6 +110,7 @@ internal sealed class TransferQueue
 
     internal IReadOnlyList<TransferJob> Jobs=>jobs;
     internal bool Active=>jobs.Any(j=>j.Active);
+    internal bool HasFailure=>jobs.Any(j=>j.State==TransferState.Failed && !j.Resolved);
     internal event Action? Changed;
     internal Func<Exception,string> Describe=ex=>ex.Message;
 
@@ -178,6 +187,11 @@ internal sealed class TransferQueue
                 try
                 {
                     await job.Work!(job);
+                    // Resolve only the matching retry. Keep the failed job and
+                    // its receipt in history until the user clears them.
+                    if(job.Warning==null && (job.BindingKey!=null || job.RestoreMessage!=null))
+                        foreach(var prior in jobs)
+                            if(prior.State==TransferState.Failed && job.Resolves(prior)) prior.Resolved=true;
                     // A committed send wins a late cancellation race.
                     job.Finish(job.Warning==null?TransferState.Succeeded:TransferState.Warning,job.Warning);
                 }

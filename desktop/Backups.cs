@@ -587,6 +587,7 @@ public sealed partial class MainWindow
         var password = editor.Key.TakePassword();
         Schedule(target,WithName("Восстановление",RestoreReport.CopyName(file)),async job=>
         {
+            job.RestoreMessage=file.Id;
             try
             {
                 if(owner!=_client || !ReferenceEquals(session,_session)) throw new OperationCanceledException();
