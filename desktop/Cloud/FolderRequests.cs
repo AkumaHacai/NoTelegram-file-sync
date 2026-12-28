@@ -86,6 +86,8 @@ internal sealed partial class DriveClient
     internal async Task<RemovalResult> RemoveConfirmedAsync(Target target,RemovalPlan plan,Action<int,int>? progress=null)
     {
         if(!ValidRemovalRoot(plan.Root) || !plan.Matches(target,plan.Root)) throw new InvalidDataException();
+        // The helper always sends progress before its receipt, even without a UI observer.
+        progress??=static (_,_)=>{};
         var reply=await RequestAsync(new {op="removecommit",chat=target.Id,root=plan.Root,token=plan.Token},removal:progress);
         var result=reply.Deserialize<RemovalResult>(Json);
         if(result==null || result.Removed<plan.Versions || result.Retained<plan.Retained ||

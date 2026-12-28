@@ -154,6 +154,16 @@ internal static class TopicRemovalTest
             List<(int,int)> events=[];
             Check(await client.RemoveConfirmedAsync(renamed,plan,(done,total)=>events.Add((done,total)))==new RemovalResult(11,2));
             Check(events.SequenceEqual([(8,12),(12,12)]));
+
+            using var quiet=Fake(new(),new {@event="removal",done=8,total=12},new {@event="removal",done=12,total=12},
+                new {ok=true,removed=11,retained=2},new {ok=true,roots=new[]{"Work 2"},pending=false});
+            Check(await quiet.RemoveConfirmedAsync(work,plan)==new RemovalResult(11,2));
+            Check((await quiet.RemovalFoldersAsync(work)).Roots.SequenceEqual(["Work 2"]));
+            using var incomplete=Fake(new(),new {@event="removal",done=8,total=12},new {ok=true,removed=8,retained=1},
+                new {ok=true,roots=new[]{root},pending=true});
+            await Reject(()=>incomplete.RemoveConfirmedAsync(work,plan));
+            Check((await incomplete.RemovalFoldersAsync(work)).Pending);
+            Console.WriteLine("OK removal without progress drains the final receipt before listing again");
         }
         var confirm=JsonSerializer.Deserialize<JsonElement>(sink.ToString().Trim().Split('\n').Last());
         Check(confirm.GetProperty("op").GetString()=="removecommit" && confirm.GetProperty("root").GetString()==root &&
