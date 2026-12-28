@@ -158,27 +158,21 @@ internal sealed record ExplorerRequest(string Action,string Path)
 // A received path only presents a local confirmation, never an upload command.
 internal sealed class Activation : IDisposable
 {
-    private readonly string _name;
-    private readonly Mutex _mutex;
-    private readonly string _legacyName;
-    private readonly Mutex _legacyMutex;
+    private readonly string _sessionPipe;
+    private readonly Mutex _profileMutex;
+    private readonly Mutex _sessionMutex;
     private readonly CancellationTokenSource _stop = new();
 
     internal Activation(Guid? testId=null)
     {
         using var user=WindowsIdentity.GetCurrent();
-        _name=$"TFS-{user.User?.Value}";
-        // 0.8 owns a session-scoped mutex and listens on the matching pipe.
+        string profile=$"TFS-{user.User?.Value}";
+        // Keep the 0.7/0.8 activation channel local to this Windows session.
         using var process=System.Diagnostics.Process.GetCurrentProcess();
-        _legacyName=$"{_name}-{process.SessionId}";
-        if(testId!=null)
-        {
-            string suffix="-offline-"+testId.Value.ToString("N");
-            _name+=suffix;
-            _legacyName+=suffix;
-        }
-        _legacyMutex=new(false,@"Local\"+_legacyName,out _);
-        _mutex=new(false,@"Global\"+_name,out _);
+        string suffix=testId is Guid id?"-offline-"+id.ToString("N"):"";
+        _sessionPipe=$"{profile}-{process.SessionId}{suffix}";
+        _sessionMutex=new(false,@"Local\"+_sessionPipe,out _);
+        _profileMutex=new(false,@"Global\"+profile+suffix,out _);
     }
 
     internal bool Forward(ExplorerRequest request,bool signIn=false)
@@ -188,10 +182,15 @@ internal sealed class Activation : IDisposable
             try { return mutex.WaitOne(0); }
             catch(AbandonedMutexException) { return true; }
         }
-        bool local=Claim(_legacyMutex);
-        if(local && Claim(_mutex)) return false;
+        if(Claim(_sessionMutex))
+        {
+            if(Claim(_profileMutex)) return false;
+            // This session has no window to receive or confirm an Explorer path.
+            if(signIn) return true;
+            throw new IOException("NoTFS is running in another Windows session.");
+        }
         if(signIn) return true; // A delayed login launch must not reveal a hidden window.
-        using var pipe = new NamedPipeClientStream(".", local?_name:_legacyName, PipeDirection.Out,
+        using var pipe = new NamedPipeClientStream(".", _sessionPipe, PipeDirection.Out,
             PipeOptions.CurrentUserOnly, TokenImpersonationLevel.Identification);
         pipe.Connect(3000);
         using var writer = new StreamWriter(pipe, new UTF8Encoding(false));
@@ -199,16 +198,13 @@ internal sealed class Activation : IDisposable
         return true;
     }
 
-    internal Task Listen(Action<ExplorerRequest> post)=>
-        Task.WhenAll(Listen(_name,post),Listen(_legacyName,post));
-
-    private async Task Listen(string name,Action<ExplorerRequest> post)
+    internal async Task Listen(Action<ExplorerRequest> post)
     {
         while (!_stop.IsCancellationRequested)
         {
             try
             {
-                using var server = new NamedPipeServerStream(name, PipeDirection.In, 1,
+                using var server = new NamedPipeServerStream(_sessionPipe, PipeDirection.In, 1,
                     PipeTransmissionMode.Byte, PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
                 await server.WaitForConnectionAsync(_stop.Token).ConfigureAwait(false);
                 using var timeout = CancellationTokenSource.CreateLinkedTokenSource(_stop.Token);
@@ -227,7 +223,7 @@ internal sealed class Activation : IDisposable
     public void Dispose()
     {
         _stop.Cancel();
-        _legacyMutex.Dispose();
-        _mutex.Dispose();
+        _sessionMutex.Dispose();
+        _profileMutex.Dispose();
     }
 }

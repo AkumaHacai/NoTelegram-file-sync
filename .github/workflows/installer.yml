@@ -170,6 +170,7 @@ jobs:
               $payload.Add($path, (Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash)
             }
             Confirm-NoTFSApp $portable
+            ./tools/check-lifetime.ps1 -OutputPath $portable
           }
           if (Test-Path previous/*.msi) {
             Invoke-NoTFSInstaller i (Get-Item previous/*.msi).FullName

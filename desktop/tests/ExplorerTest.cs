@@ -1,5 +1,7 @@
 #if WINDOWS
 using Microsoft.Win32;
+using System.IO.Pipes;
+using System.Security.Principal;
 using TfsDesktop;
 
 internal static class ExplorerTest
@@ -68,6 +70,42 @@ internal static class ExplorerTest
         }
         listener.WaitAsync(TimeSpan.FromSeconds(5)).GetAwaiter().GetResult();
         Console.WriteLine("Passed: eight single-instance Explorer activations on an isolated local pipe.");
+    }
+
+    private static void AnotherSession()
+    {
+        // Simulate an owner with the same SID but no mutex in our Windows session.
+        // An older preview also exposed a pipe without a session number.
+        var channel=Guid.NewGuid();
+        using var user=WindowsIdentity.GetCurrent();
+        var name=$"TFS-{user.User?.Value}-offline-{channel:N}";
+        using var owner=new Mutex(true,@"Global\"+name);
+        using var inbox=new NamedPipeServerStream(name,PipeDirection.In,1,
+            PipeTransmissionMode.Byte,PipeOptions.Asynchronous|PipeOptions.CurrentUserOnly);
+        using var stop=new CancellationTokenSource(TimeSpan.FromSeconds(6));
+        async Task<bool> ReadPipe()
+        {
+            try { await inbox.WaitForConnectionAsync(stop.Token); }
+            catch(OperationCanceledException) { return false; }
+            using var reader=new StreamReader(inbox);
+            await reader.ReadToEndAsync(stop.Token);
+            return true;
+        }
+        var connected=ReadPipe();
+        try
+        {
+            bool rejected=Task.Factory.StartNew(()=>
+            {
+                using var second=new Activation(channel);
+                try { second.Forward(new(ExplorerRequest.Sync,@"D:\private")); }
+                catch(IOException) { return true; }
+                return false;
+            },CancellationToken.None,TaskCreationOptions.LongRunning,TaskScheduler.Default).GetAwaiter().GetResult();
+            stop.Cancel();
+            Check(rejected && !connected.GetAwaiter().GetResult(),"path sent to a different Windows session");
+        }
+        finally { owner.ReleaseMutex(); }
+        Console.WriteLine("Passed: no Explorer path forwarded across Windows sessions.");
     }
 
     private static void Registration(string temp)
@@ -329,6 +367,7 @@ internal static class ExplorerTest
     {
         Commands();
         Forwarding();
+        AnotherSession();
         var temp=Directory.CreateTempSubdirectory("NoTFS-Explorer-");
         try
         {
