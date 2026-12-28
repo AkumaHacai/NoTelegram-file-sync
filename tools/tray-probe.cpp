@@ -37,9 +37,23 @@ int wmain(int argc, wchar_t** argv) {
         std::printf("Native tray %s size=%lu loaded=%d added=%d removed=%d status=%lu\n",
                     id == 1 ? "stock" : "NoTFS", data.cbSize, int(data.hIcon != nullptr),
                     int(added != 0), int(removed != 0), status);
-        if (id == 2 && data.hIcon) DestroyIcon(data.hIcon);
         if (added && removed) ++passed;
         if (data.hIcon && !added && status == static_cast<DWORD>(E_FAIL)) ++unavailable;
+        if (id == 2 && data.hIcon) DestroyIcon(data.hIcon);
+    }
+    if (unavailable == 2) {
+        // Is this specific to the (window, ID) form of the call? Do not
+        // classify the shell as unavailable if the SDK GUID variant works.
+        data.hIcon = LoadIconW(nullptr, IDI_APPLICATION);
+        data.uFlags |= NIF_GUID;
+        data.guidItem = {0x78032618,0x354b,0x45b2,{0xa2,0xec,0x46,0x74,0x39,0x77,0x19,0x4a}};
+        SetLastError(ERROR_SUCCESS);
+        const BOOL added = Shell_NotifyIconW(NIM_ADD, &data);
+        const DWORD status = GetLastError();
+        const BOOL removed = added && Shell_NotifyIconW(NIM_DELETE, &data);
+        std::printf("Native tray GUID added=%d removed=%d status=%lu\n",
+                    int(added != 0), int(removed != 0), status);
+        if (added || status != static_cast<DWORD>(E_FAIL)) unavailable = 0;
     }
     DestroyWindow(owner);
     // An unavailable shell must not mask a broken/missing NoTFS icon.

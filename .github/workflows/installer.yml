@@ -54,6 +54,18 @@ jobs:
           if ($initial -notin 0,3) { throw 'Inconsistent native shell probe' }
           Write-Host "Windows SDK shell probe before install $initial"
           "INITIAL_TRAY=$initial" >> $env:GITHUB_ENV
+          if ($initial -eq 3) {
+            # Test a normal folder view on this disposable machine. Do not
+            # restart the shell or change machine or notification settings.
+            foreach ($hive in 'HKCU:', 'HKLM:') {
+              $policy = Get-ItemPropertyValue "$hive\Software\Microsoft\Windows\CurrentVersion\Policies\Explorer" -Name NoTrayItemsDisplay -ErrorAction SilentlyContinue
+              Write-Host "Native tray policy $hive hidden=$($policy -eq 1)"
+            }
+            if ($env:RUNNER_ENVIRONMENT -eq 'github-hosted') {
+              $empty = New-Item -ItemType Directory -Path (Join-Path $env:RUNNER_TEMP NoTFS-Tray-Fixture)
+              Start-Process -FilePath "$env:SystemRoot\explorer.exe" -ArgumentList ('"' + $empty.FullName + '"') -WindowStyle Hidden
+            }
+          }
           exit 0
       - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         if: env.TAG == ''
@@ -242,6 +254,16 @@ jobs:
         run: |
           dotnet run --project desktop/tests/AdapterSmoke.csproj -c Release --no-build -- --cloud-native
           if ($LASTEXITCODE) { throw 'Native Cloud Files check failed' }
+      # Retain exactly the installer-tested binaries even if the later
+      # desktop qualification is inconclusive. This does not publish them.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: env.TAG == '' && inputs.keep_packages
+        with:
+          name: NoTFS-${{ matrix.arch }}-${{ github.sha }}
+          path: current/
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0
       - name: Check the real notification area, exit and background queue
         if: env.TAG == ''
         run: |
@@ -277,11 +299,3 @@ jobs:
           }
           if ($shellResult) { throw 'Windows SDK tray probe did not register both icons' }
           ./tools/check-lifetime.ps1 -OutputPath (Resolve-Path portable).Path
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: env.TAG == '' && inputs.keep_packages
-        with:
-          name: NoTFS-${{ matrix.arch }}-${{ github.sha }}
-          path: current/
-          if-no-files-found: error
-          retention-days: 1
-          compression-level: 0
