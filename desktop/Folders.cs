@@ -689,7 +689,8 @@ public sealed partial class MainWindow
             }
             if(result.RetryConnection) KeepInterruptedBatch();
             else if(retry==null) pending?.Reconciled();
-            if(result.Issues is {Length:>0} issues)
+            bool notify=trace?.RepeatedWarning!=true;
+            if(notify && result.Issues is {Length:>0} issues)
             {
                 job.Warning=DriveClient.Display(issues[0].Relative,120)+"\n"+SyncReason(issues[0].Reason)+"\n"+T("Подробности в журнале синхронизации.");
                 await RecordSyncIssues(profile,target,path,issues);
@@ -706,10 +707,10 @@ public sealed partial class MainWindow
                 if(manual || result.Uploaded>0 || result.Downloaded>0) RequestReload(id,retry);
                 else await UpdateComparison(retry);
             }
-            if(manual || result.Conflicts+result.Skipped>0 || changes==null && result.Uploaded+result.Downloaded>0)
+            if(notify && (manual || result.Conflicts+result.Skipped>0 || changes==null && result.Uploaded+result.Downloaded>0))
                 Notify(T("Отправлено {0}, скачано {1}, конфликтов {2}, пропущено {3}.",result.Uploaded,result.Downloaded,result.Conflicts,result.Skipped),
                     result.Conflicts+result.Skipped>0 ? InfoBarSeverity.Warning : InfoBarSeverity.Success,TargetLabel(target));
-            if(result.Exclusions is {Length:>0} excluded)
+            if(notify && result.Exclusions is {Length:>0} excluded)
                 Status.ActionButton=SkippedFiles(excluded,result.Busy??[],result.ExcludedCount);
         }
     }

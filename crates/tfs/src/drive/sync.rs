@@ -1004,6 +1004,7 @@ struct Stats {
     review: Option<Review>,
     unconfirmed: bool,
     issues: Vec<Value>,
+    notices: Vec<[u8; 32]>,
     retry_connection: bool,
     unreadable: BTreeSet<String>,
     audited: i64,
@@ -1031,8 +1032,36 @@ impl Exclusion {
 }
 
 impl Stats {
-    fn issue(&mut self, relative: &str, reason: &str) {
+    // The UI only receives bounded examples. Hash every path/reason pair so
+    // changing the last omitted item is still a new warning. Order is irrelevant.
+    fn notice(&mut self, relative: &str, reason: &str) {
+        let mut hash = blake3::Hasher::new();
+        hash.update(reason.as_bytes());
+        hash.update(b"\0");
+        hash.update(relative.as_bytes());
+        self.notices.push(*hash.finalize().as_bytes());
+    }
+
+    fn warning_key(&mut self) -> Option<String> {
+        if self.notices.is_empty() {
+            return None;
+        }
+        self.notices.sort_unstable();
+        Some(blake3::hash(self.notices.as_flattened()).to_string())
+    }
+
+    fn conflict(&mut self, id: &str) {
+        self.conflicts += 1;
+        self.notice(id, "conflict");
+    }
+
+    fn skipped(&mut self, relative: &str, reason: &str) {
         self.skipped += 1;
+        self.notice(relative, reason);
+    }
+
+    fn issue(&mut self, relative: &str, reason: &str) {
+        self.skipped(relative, reason);
         if reason == "pending" && !self.unconfirmed {
             self.unconfirmed = true;
             // Older clients rely on this example to request reconciliation.
@@ -1056,6 +1085,9 @@ impl Stats {
 
     fn skip(&mut self, path: String, meta: &Metadata, reason: &'static str, backup: bool) {
         self.skipped += 1;
+        if !backup {
+            self.notice(&path, reason);
+        }
         self.excluded_count += 1;
         if let Some(items) = &mut self.exclusions
             && (backup || items.len() < 200)
@@ -1735,7 +1767,7 @@ fn audit_group(
         if !tagged.contains_key(&k) && !index.records.contains_key(&k) {
             // An untagged same-size file may be a manual upload. No hash proof:
             // flag the collision instead of guessing or silently duplicating it.
-            stats.conflicts += 1;
+            stats.conflict(&k);
             stats.collisions.insert(k);
         }
     }
@@ -1985,8 +2017,8 @@ fn run_progress(
                         if let Err(e) = unavailable {
                             stats.failure(&item.relative, read_reason(&e), e)?;
                         } else {
+                            stats.skipped(&item.relative, "busy");
                             busy.push(item.relative.clone());
-                            stats.skipped += 1;
                         }
                         local.remove(&id);
                         stats.unreadable.insert(id);
@@ -2111,7 +2143,9 @@ fn run_progress(
             && record.modified == item.modified
             && record.size == item.size
         {
-            stats.conflicts += u64::from(record.conflict());
+            if record.conflict() {
+                stats.conflict(&id);
+            }
             continue;
         }
         let candidate = if imports.is_some() {
@@ -2185,8 +2219,8 @@ fn run_progress(
                         continue;
                     }
                 } else {
+                    stats.skipped(&relative, "busy");
                     busy.push(relative);
-                    stats.skipped += 1;
                 }
                 retry_page |= newer.is_some();
                 continue;
@@ -2364,7 +2398,7 @@ fn run_progress(
                 published.insert(id.clone(), (base_id, sent.id));
             }
         } else if record.remote != record.local {
-            stats.conflicts += 1;
+            stats.conflict(&id);
         }
         // Snapshot timestamps never describe the original. Leave the live wait in place,
         // even on exact byte matches, until the writer actually releases the file.
@@ -2419,7 +2453,7 @@ fn run_progress(
                     && item.file.id != sent
                 {
                     published.remove(&id);
-                    stats.conflicts += 1;
+                    stats.conflict(&id);
                     if let Some(batch) = imports.as_deref_mut() {
                         batch.remove(&item.relative);
                     }
@@ -2475,7 +2509,7 @@ fn run_progress(
             return false; // A local removal is not a request to delete or re-download.
         }
         if !approved && super::cloud::restricted(&item.file) {
-            stats.skipped += 1;
+            stats.skipped(&item.relative, "restricted");
             return false;
         }
         true
@@ -2516,12 +2550,12 @@ fn run_progress(
             continue;
         }
         let Ok((parent, _pins)) = destination(&root, &item.relative, true) else {
-            stats.skipped += 1;
+            stats.skipped(&item.relative, "destination");
             retry_page = true;
             continue;
         };
         if fs::symlink_metadata(parent.join(&item.file.name)).is_ok() {
-            stats.conflicts += 1;
+            stats.conflict(&id);
             retry_page = true;
             continue;
         }
@@ -2590,6 +2624,9 @@ fn run_progress(
     }
     journal.clear()?;
     result["ok"] = json!(true);
+    if let Some(key) = stats.warning_key() {
+        result["warningKey"] = json!(key);
+    }
     if let Some(excluded) = stats.exclusions
         && !excluded.is_empty()
     {

@@ -252,7 +252,7 @@ internal sealed record SyncIssue(string Relative,string Reason)
 {
     internal bool Valid=>Relative is {Length:>0 and <=32767} && Reason is "read" or "send" or "pending" or "verify" or "download" or "space" or "missing" or "rules" or "denied" or "databaseType" or "server" or "size" or "path";
 }
-internal sealed record SyncResult(int Uploaded, int Downloaded, int Conflicts, int Skipped,string[]? Restricted=null,string? Token=null,string[]? Busy=null,SyncIssue[]? Issues=null,string[]? Revisit=null,string[]? Deferred=null,BackupExclusion[]? Exclusions=null,int ExcludedCount=0,bool RetryConnection=false,bool Unconfirmed=false);
+internal sealed record SyncResult(int Uploaded, int Downloaded, int Conflicts, int Skipped,string[]? Restricted=null,string? Token=null,string[]? Busy=null,SyncIssue[]? Issues=null,string[]? Revisit=null,string[]? Deferred=null,BackupExclusion[]? Exclusions=null,int ExcludedCount=0,bool RetryConnection=false,bool Unconfirmed=false,string? WarningKey=null);
 internal sealed record Listing(List<DriveFile> Files, long? Next)
 {
     internal static string CountLabel(int shown,int loaded,bool more) =>
@@ -725,6 +725,8 @@ internal sealed partial class DriveClient : IDisposable
         var result=response.Deserialize<SyncResult>(Json) ?? throw new InvalidDataException();
         if(result is {Uploaded:<0} or {Downloaded:<0} or {Conflicts:<0} || result.ExcludedCount<0 || result.ExcludedCount>result.Skipped || result.Exclusions?.Length>200 ||
             result.Exclusions?.Any(e=>e is not {Path.Length:>0,Reason.Length:>0})==true) throw new InvalidDataException();
+        if(result.WarningKey is {} key && (key.Length!=64 || !key.All(char.IsAsciiHexDigit)))
+            throw new InvalidDataException();
         if(result.Issues is {} issues && (issues.Length>64 || issues.Length>result.Skipped || issues.Any(i=>i is not {Valid:true})))
             throw new InvalidDataException();
         foreach(var list in new[]{result.Revisit,result.Deferred})

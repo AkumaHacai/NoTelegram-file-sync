@@ -3078,3 +3078,27 @@ fn one_history_walk_per_batch_and_none_for_unchanged_files() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn warning_fingerprint_covers_omitted_paths_reasons_and_conflicts() {
+    fn sample(reverse: bool, last: &str, reason: &str, conflict: &str) -> String {
+        let mut stats = Stats::default();
+        for n in 0..65 {
+            let item = if reverse { 64 - n } else { n };
+            if item == 64 {
+                stats.issue(last, reason);
+            } else {
+                stats.issue(&format!("item-{item}"), "read");
+            }
+        }
+        stats.conflict(conflict);
+        assert_eq!(stats.issues.len(), 64);
+        stats.warning_key().unwrap()
+    }
+    assert!(Stats::default().warning_key().is_none());
+    let key = sample(false, "last", "size", "id");
+    assert_eq!(key, sample(true, "last", "size", "id"));
+    assert_ne!(key, sample(false, "other", "size", "id"));
+    assert_ne!(key, sample(false, "last", "path", "id"));
+    assert_ne!(key, sample(false, "last", "size", "other"));
+}
