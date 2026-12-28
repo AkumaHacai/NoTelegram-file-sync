@@ -8,6 +8,7 @@ namespace TfsDesktop;
 public sealed partial class MainWindow
 {
     [DllImport("user32.dll")] private static extern bool PostMessageW(nint window,uint message,nuint wp,nint lp);
+    [DllImport("user32.dll",CharSet=CharSet.Unicode)] private static extern uint RegisterWindowMessageW(string name);
 
     internal async Task CheckIdle(bool hidden)
     {
@@ -83,6 +84,19 @@ public sealed partial class MainWindow
             finally { _tray=shell; }
             Check(rejected && !_background && !_startup.SignIn && !_startup.Background,
                 "missing tray keeps foreground mode and both settings unchanged");
+            if(Environment.GetCommandLineArgs().Contains("--expect-unavailable-tray"))
+            {
+                rejected=false;
+                try { ApplyStartup(true,true); }
+                catch(InvalidOperationException) { rejected=true; }
+                Check(rejected && shell is {Visible:false} && AppWindow.IsVisible && !_background &&
+                    !_startup.SignIn && !_startup.Background,"shell rejection preserves window and settings");
+                ApplyStartup(true,false);
+                Check(_startup.SignIn && !_startup.Background && AppWindow.IsVisible,"login works without background");
+                ApplyStartup(false,false);
+                Close();
+                return;
+            }
             ApplyStartup(true,true);
             Check(_startup.SignIn && _tray?.Visible==true,"registered isolated login and shell icon");
             ApplyStartup(false,true);
@@ -102,6 +116,11 @@ public sealed partial class MainWindow
             Check(PostMessageW(WindowNative.GetWindowHandle(this),0x10,0,0),"WM_CLOSE posted");
             await Task.Delay(250);
             Check(!AppWindow.IsVisible && work.State==TransferState.Queued,"close hides while paused");
+            var handle=WindowNative.GetWindowHandle(this);
+            uint created=RegisterWindowMessageW("TaskbarCreated");
+            Check(created!=0 && PostMessageW(handle,created,0,0),"repeat taskbar notification posted");
+            await Task.Delay(250);
+            Check(_tray?.Visible==true && !AppWindow.IsVisible,"repeat taskbar notification preserves one reachable icon");
             var start=new ProcessStartInfo(Environment.ProcessPath!){UseShellExecute=false,CreateNoWindow=true};
             start.ArgumentList.Add("--smoke-test");
             start.ArgumentList.Add("--forward-fixture");
@@ -117,10 +136,10 @@ public sealed partial class MainWindow
             Check(_lastFailure==null && _transfers.Jobs.SequenceEqual([work]),"clear removes receipt and preserves paused work");
             _pendingPath=null;
             _busy=false;
-            var handle=WindowNative.GetWindowHandle(this);
             Check(PostMessageW(handle,0x218,18,0) && PostMessageW(handle,0x1e,0,0),"resume and clock notifications");
             await Task.Delay(1300);
             Check(_reconcile && runs==0 && _transfers.Paused,"wake preserves the pause");
+            AppWindow.Hide();
             var cancelQuit=QuitFromTray();
             using var timeout=new CancellationTokenSource(TimeSpan.FromSeconds(5));
             Microsoft.UI.Xaml.Controls.ContentDialog? dialog;
@@ -128,9 +147,13 @@ public sealed partial class MainWindow
                 .Select(p=>p.Child).OfType<Microsoft.UI.Xaml.Controls.ContentDialog>().FirstOrDefault()) is not {IsLoaded:true})
                 await Task.Delay(20,timeout.Token);
             Check(dialog.DefaultButton==Microsoft.UI.Xaml.Controls.ContentDialogButton.Close,"cancel is the default");
+            // Simulate the shell losing its icon while the prompt is open.
+            shell!.Show(false);
             dialog.Hide();
             await cancelQuit;
             Check(!_quitting && runs==0,"cancel preserves paused queue");
+            Check(AppWindow.IsVisible,"cancel stays visible when the tray disappears");
+            Check(shell.Show(true),"tray can be registered again");
             TrayCommand(2);
             Check(runs==1 && work.State==TransferState.Succeeded,"resumed once");
             TrayCommand(2);

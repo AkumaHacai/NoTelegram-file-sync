@@ -41,6 +41,20 @@ jobs:
         if: env.TAG == ''
         with:
           persist-credentials: false
+      - name: Record the native notification area before installing NoTFS
+        if: env.TAG == ''
+        run: |
+          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products '*' -property installationPath
+          & "$vs\Common7\Tools\Launch-VsDevShell.ps1" -SkipAutomaticLocation -Arch $env:ARCH | Out-Null
+          $probe = Join-Path $env:RUNNER_TEMP tray-probe
+          cl.exe /nologo /W4 /WX /O2 /EHsc "/Fo:$probe.obj" "/Fe:$probe.exe" tools/tray-probe.cpp User32.lib Shell32.lib
+          if ($LASTEXITCODE) { throw 'Cannot compile the native shell probe' }
+          & "$probe.exe" (Resolve-Path brand/NoTFS.ico).Path
+          $initial = $LASTEXITCODE
+          if ($initial -notin 0,3) { throw 'Inconsistent native shell probe' }
+          Write-Host "Windows SDK shell probe before install $initial"
+          "INITIAL_TRAY=$initial" >> $env:GITHUB_ENV
+          exit 0
       - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         if: env.TAG == ''
         with:
@@ -254,15 +268,15 @@ jobs:
           }
           Write-Host "Taskbar before the real Shell_NotifyIcon test: $tray"
           # Cross-check WinUI against native Windows SDK calls in this same session.
-          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products '*' -property installationPath
-          & "$vs\Common7\Tools\Launch-VsDevShell.ps1" -SkipAutomaticLocation -Arch $env:ARCH | Out-Null
-          cl.exe /nologo /W4 /WX /O2 /EHsc /Fo:target/tray-probe.obj /Fe:target/tray-probe.exe tools/tray-probe.cpp User32.lib Shell32.lib
-          if ($LASTEXITCODE) { throw 'Cannot compile the native shell probe' }
-          & ./target/tray-probe.exe (Resolve-Path portable/Brand/NoTFS.ico).Path
+          & "$env:RUNNER_TEMP/tray-probe.exe" (Resolve-Path portable/Brand/NoTFS.ico).Path
           $shellResult = $LASTEXITCODE
           Write-Host "Windows SDK shell probe exit $shellResult"
-          ./tools/check-lifetime.ps1 -OutputPath (Resolve-Path portable).Path
+          if ($shellResult -eq 3 -and $env:INITIAL_TRAY -eq '3') {
+            ./tools/check-lifetime.ps1 -OutputPath (Resolve-Path portable).Path -ExpectUnavailableTray
+            throw 'The Windows shell rejected both test icons before and after the install'
+          }
           if ($shellResult) { throw 'Windows SDK tray probe did not register both icons' }
+          ./tools/check-lifetime.ps1 -OutputPath (Resolve-Path portable).Path
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: env.TAG == '' && inputs.keep_packages
         with:

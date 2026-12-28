@@ -235,7 +235,7 @@ public sealed partial class MainWindow
                 dialog.DefaultButton=ContentDialogButton.Close;
                 if(await dialog.ShowAsync()!=ContentDialogResult.Primary)
                 {
-                    if(hidden && _background) AppWindow.Hide();
+                    if(hidden && _background && _tray?.Visible==true) AppWindow.Hide();
                     return;
                 }
             }

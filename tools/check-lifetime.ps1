@@ -1,5 +1,5 @@
 # Run on an interactive Windows runner after desktop/build.ps1.
-param([string]$OutputPath=(Join-Path $PSScriptRoot '../desktop/out'))
+param([string]$OutputPath=(Join-Path $PSScriptRoot '../desktop/out'),[switch]$ExpectUnavailableTray)
 $ErrorActionPreference='Stop'
 $exe=Join-Path $OutputPath 'TfsDesktop.exe'
 $log=Join-Path $OutputPath 'lifetime-test.log'
@@ -15,5 +15,12 @@ function Test-NoTFSLifetime([string[]]$Arguments,[string]$Expected) {
         throw "Lifetime test failed while checking $Expected"
     }
 }
-Test-NoTFSLifetime @('--smoke-test','--lifetime-test') 'running and queued work stopped'
+if($ExpectUnavailableTray) {
+    Test-NoTFSLifetime @('--smoke-test','--lifetime-test','--expect-unavailable-tray') 'login works without background'
+    if((Get-Content -LiteralPath $log) -notcontains 'Tray NIM_ADD failed, status=-2147467259') {
+        throw 'WinUI did not reproduce the system tray rejection'
+    }
+} else {
+    Test-NoTFSLifetime @('--smoke-test','--lifetime-test') 'running and queued work stopped'
+}
 Test-NoTFSLifetime @('--smoke-test','--lifetime-test','--background-check') 'PASS manual cancel wins over quit'

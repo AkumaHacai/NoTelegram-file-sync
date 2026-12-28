@@ -96,7 +96,9 @@ internal sealed class TrayHost : IDisposable
             if(l==0x205 || l==0x7b) Command?.Invoke(0);
             return 0;
         }
-        if(message==restarted && Visible)
+        // A display change may announce the taskbar without dropping our
+        // existing icon. Adding the same window and ID twice then fails.
+        if(restarted!=0 && message==restarted && Visible && !Shell_NotifyIcon(1,ref icon))
         {
             Visible=false;
             if(!Show(true)) Lost?.Invoke();
