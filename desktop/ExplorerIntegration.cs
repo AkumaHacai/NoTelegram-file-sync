@@ -92,9 +92,10 @@ internal static class ExplorerIntegration
 
     internal static bool OtherCopy=>RegistryForUser().IsOtherCopy();
 
-    internal static ExplorerOptions? Repair(Func<string,string> translate)
+    internal static ExplorerOptions? Repair(Func<string,string> translate)=>Repair(RegistryForUser(translate));
+
+    internal static ExplorerOptions? Repair(ExplorerRegistration registration)
     {
-        var registration=RegistryForUser(translate);
         var options=registration.ReadOptions();
         if(options is {} choice && !registration.IsOtherCopy())
             Configure(registration,choice,force:false);

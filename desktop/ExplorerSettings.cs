@@ -156,8 +156,7 @@ public sealed partial class MainWindow
             try
             {
                 var root=ExplorerIntegration.Root;
-                bool changed=await Task.Run(()=>ExplorerFolders.Update(root,sources));
-                if(changed) ExplorerIntegration.RefreshFolder(root);
+                await Task.Run(()=>ExplorerFolders.Update(root,sources,ExplorerIntegration.RefreshFolder));
                 _shortcutsError=false;
             }
             catch

@@ -15,6 +15,7 @@ if(args is ["--read-fixture",var fixture])
 }
 
 #if WINDOWS
+if(args is ["--explorer-inspect"]) { ExplorerTest.Inspect(); return; }
 if(args is ["--explorer"]) { ExplorerTest.Run(); return; }
 if(args is ["--explorer-installed",var explorerStage]) { ExplorerTest.Installed(explorerStage); return; }
 if(args is ["--recovery-native"]) { await TreeTest.Run(); return; }

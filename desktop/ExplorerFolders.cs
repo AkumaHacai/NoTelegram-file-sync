@@ -28,10 +28,10 @@ internal static class ExplorerFolders
 
     private static string Id(string path,string identity)=>Hash(path.ToUpperInvariant()+"\n"+identity);
 
-    private static bool Candidate(DirectoryInfo folder)=>
+    private static bool CanBeShortcut(DirectoryInfo folder)=>
         !folder.Attributes.HasFlag(FileAttributes.ReparsePoint) &&
         !Same.Equals(folder.Name,"Recovery") && !Same.Equals(folder.Name,"TFS Cloud") &&
-        !CloudNative.IsCloudPath(folder.FullName) && File.Exists(Path.Combine(folder.FullName,Meta));
+        !CloudNative.IsCloudPath(folder.FullName);
 
     // Keep ownership bound to the exact directory and shortcut contents. A
     // copied, edited or repurposed folder is left alone, even at the old name.
@@ -150,7 +150,16 @@ internal static class ExplorerFolders
         using var folder=CloudNative.LockRoot(path);
         if(!Same.Equals(CloudNative.FinalPath(parent),root) || !Same.Equals(CloudNative.FinalPath(folder),path))
             throw new IOException(Problem);
-        if(!Candidate(new DirectoryInfo(path))) return path;
+        var item=new DirectoryInfo(path);
+        if(!CanBeShortcut(item)) return path;
+        // A missing desktop.ini leaves a read-only Shell folder with just
+        // target.lnk. It must not be offered as a fresh sync/backup source.
+        if(!File.Exists(Path.Combine(path,Meta)))
+        {
+            if(item.Attributes.HasFlag(FileAttributes.ReadOnly) && File.Exists(Path.Combine(path,Link)) &&
+                !item.EnumerateFileSystemInfos().Skip(1).Any()) throw new InvalidDataException(Stale);
+            return path;
+        }
         if(ReadOwner(path,CloudNative.RootIdentity(folder)) is not {} shortcut)
         {
             // A damaged link must not turn into a backup of desktop.ini and
@@ -158,6 +167,7 @@ internal static class ExplorerFolders
             if(File.Exists(Path.Combine(path,Link))) throw new InvalidDataException(Stale);
             return path;
         }
+        if(!shortcut.HasLink) throw new InvalidDataException(Stale);
         foreach(var entry in sources)
         {
             string target=Path.TrimEndingDirectorySeparator(entry.Path);
@@ -171,7 +181,7 @@ internal static class ExplorerFolders
         throw new InvalidDataException(Stale);
     }
 
-    internal static bool Update(string root,IEnumerable<ExplorerSource> sources)
+    internal static bool Update(string root,IEnumerable<ExplorerSource> sources,Action<string>? notify=null)
     {
         root=Path.TrimEndingDirectorySeparator(Path.GetFullPath(root));
         var entries=sources.ToArray();
@@ -184,10 +194,11 @@ internal static class ExplorerFolders
         bool changed=false,failed=false;
         foreach(var entry in entries)
         {
-            if(!ExplorerIntegration.LocalPath(entry.Path)) continue;
+            string path=Path.TrimEndingDirectorySeparator(entry.Path);
+            if(!ExplorerIntegration.LocalPath(path)) continue;
             try
             {
-                var path=Path.TrimEndingDirectorySeparator(Path.GetFullPath(entry.Path));
+                path=Path.GetFullPath(path);
                 if(!Separate(root,path)) continue;
                 using var source=CloudNative.LockRoot(path);
                 string identity=CloudNative.RootIdentity(source);
@@ -200,11 +211,12 @@ internal static class ExplorerFolders
 
         // Real chat catalogs, TFS Cloud and Recovery are already physical
         // children. Never walk into them or read their placeholders.
+        var unreadable=new HashSet<string>(Same);
         foreach(var item in new DirectoryInfo(root).EnumerateDirectories())
         {
             try
             {
-                if(!Candidate(item)) continue;
+                if(!CanBeShortcut(item) || !File.Exists(Path.Combine(item.FullName,Meta))) continue;
                 using(var child=CloudNative.LockRoot(item.FullName))
                 {
                     if(!Same.Equals(CloudNative.FinalPath(child),item.FullName) ||
@@ -226,7 +238,13 @@ internal static class ExplorerFolders
                 changed=true;
             }
             catch(InvalidDataException) { /* Unrecognized metadata is not ours. */ }
-            catch(Exception e) when(e is IOException or UnauthorizedAccessException) { failed=true; }
+            catch(Exception e) when(e is IOException or UnauthorizedAccessException)
+            {
+                // A locked alias is not a name collision. Defer that name
+                // until ownership can be checked, and still publish siblings.
+                unreadable.Add(item.Name);
+                failed=true;
+            }
         }
 
         foreach(var (id,entry) in pending)
@@ -238,6 +256,8 @@ internal static class ExplorerFolders
                     throw new IOException();
                 string leaf=Path.GetFileName(entry.Path);
                 if(leaf.Length>80) leaf=leaf[..(char.IsHighSurrogate(leaf[79])?79:80)].TrimEnd(' ','.');
+                if(unreadable.Any(name=>Same.Equals(name,leaf) ||
+                    name.StartsWith(leaf+" (NoTFS",StringComparison.OrdinalIgnoreCase))) continue;
                 string label=leaf;
                 for(int n=1;Same.Equals(label,"Recovery") || Same.Equals(label,"TFS Cloud") ||
                     Path.Exists(Path.Combine(root,label));n++)
@@ -251,6 +271,8 @@ internal static class ExplorerFolders
             catch(Exception e) when(e is IOException or UnauthorizedAccessException or COMException or InvalidDataException)
             { failed=true; }
         }
+        // A locked item must not hide a successful change elsewhere in the library.
+        if(changed) notify?.Invoke(root);
         if(failed) throw new IOException(Problem);
         return changed;
     }

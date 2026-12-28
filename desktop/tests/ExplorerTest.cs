@@ -216,24 +216,70 @@ internal static class ExplorerTest
         Console.WriteLine("Passed: private registry, missing namespace recovery, partial registration, independent switches and ownership.");
     }
 
+    // Read-only diagnostic for the installed copy. Do not repair anything,
+    // enumerate the user's files, load a third-party handler or invoke a verb.
+    internal static void Inspect()
+    {
+        string app=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"Programs","NoTFS");
+        string exe=Path.Combine(app,"TfsDesktop.exe");
+        string icon=Path.Combine(app,"Brand","NoTFS.ico");
+        Check(File.Exists(exe) && File.Exists(icon),"missing installed executable or icon");
+        var editor=new ExplorerRegistration(Registry.CurrentUser,exe,icon,ExplorerIntegration.Root,app,x=>x);
+        var settings=editor.ReadOptions() ?? throw new InvalidDataException("Explorer integration has not been configured");
+        Check(!editor.IsOtherCopy(),"Explorer is assigned to another copy");
+        if(settings.Sidebar)
+        {
+            Check(editor.Pinned,"namespace or target is missing");
+            using var provider=Registry.ClassesRoot.OpenSubKey(@"CLSID\"+ExplorerRegistration.ClassId+@"\InProcServer32");
+            Check(string.Equals(provider?.GetValue(null) as string,Path.Combine(Environment.SystemDirectory,"shell32.dll"),
+                StringComparison.OrdinalIgnoreCase),"unexpected Shell folder provider");
+            dynamic shell=Activator.CreateInstance(Type.GetTypeFromProgID("Shell.Application",true)!)!;
+            Check(shell.NameSpace("::"+ExplorerRegistration.ClassId) is not null,"Shell could not open the NoTFS namespace");
+            using var browse=Registry.ClassesRoot.OpenSubKey(@"NotTelegramFileSync.Link\shell\open\command");
+            Check(browse?.GetValue(null) as string==$"\"{exe}\" --browse \"%1\"","document command");
+            Console.WriteLine("Passed: installed Shell namespace, target, icon and document handler.");
+        }
+        if(settings.Menu)
+        {
+            void Command(string type,string child,string expected)
+            {
+                using var key=Registry.ClassesRoot.OpenSubKey($@"{type}\shell\TelegramFileSync{child}\command");
+                Check(key?.GetValue(null) as string==expected,"installed "+type+" command "+child);
+            }
+            foreach(string type in new[]{"Directory","*"})
+            {
+                Command(type,@"\shell\01Action",ExplorerIntegration.Command(exe,type));
+                Command(type,@"\shell\03Open",$"\"{exe}\"");
+            }
+            Command("Directory",@"\shell\02Backup",ExplorerIntegration.Command(exe,"Directory",true));
+            foreach(string type in new[]{@"Directory\Background","DesktopBackground"})
+                Command(type,"",ExplorerIntegration.Command(exe,type));
+            Console.WriteLine("Passed: all seven installed Explorer commands point to the installed client.");
+        }
+        Console.WriteLine($"Checked Explorer options: sidebar={settings.Sidebar}, menu={settings.Menu}, catalogs={settings.Catalogs}.");
+    }
+
     // This check needs the actual merged Shell registry. It runs only in an
     // empty, disposable GitHub-hosted profile, never in the default suite.
     internal static void Installed(string stage)
     {
         Check(Environment.GetEnvironmentVariable("GITHUB_ACTIONS")=="true" &&
             Environment.GetEnvironmentVariable("RUNNER_ENVIRONMENT")=="github-hosted" &&
-            stage is "create" or "repair","requires a disposable hosted runner");
+            stage is "create" or "repair" or "upgrade-start" or "upgrade-check","requires a disposable hosted runner");
         string app=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"Programs","NoTFS");
         string exe=Path.Combine(app,"TfsDesktop.exe");
-        string temp=Path.Combine(Environment.GetEnvironmentVariable("RUNNER_TEMP")!,"NoTFS-Explorer-smoke");
-        string root=Path.Combine(temp,"Library"),source=Path.Combine(temp,"Фото");
+        bool upgrade=stage.StartsWith("upgrade-",StringComparison.Ordinal);
+        string temp=Path.Combine(Environment.GetEnvironmentVariable("RUNNER_TEMP")!,upgrade?"NoTFS-Explorer-upgrade":"NoTFS-Explorer-smoke");
+        string root=ExplorerIntegration.Root,source=Path.Combine(temp,"Фото");
         string entry=Path.Combine(root,"Фото"),link=Path.Combine(entry,"target.lnk");
         var editor=new ExplorerRegistration(Registry.CurrentUser,exe,Path.Combine(app,"Brand","NoTFS.ico"),root,app,x=>x);
         ExplorerSource[] entries=[new(source)];
-        bool create=stage=="create";
+        bool create=stage is "create" or "upgrade-start";
         if(create)
         {
-            Check(!Path.Exists(temp) && editor.ReadOptions()==null && !editor.Pinned,"expected clean Explorer profile");
+            var before=editor.ReadOptions();
+            Check(!Path.Exists(temp) && !editor.Pinned && (!Directory.Exists(root) || !Directory.EnumerateFileSystemEntries(root).Any()) &&
+                (before==null || !upgrade && before==default(ExplorerOptions) && !editor.IsOtherCopy()),"expected clean Explorer profile");
             Directory.CreateDirectory(source);
             File.WriteAllText(Path.Combine(source,"original.txt"),"keep");
             Check(editor.Apply(ExplorerOptions.Legacy),"register installed copy");
@@ -242,6 +288,18 @@ internal static class ExplorerTest
         {
             Check(editor.ReadOptions()==ExplorerOptions.Legacy && editor.Pinned && !editor.IsOtherCopy() &&
                 !File.Exists(link) && Directory.Exists(entry),"expected the previous process's broken shortcut");
+            Inspect();
+            // The namespace and verb belong to the fixture we just checked.
+            // Lose them independently of the preference and the actual folder.
+            foreach(var key in new[]{ExplorerRegistration.NamespaceKey,ExplorerRegistration.Verb("Directory")})
+            {
+                using(var owned=Registry.CurrentUser.OpenSubKey(key))
+                    Check(owned?.GetValue("TfsOwner") as string==ExplorerRegistration.ClassId,"unexpected shell registration");
+                Registry.CurrentUser.DeleteSubKeyTree(key);
+            }
+            Check(!editor.Pinned && ExplorerIntegration.Repair(editor)==ExplorerOptions.Legacy && editor.Pinned,
+                "startup did not repair the missing namespace");
+            Inspect();
         }
         Check(editor.Pinned && ExplorerFolders.Update(root,entries) && File.Exists(link) &&
             Directory.GetDirectories(root).Length==1 && ExplorerFolders.Resolve(root,entry,entries)==source,
@@ -264,6 +322,7 @@ internal static class ExplorerTest
         Check(ExplorerFolders.Update(root,[]) && editor.Apply(default) && !editor.Pinned &&
             File.ReadAllText(Path.Combine(source,"original.txt"))=="keep","detach damaged source");
         Console.WriteLine("Passed: new process repaired the shortcut and Shell resolved it through the installed namespace.");
+        if(upgrade) Console.WriteLine("Passed: MSI upgrade preserved Explorer settings, restored namespace and menu and retained original bytes.");
     }
 
     private static void BusyShortcut(string temp)
@@ -297,6 +356,57 @@ internal static class ExplorerTest
         Check(replaced && ExplorerFolders.Resolve(root,destination,entries)==source,
             "published a shortcut from a different staging directory");
         Console.WriteLine("Passed: shortcut publication after a temporary NTFS lock and destination collision.");
+    }
+
+    private static void InterruptedShortcuts(string temp)
+    {
+        string root=Directory.CreateDirectory(Path.Combine(temp,"Interrupted")).FullName;
+        string original=Directory.CreateDirectory(Path.Combine(temp,"Работа и фото")).FullName;
+        string entry=Path.Combine(root,Path.GetFileName(original));
+        string marker=Path.Combine(entry,"desktop.ini"),link=Path.Combine(entry,"target.lnk");
+        string sentinel=Path.Combine(original,"keep.txt");
+        File.WriteAllText(sentinel,"unchanged");
+        using var source=CloudNative.LockRoot(original);
+        var target=new ExplorerSource(original,CloudNative.RootIdentity(source));
+        Check(ExplorerFolders.Update(root,[target]),"initial shortcut missing");
+        using(var pin=CloudNative.LockRoot(entry))
+        {
+            string identity=CloudNative.RootIdentity(pin);
+            foreach(string busy in new[]{link,marker})
+            {
+                string sibling=Directory.CreateDirectory(Path.Combine(temp,"Next "+Path.GetExtension(busy))).FullName;
+                ExplorerSource[] entries=[target,new(sibling)];
+                using(var held=File.Open(busy,FileMode.Open,FileAccess.Read,FileShare.None))
+                {
+                    bool retry=false;
+                    string? refresh=null;
+                    try { ExplorerFolders.Update(root,entries,folder=>refresh=folder); }
+                    catch(IOException) { retry=true; }
+                    Check(retry && refresh==root && Directory.Exists(Path.Combine(root,Path.GetFileName(sibling))) &&
+                        Directory.GetDirectories(root).Length==2,"busy "+Path.GetFileName(busy)+" duplicated the shortcut or blocked a sibling");
+                }
+                Check(!ExplorerFolders.Update(root,entries) && ExplorerFolders.Resolve(root,entry,entries)==original,
+                    "retry after a busy shortcut churned the library");
+                Check(ExplorerFolders.Update(root,[target]) && Directory.GetDirectories(root).Length==1 &&
+                    CloudNative.RootIdentity(pin)==identity,"busy shortcut changed directory identity");
+            }
+        }
+        // DirectoryInfo and restored legacy rules may retain the final separator.
+        Check(!ExplorerFolders.Update(root,[target with {Path=original+Path.DirectorySeparatorChar}]) &&
+            File.Exists(link),"trailing separator removed a connected source");
+        File.Delete(link);
+        bool refused=false;
+        try { ExplorerFolders.Resolve(root,entry,[target]); } catch(InvalidDataException) { refused=true; }
+        Check(refused && ExplorerFolders.Update(root,[target]) && File.Exists(link),"incomplete shortcut used or not repaired");
+        File.Delete(marker);
+        bool stale=false;
+        try { ExplorerFolders.Resolve(root,entry,[target]); } catch(InvalidDataException) { stale=true; }
+        Check(stale && File.Exists(link),"orphaned target.lnk accepted as an ordinary source folder");
+        Check(ExplorerFolders.Update(root,[target]) && Directory.Exists(entry+" (NoTFS)") &&
+            File.Exists(link) && File.ReadAllText(sentinel)=="unchanged","unverified alias or source overwritten");
+        File.WriteAllText(Path.Combine(entry,"mine.txt"),"keep");
+        Check(ExplorerFolders.Resolve(root,entry,[target])==entry,"ordinary folder with an unrelated target.lnk was rejected");
+        Console.WriteLine("Passed: sharing conflicts on both shortcut files, sibling progress, trailing separator and orphaned shortcut refusal.");
     }
 
     private static void Folders(string temp)
@@ -380,6 +490,7 @@ internal static class ExplorerTest
         {
             Registration(temp.FullName);
             BusyShortcut(temp.FullName);
+            InterruptedShortcuts(temp.FullName);
             Folders(temp.FullName);
         }
         finally

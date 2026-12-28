@@ -228,12 +228,16 @@ jobs:
               $store = Join-Path $env:LOCALAPPDATA 'TFS-Desktop'
               dotnet run --project tools/upgrade/Upgrade.csproj -c Release -- seed $app $store $oldVersion
               if ($LASTEXITCODE) { throw 'Could not write the synthetic previous-version profile' }
+              dotnet run --project desktop/tests/AdapterSmoke.csproj -c Release --no-build -- --explorer-installed upgrade-start
+              if ($LASTEXITCODE) { throw 'Could not prepare the pre-upgrade Explorer fixture' }
             }
             Invoke-NoTFSInstaller i $msi '/passive'
             if ($testUpgrade) {
               $newVersion = ([xml](Get-Content desktop/TfsDesktop.csproj -Raw)).Project.PropertyGroup.Version
               dotnet run --project tools/upgrade/Upgrade.csproj -c Release --no-build -- check $app $store $newVersion $oldVersion
               if ($LASTEXITCODE) { throw 'Upgrade changed the synthetic profile' }
+              dotnet run --project desktop/tests/AdapterSmoke.csproj -c Release --no-build -- --explorer-installed upgrade-check
+              if ($LASTEXITCODE) { throw 'Explorer integration failed after an upgrade' }
             }
           } else { Invoke-NoTFSInstaller i }
           try {
