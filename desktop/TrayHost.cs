@@ -42,13 +42,15 @@ internal sealed class TrayHost : IDisposable
     private const uint Callback=0x8000+91;
     private readonly uint restarted=RegisterWindowMessage("TaskbarCreated");
     private readonly Proc proc;
+    private readonly Func<bool> wanted;
     private IconData icon;
     internal bool Visible {get;private set;}
     internal event Action<int>? Command;
     internal event Action<bool>? Changed;
     internal event Action? Lost;
-    internal TrayHost(nint window)
+    internal TrayHost(nint window,Func<bool> wanted)
     {
+        this.wanted=wanted;
         proc=Handle;
         icon=new(){Size=(uint)Marshal.SizeOf<IconData>(),Window=window,Id=1,Flags=7,Message=Callback,
             Icon=LoadImage(0,Path.Combine(AppContext.BaseDirectory,"Brand","NoTFS.ico"),1,0,0,0x50),
@@ -85,7 +87,14 @@ internal sealed class TrayHost : IDisposable
         if(tip.Length>127) tip=tip[..126]+"…";
         if(tip==icon.Tip) return;
         icon.Tip=tip;
-        if(Visible) Shell_NotifyIcon(1,ref icon);
+        if(Visible && !Shell_NotifyIcon(1,ref icon)) RestoreIcon();
+    }
+
+    private void RestoreIcon()
+    {
+        bool wasVisible=Visible;
+        Visible=false;
+        if(wanted() && !Show(true) && wasVisible) Lost?.Invoke();
     }
 
     private nint Handle(nint window,uint message,nuint w,nint l,nuint id,nuint data)
@@ -98,11 +107,8 @@ internal sealed class TrayHost : IDisposable
         }
         // A display change may announce the taskbar without dropping our
         // existing icon. Adding the same window and ID twice then fails.
-        if(restarted!=0 && message==restarted && Visible && !Shell_NotifyIcon(1,ref icon))
-        {
-            Visible=false;
-            if(!Show(true)) Lost?.Invoke();
-        }
+        if(restarted!=0 && message==restarted && wanted() &&
+            (!Visible || !Shell_NotifyIcon(1,ref icon))) RestoreIcon();
         if(message==0x1e) Changed?.Invoke(false); // WM_TIMECHANGE
         if(message==0x218 && w is 7 or 18) Changed?.Invoke(true); // resume
         return DefSubclassProc(window,message,w,l);

@@ -65,14 +65,15 @@ public sealed partial class MainWindow : Window
             if(_background && _tray?.Visible==true)
             {
                 e.Cancel=true;
-                if(!_confirming) AppWindow.Hide();
+                if(!_confirming && !OpenDialog) AppWindow.Hide();
                 return;
             }
-            if (_authenticating) { AbortAuthentication(); return; }
+            if (_authenticating) { BeginClosing(); AbortAuthentication(); return; }
             if (!_busy && !_transfers.Active && _spaces.Count==0 && _trees.Count==0 && _catalogs.Count==0 &&
-                _writingWaits is not {IsCompleted:false} && _shortcutWork.IsCompleted) return;
+                _writingWaits is not {IsCompleted:false} && _shortcutWork.IsCompleted) { BeginClosing(); return; }
             e.Cancel = true;
             if(_busy || _transfers.Active) { Notify("Дождитесь окончания операции перед закрытием окна.", InfoBarSeverity.Warning); return; }
+            BeginClosing();
             await Run("Завершаем операции с папкой…",StopProviders);
             DispatcherQueue.TryEnqueue(Close);
         };
@@ -80,6 +81,7 @@ public sealed partial class MainWindow : Window
         Closed += (_, _) => _updateLifetime.Cancel();
         _transfers.Changed+=RenderQueue;
         _transfers.Changed+=FinishWaits;
+        _transfers.Changed+=TryResumeWaits;
         _transfers.Describe=ex=>DriveClient.Display(T(ErrorMessage(ex)));
         AppId.TextChanged+=(_,_)=>FieldError(AppId,AppIdError,false);
         AppHash.PasswordChanged+=(_,_)=>FieldError(AppHash,AppHashError,false);
@@ -114,7 +116,8 @@ public sealed partial class MainWindow : Window
         Status.Title = title == null ? "" : DriveClient.Display(title,120);
         Status.Message = DriveClient.Display(T(message));
         Status.IsOpen = true;
-        if(severity==InfoBarSeverity.Error) { _trayError=Status.Message; RefreshTray(); }
+        if(severity==InfoBarSeverity.Error) _trayError=Status.Message;
+        if(severity is InfoBarSeverity.Error or InfoBarSeverity.Warning) RefreshTray();
         if (severity is InfoBarSeverity.Success or InfoBarSeverity.Informational) _dismissStatus.Start();
     }
 
@@ -192,6 +195,7 @@ public sealed partial class MainWindow : Window
             _dialogReady=null;
             if(_pendingPath!=null && !_processingPath && _explorerReady && !_quitting)
                 DispatcherQueue.TryEnqueue(()=>_=ProcessPending());
+            TryResumeWaits();
         }
     }
 
@@ -303,6 +307,7 @@ public sealed partial class MainWindow : Window
     private async void BeginLogin(object sender, RoutedEventArgs e)
     {
         if (_busy) return;
+        if(!ReferenceEquals(sender,this)) { _resumeLogin=false; PlanRecovery(); }
         var pair = Credentials.EnvironmentPair();
         bool saved = SettingsStore.HasSaved;
         bool manual = pair is null && !saved;
@@ -324,6 +329,7 @@ public sealed partial class MainWindow : Window
         ShowPage(Authentication);
         using var check=new CancellationTokenSource();
         _loginCheck=check;
+        bool prompted=false;
         try
         {
             pair ??= await SettingsStore.ReadAsync();
@@ -336,14 +342,19 @@ public sealed partial class MainWindow : Window
                 LoginNetwork.Text=(Test?Network+"\n":"")+T("Подбираем подключение к Telegram…");
                 LoginNetwork.Visibility=Visibility.Visible;
             }
-            bool prompted=false;
+            void Prompted()
+            {
+                prompted=true;
+                _resumeLogin=false;
+                PlanRecovery();
+            }
             Task<Session> Login(ProxyProfile? route)
             {
                 _client?.Dispose();
                 _client=DriveClient.Connect(pair,Test);
                 if(_automatic) LoginNetwork.Text=(Test?Network+"\n":"")+ConnectionText(route);
-                return _client.LoginAsync(bytes=>{ prompted=true; return DisplayQr(bytes); },
-                    ()=>{ prompted=true; return PasswordPrompt(); },route,verify:_automatic);
+                return _client.LoginAsync(bytes=>{ Prompted(); return DisplayQr(bytes); },
+                    ()=>{ Prompted(); return PasswordPrompt(); },route,verify:_automatic);
             }
             (_session,_connectedProxy)=await store.SignIn(choice,Login,()=>prompted,check.Token);
             if (_cancelled) throw new OperationCanceledException();
@@ -368,7 +379,7 @@ public sealed partial class MainWindow : Window
             _connectedProxy = null;
             _automatic = false;
             ShowPage(manual || saved ? Settings : Welcome);
-            _resumeLogin=_resumeLogin && !_cancelled && ex is TemporaryDriveException;
+            LoginFailed(ex,prompted);
             if (!_cancelled)
             {
                 Notify(ErrorMessage(ex), InfoBarSeverity.Error);
@@ -391,6 +402,7 @@ public sealed partial class MainWindow : Window
         }
 
         _resumeLogin=false;
+        PlanRecovery();
         _trayError=null;
         RefreshTray();
         _stopping=false;
@@ -420,6 +432,8 @@ public sealed partial class MainWindow : Window
         if(_session!=null)
         {
             _explorerReady=true;
+            RefreshTray();
+            TryResumeWaits();
             await RefreshExplorerFolders(force:true);
         }
         if(_session is {CleanupPending:true})
@@ -506,6 +520,8 @@ public sealed partial class MainWindow : Window
     private void AbortAuthentication()
     {
         _cancelled = true;
+        _resumeLogin=false;
+        PlanRecovery();
         _loginCheck?.Cancel();
         _password?.TrySetCanceled();
         _client?.AbortLogin();

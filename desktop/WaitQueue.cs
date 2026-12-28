@@ -9,6 +9,16 @@ public sealed partial class MainWindow
     private readonly List<WaitingFile> _unmounted=[];
     private readonly Dictionary<TransferJob,WaitingFile[]> _retrying=[];
     private bool _waitDirty;
+    private bool _resumeWaitPrompt;
+
+    private void TryResumeWaits()
+    {
+        if(!_resumeWaitPrompt || !_explorerReady || _pendingPath!=null || _session==null ||
+            _busy || _transfers.Blocked || _transfers.Active || !CanAsk) return;
+        // Run owns the dialog until the user has made a choice. Never start a
+        // disconnected folder solely because its wait journal was loaded.
+        _=Run("Синхронизация папки",ResumeWaits);
+    }
 
     private void FinishWaits()
     {
@@ -25,6 +35,7 @@ public sealed partial class MainWindow
 
     private void WaitsChanged()
     {
+        if(_resumeWaitPrompt && !_unmounted.Any(w=>!w.Cloud)) _resumeWaitPrompt=false;
         RefreshTray();
         if(_waitJournal==null) return;
         _waitDirty=true;
@@ -77,11 +88,16 @@ public sealed partial class MainWindow
     // Ordinary sync previously stopped on exit. Restoring a wait must not silently restart uploads.
     private async Task ResumeWaits()
     {
+        _resumeWaitPrompt=false;
         var roots=_unmounted.Where(w=>!w.Cloud).DistinctBy(w=>(w.Chat,w.Root)).ToArray();
         if(roots.Length==0) return;
+        if(!CanAsk) { _resumeWaitPrompt=true; RefreshTray(); return; }
+        RefreshTray();
         if(!Client.DirectoryLoaded) await WarmDirectory(Client);
         foreach(var entry in roots)
         {
+            if(_stopping || _quitting || _session==null) return;
+            if(!CanAsk) { _resumeWaitPrompt=true; RefreshTray(); return; }
             if(Connected(entry.Chat) || _targets.Find(t=>t.Id==entry.Chat) is not {} target) continue;
             try
             {

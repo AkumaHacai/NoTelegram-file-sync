@@ -33,7 +33,8 @@ public partial class App : Application
     private static void StartupFailure(Exception error)
     {
         Record(error.ToString());
-        if (!Smoke) MessageBox(0, Locale.T("Не удалось открыть окно NoTFS.") + $" (0x{error.HResult:X8})", "NoTFS", 0x10);
+        if (!Smoke) MessageBox(0, error is ActivationException ? Locale.T(error.Message) :
+            Locale.T("Не удалось открыть окно NoTFS.") + $" (0x{error.HResult:X8})", "NoTFS", 0x10);
         Environment.Exit(1);
     }
 
@@ -76,6 +77,7 @@ public partial class App : Application
             if (Preview && !Smoke) _window.StartPreview();
             if (_activation != null)
             {
+                _window.QuitStarted+=_activation.BeginShutdown;
                 _window.Closed += (_,_)=>_activation.Dispose();
                 var queue=_window.DispatcherQueue;
                 _ = _activation.Listen(item=>queue.TryEnqueue(()=>_window.ReceivePath(item)));
@@ -110,7 +112,7 @@ public partial class App : Application
             if(!Smoke && !Preview)
             {
                 _window.ResumeOnLaunch();
-                if(!hidden) _ = _window.CheckUpdates();
+                _window.CheckUpdatesWhenVisible();
             }
             Record("Window activated");
         }

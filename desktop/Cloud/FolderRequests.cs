@@ -48,6 +48,16 @@ internal sealed partial class DriveClient
         return live;
     }
 
+    internal async Task<Target> CheckWriteTargetAsync(Target selected)
+    {
+        if(!selected.CanWrite || selected.Id>=0) throw new InvalidDataException();
+        var reply=await RequestAsync(new {op="checktarget",chat=selected.Id});
+        var current=reply.Deserialize<Target>(Json);
+        if(current is not {CanWrite:true} || !current.SameDestination(selected))
+            throw new InvalidDataException();
+        return current;
+    }
+
     internal Task ReconnectFolder(string path,long chat)=>
         RequestAsync(new {op="reconnectfolder",chat,folder=SourceRequest(path,chat)});
 

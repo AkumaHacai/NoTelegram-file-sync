@@ -194,6 +194,9 @@ enum Request {
     Select {
         chat: i64,
     },
+    CheckTarget {
+        chat: i64,
+    },
     CompareFolder {
         paths: Option<Vec<String>>,
         #[serde(default)]
@@ -508,7 +511,7 @@ impl Request {
     }
 
     fn check_destination(&self, active: i64) -> Result<()> {
-        if let Self::Select { chat } = self {
+        if let Self::Select { chat } | Self::CheckTarget { chat } = self {
             ensure!(*chat <= 0, "Личные чаты недоступны");
         }
         if let Some(chat) = self.worker_chat() {
@@ -653,6 +656,14 @@ impl Library {
                 row["ok"] = json!(true);
                 Ok(row)
             }
+            // A directory page can be incomplete after wake. Validate this
+            // exact destination without retargeting the visible library.
+            Request::CheckTarget { chat } => session.with_drive_target_info(chat, |_, target| {
+                target.require_write()?;
+                let mut row = target_row(target);
+                row["ok"] = json!(true);
+                Ok(row)
+            }),
             Request::Select { chat } => {
                 let target = session.drive_select(chat)?;
                 *self = Self {

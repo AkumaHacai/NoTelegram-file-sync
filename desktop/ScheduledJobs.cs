@@ -37,7 +37,11 @@ public sealed partial class MainWindow
 
     private string PauseReason(ScheduleItem item)
     {
-        if(item.Backup!=null) return ReasonText(JobReason.Storage);
+        if(item.Backup!=null)
+        {
+            var reason=Binding(item) is {} binding ? _history?.Last(binding.Key)?.Reason : null;
+            return ReasonText(reason is JobReason.Access or JobReason.Throttled ? reason.Value : JobReason.Storage);
+        }
         return _pausedSyncReasons.TryGetValue(item.Target.Id,out var cause) && cause!=JobReason.Other ?
             ReasonText(cause) : T("Приостановлено. Проверьте задание.");
     }

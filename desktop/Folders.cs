@@ -157,6 +157,7 @@ public sealed partial class MainWindow
         {
             var available=await owner.TargetsAsync();
             if(owner!=_client || _session==null || _stopping || _quitting) return;
+            _directoryUnavailable=false;
             var live=available.Select(group=>group.Id).ToHashSet();
             _targets.RemoveAll(t=>t.Id!=_destination.Id && !live.Contains(t.Id) && !Connected(t.Id));
             foreach(var group in available) UpdateTarget(group);
@@ -165,8 +166,16 @@ public sealed partial class MainWindow
             _=WarmPages(owner);
             if(_awaitingDirectory.Count!=0) await RestoreAvailableRules(owner,available);
         }
-        catch(Exception) when(owner!=_client || _session==null) {}
-        catch { Notify("Не удалось загрузить список. Нажмите «Обновить».",InfoBarSeverity.Warning); }
+        catch(Exception) when(owner!=_client || _session==null || _stopping || _quitting) {}
+        catch
+        {
+            _directoryUnavailable=_syncRules.Keys.Any(id=>id<0) || _rules.Any(r=>r.Target.Id<0);
+            Notify("Не удалось загрузить список. Нажмите «Обновить».",InfoBarSeverity.Warning);
+        }
+        finally
+        {
+            if(owner==_client && _session!=null && !_stopping && !_quitting) { PlanRecovery(); RefreshTray(); }
+        }
     }
 
     private async Task LoadTargets()
@@ -220,6 +229,13 @@ public sealed partial class MainWindow
         if(AppWindow.Presenter is OverlappedPresenter { State: OverlappedPresenterState.Minimized } p) p.Restore();
         Activate();
         if(!App.Smoke) TrayHost.SetForegroundWindow(WinRT.Interop.WindowNative.GetWindowHandle(this));
+        if(!_confirming)
+        {
+            CheckUpdatesWhenVisible();
+            foreach(var (file,record) in _pendingFiles.Where(p=>NeedsChoice(p.Value)).ToArray())
+                _pendingFiles[file]=record with {NextProbe=DateTimeOffset.MinValue};
+            DispatcherQueue.TryEnqueue(TryResumeWaits);
+        }
         if(request==ExplorerRequest.Show) return;
         if(_pendingPath==request) return;
         if(_pendingPath!=null) { Notify("Дождитесь окончания операции.",InfoBarSeverity.Warning); return; }
@@ -235,7 +251,7 @@ public sealed partial class MainWindow
         // second launch must not queue another dialog during reconnect.
         _processingPath=true;
         try { await ProcessExplorerRequest(request); }
-        finally { _pendingPath=null; _processingPath=false; }
+        finally { _pendingPath=null; _processingPath=false; TryResumeWaits(); }
     }
 
     private async Task ProcessExplorerRequest(ExplorerRequest request)
@@ -607,8 +623,12 @@ public sealed partial class MainWindow
             SyncResult result;
             try
             {
-                if(scheduled!=null) await SaveSyncRule(id,scheduled.Next(DateTimeOffset.UtcNow));
-                if(scheduled!=null || previous!=null) await CheckScheduledAccess(target);
+                if(scheduled!=null || previous!=null) await CheckScheduledAccess(target,scheduled!=null);
+                if(scheduled!=null)
+                {
+                    if(_syncRules.GetValueOrDefault(id)!=scheduled) throw new OperationCanceledException();
+                    await SaveSyncRule(id,scheduled.Next(DateTimeOffset.UtcNow));
+                }
                 job.Token.ThrowIfCancellationRequested();
                 using var rootPin=CloudNative.LockRoot(path);
                 string identity=CloudNative.RootIdentity(rootPin);

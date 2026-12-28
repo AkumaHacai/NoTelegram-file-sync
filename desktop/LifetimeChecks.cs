@@ -116,6 +116,8 @@ public sealed partial class MainWindow
             Check(PostMessageW(WindowNative.GetWindowHandle(this),0x10,0,0),"WM_CLOSE posted");
             await Task.Delay(250);
             Check(!AppWindow.IsVisible && work.State==TransferState.Queued,"close hides while paused");
+            CheckUpdatesWhenVisible();
+            Check(_startupCheckPending,"hidden startup defers the update check");
             var handle=WindowNative.GetWindowHandle(this);
             uint created=RegisterWindowMessageW("TaskbarCreated");
             Check(created!=0 && PostMessageW(handle,created,0,0),"repeat taskbar notification posted");
@@ -130,6 +132,7 @@ public sealed partial class MainWindow
             await other.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(8));
             await received.Task.WaitAsync(TimeSpan.FromSeconds(3));
             Check(other.ExitCode==0 && deliveries==1 && AppWindow.IsVisible && runs==0,"second process reopened one owner");
+            Check(!_startupCheckPending,"first visible activation consumes the deferred update check");
             Check(_pendingPath==new ExplorerRequest(ExplorerRequest.Sync,Path.TrimEndingDirectorySeparator(AppContext.BaseDirectory)),"Explorer request retained during sign-in");
             Check(_transfers.Jobs.Single(j=>j.Receipt!=null).Receipt==receipt,"receipt retained across hide and second launch");
             _transfers.ClearFinished();
@@ -139,6 +142,17 @@ public sealed partial class MainWindow
             Check(PostMessageW(handle,0x218,18,0) && PostMessageW(handle,0x1e,0,0),"resume and clock notifications");
             await Task.Delay(1300);
             Check(_reconcile && runs==0 && _transfers.Paused,"wake preserves the pause");
+            var question=FolderDialog("Синхронизация папки",new(),"Отмена");
+            var shown=question.ShowAsync();
+            using(var limit=new CancellationTokenSource(TimeSpan.FromSeconds(4)))
+                while(!OpenDialog) await Task.Delay(20,limit.Token);
+            Check(PostMessageW(handle,0x10,0,0),"close during a question");
+            await Task.Delay(250);
+            Check(AppWindow.IsVisible && OpenDialog,"close cannot strand a foreground prompt in the tray");
+            await QuitFromTray().WaitAsync(TimeSpan.FromSeconds(2));
+            Check(!_quitting && !_confirming && OpenDialog,"quit brings the existing question forward");
+            question.Hide();
+            await shown;
             AppWindow.Hide();
             var cancelQuit=QuitFromTray();
             using var timeout=new CancellationTokenSource(TimeSpan.FromSeconds(5));
@@ -153,12 +167,19 @@ public sealed partial class MainWindow
             await cancelQuit;
             Check(!_quitting && runs==0,"cancel preserves paused queue");
             Check(AppWindow.IsVisible,"cancel stays visible when the tray disappears");
-            Check(shell.Show(true),"tray can be registered again");
+            Check(PostMessageW(handle,created,0,0),"taskbar recovery message posted");
+            await Task.Delay(300);
+            Check(shell.Visible && _background && AppWindow.IsVisible,"tray returns after a missed restart without hiding the window");
             TrayCommand(2);
             Check(runs==1 && work.State==TransferState.Succeeded,"resumed once");
             TrayCommand(2);
             ApplyStartup(false,false);
             Check(!_transfers.Paused && _tray?.Visible==false && !_startup.Background,"disable removes tray and releases pause");
+            Check(PostMessageW(handle,created,0,0),"taskbar restart after opt-out");
+            await Task.Delay(250);
+            Check(!shell.Visible && !_background,"disabled tray stays disabled after shell restart");
+            ApplyStartup(false,true);
+            QuitStarted+=owner.BeginShutdown;
             var running=_transfers.Enqueue(1,"fixture","running",job=>Task.Delay(Timeout.Infinite,job.Token));
             var queued=_transfers.Enqueue(1,"fixture","queued",_=>throw new Exception("must not start"));
             _transfers.Changed+=()=>
@@ -172,6 +193,8 @@ public sealed partial class MainWindow
             _startup=null;
             Registry.CurrentUser.DeleteSubKeyTree(sandbox,false);
         }
-        await QuitOwner();
+        // Same exit path as a verified update. The callback never starts an
+        // installer and must run on Closed even with background mode active.
+        await QuitForUpdate(()=>App.Record("update handoff reached Closed with background enabled"));
     }
 }

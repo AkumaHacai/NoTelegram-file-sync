@@ -74,6 +74,8 @@ public sealed partial class MainWindow
                 (reason==JobReason.Offline || ex.Message==AccessChanged))
                 _awaitingDirectory.Add(id);
             else _awaitingDirectory.Remove(id);
+            PlanRecovery();
+            RefreshTray();
             return false;
         }
     }
@@ -93,7 +95,7 @@ public sealed partial class MainWindow
         RequireCurrent();
         if(rule.Target.TopicId>0)
         {
-            var topic=await owner.VerifyTopic(rule.Target,writing:true);
+            var topic=await owner.CheckWriteTargetAsync(rule.Target);
             RequireCurrent();
             UpdateTarget(topic);
         }
@@ -123,6 +125,8 @@ public sealed partial class MainWindow
             Binding(new(target,path,rule)) is {} binding && _history?.Last(binding.Key)?.Reason==JobReason.MassEdit)
             _pausedSyncReasons[id]=JobReason.MassEdit;
         else _pausedSyncReasons.Remove(id);
+        PlanRecovery();
+        RefreshTray();
         if(_destination.Id==id) _comparisonFolder=path;
         // A legacy schedule must wait for its original time slot.
         if(rule.OnChange && !MassPaused(id)) AttachWaits(target,path,null);
@@ -142,6 +146,7 @@ public sealed partial class MainWindow
         try { await _syncStore.Save(updated.ToArray()); }
         catch { throw new InvalidOperationException(SyncRuleError); }
         _awaitingDirectory.Remove(chat);
+        PlanRecovery();
         if(replacement==null) { _syncRules.Remove(chat); _pausedSyncReasons.Remove(chat); }
         else
         {

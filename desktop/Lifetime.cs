@@ -9,11 +9,19 @@ namespace TfsDesktop;
 public sealed partial class MainWindow
 {
     private StartupOptions? _startup;
+    internal event Action? QuitStarted;
     private TrayHost? _tray;
     private bool _background,_signIn,_quitting,_confirming,_resumeLogin;
     private string? _trayError;
     private Microsoft.UI.Dispatching.DispatcherQueueTimer? _wakeTimer;
+    private Microsoft.UI.Dispatching.DispatcherQueueTimer? _recoveryTimer;
+    private int _recoveryStep;
+    private bool _directoryUnavailable;
     private bool _reconcile;
+    private bool OpenDialog => PageRoot.XamlRoot is {} root &&
+        Microsoft.UI.Xaml.Media.VisualTreeHelper.GetOpenPopupsForXamlRoot(root)
+            .Any(p=>p.IsOpen && p.Child is ContentDialog);
+    private bool CanAsk => AppWindow.IsVisible && !_confirming && !_quitting && !_stopping && !OpenDialog;
 
     internal bool StartLifetime(bool login,bool synthetic=false)
     {
@@ -25,12 +33,14 @@ public sealed partial class MainWindow
         }
         try
         {
-            _tray=new(WindowNative.GetWindowHandle(this));
+            _tray=new(WindowNative.GetWindowHandle(this),()=>_background && !_quitting);
             _tray.Command+=action=>DispatcherQueue.TryEnqueue(()=>TrayCommand(action));
             _tray.Lost+=()=>DispatcherQueue.TryEnqueue(()=>ReceivePath(ExplorerRequest.Show));
             _tray.Changed+=scan=>DispatcherQueue.TryEnqueue(()=>Wake(scan));
             _transfers.Changed+=RefreshTray;
-            if(_background && !_tray.Show(true)) _background=false;
+            // Explorer may not have a notification area yet at sign-in.
+            // Keep the saved opt-in but show the window until an icon exists.
+            if(_background) _tray.Show(true);
         }
         catch(Exception ex)
         {
@@ -53,12 +63,13 @@ public sealed partial class MainWindow
                 NetworkChange.NetworkAddressChanged-=AddressChanged;
             }
             _wakeTimer?.Stop();
+            _recoveryTimer?.Stop();
             _transfers.Changed-=RefreshTray;
             _tray?.Dispose();
             _tray=null;
         };
         RefreshTray();
-        return login && _background && _signIn;
+        return login && _background && _signIn && _tray?.Visible==true;
     }
 
     private void ApplyStartup(bool login,bool background)
@@ -109,6 +120,12 @@ public sealed partial class MainWindow
             // Only project-owned messages are safe outside the application.
             yield return Locale.Known(_trayError) ? T(_trayError) : T("Не удалось выполнить операцию. Повторите попытку.");
         else if(_session==null) yield return T("Сначала войдите в Telegram.");
+        else if(_resumeWaitPrompt || _pendingFiles.Values.Any(NeedsChoice))
+            yield return T("Требуется решение");
+        else if(_pausedSyncReasons.Count!=0 || _pausedBackups.Count!=0 || _directoryUnavailable ||
+            _history is {Ready:false} || _syncStore?.Skipped>0 ||
+            _explorerReady && (_history==null || _ruleStore==null || _syncStore==null || _waitJournal==null))
+            yield return T("Требуется внимание");
     }
 
     private string? _lastFailure;
@@ -121,7 +138,7 @@ public sealed partial class MainWindow
             if(failure!=null || _trayError==_lastFailure) _trayError=failure;
             _lastFailure=failure;
         }
-        if(_tray?.Visible!=true) return;
+        if(_tray==null || !_background) return;
         _tray.Update(string.Join("\n",TrayLines()));
     }
 
@@ -138,6 +155,7 @@ public sealed partial class MainWindow
     {
         if(_transfers.Paused==paused) return;
         AvailabilityChanged(paused,_transfers.Offline);
+        PlanRecovery();
         if(!paused) Wake(true);
     }
 
@@ -171,21 +189,65 @@ public sealed partial class MainWindow
         _wakeTimer.Start();
     }
 
+    // Network notifications are hints. A late proxy or TDLib directory can
+    // recover without any new Windows event. Keep exactly one retry pending.
+    private bool RecoveryNeeded => _session==null ? _resumeLogin :
+        !_stopping && (_awaitingDirectory.Count!=0 || _directoryUnavailable || _waitingForAccess.Count!=0);
+
+    private void PlanRecovery()
+    {
+        if(!RecoveryNeeded || _quitting || _visualsClosed || _transfers.Paused)
+        {
+            _recoveryTimer?.Stop();
+            _recoveryStep=0;
+            return;
+        }
+        if(_recoveryTimer==null)
+        {
+            _recoveryTimer=DispatcherQueue.CreateTimer();
+            _recoveryTimer.IsRepeating=false;
+            _recoveryTimer.Tick+=async (_,_)=>await RetryRecovery(ResumeOnLaunch);
+        }
+        if(_recoveryTimer.IsRunning) return;
+        _recoveryTimer.Interval=TimeSpan.FromMinutes(_recoveryStep switch {0=>1,1=>5,_=>15});
+        _recoveryTimer.Start();
+    }
+
+    private async Task RetryRecovery(Action resumeLogin)
+    {
+        _recoveryTimer?.Stop();
+        if(!RecoveryNeeded || _quitting || _visualsClosed || _transfers.Paused) return;
+        _recoveryStep=Math.Min(2,_recoveryStep+1);
+        if(_session!=null) _reconcile=true;
+        await Recheck(resumeLogin);
+        PlanRecovery();
+    }
+
+    private void LoginFailed(Exception error,bool prompted)
+    {
+        _resumeLogin=_resumeLogin && !_cancelled && !prompted && !_quitting &&
+            (error is TemporaryDriveException ||
+                error is InvalidDataException {Message:ProxyProfile.TgWsMissing or ProxyProfile.SystemMissing});
+        PlanRecovery();
+    }
+
     private bool _refreshingDirectory;
-    private async Task Recheck()
+    private Task Recheck()=>Recheck(ResumeOnLaunch);
+    private async Task Recheck(Action resumeLogin)
     {
         if(_quitting || _visualsClosed) return;
         if(!App.Smoke) AvailabilityChanged(_transfers.Paused,!Online());
         if(_transfers.Blocked) return;
-        if(_busy || _refreshingDirectory) { _wakeTimer?.Start(); return; }
-        if(_resumeLogin && _session==null) { ResumeOnLaunch(); return; }
+        if(_busy || _confirming || OpenDialog || _refreshingDirectory) { Wake(_reconcile); return; }
+        if(_resumeLogin && _session==null) { resumeLogin(); return; }
         if(_stopping || _session==null) return;
+        _waitingForAccess.Clear();
         if(_reconcile)
         {
             _reconcile=false;
             foreach(var watch in _watches.Values) watch.Changes.Record(null,Environment.TickCount64);
             foreach(var space in _spaces.Values) space.RequestScan();
-            if(_syncRules.Keys.Any(id=>id<0))
+            if(_directoryUnavailable || _syncRules.Keys.Any(id=>id<0))
             {
                 _refreshingDirectory=true;
                 var owner=Client;
@@ -217,11 +279,13 @@ public sealed partial class MainWindow
     private async Task QuitFromTray()
     {
         if(_confirming || _quitting) return;
+        if(OpenDialog) { ReceivePath(ExplorerRequest.Show); return; }
         _confirming=true;
         try
         {
             bool transfers=_transfers.Active || WaitingCount>0;
             bool cloud=await CloudOnly();
+            if(OpenDialog) { ReceivePath(ExplorerRequest.Show); return; }
             transfers|=_transfers.Active || WaitingCount>0;
             if(transfers || cloud)
             {
@@ -231,6 +295,7 @@ public sealed partial class MainWindow
                 if(transfers) panel.Children.Add(Note(T("Передачи остановятся. Разовые операции придётся запустить заново.")));
                 if(cloud) panel.Children.Add(Note(T("Файлы из облака можно будет открыть после запуска NoTFS.")));
                 var dialog=FolderDialog("Выйти из NoTFS?",panel,"Выйти");
+                dialog.RequestedTheme=PageRoot.RequestedTheme;
                 if(Locale.Current!=0) dialog.PrimaryButtonText=T("Полностью выйти");
                 dialog.DefaultButton=ContentDialogButton.Close;
                 if(await dialog.ShowAsync()!=ContentDialogResult.Primary)
@@ -246,17 +311,25 @@ public sealed partial class MainWindow
             ReceivePath(ExplorerRequest.Show);
             Notify(ErrorMessage(ex),InfoBarSeverity.Error);
         }
-        finally { _confirming=false; }
+        finally { _confirming=false; TryResumeWaits(); }
+    }
+
+    private void BeginClosing()
+    {
+        if(_quitting) return;
+        QuitStarted?.Invoke();
+        _quitting=_stopping=true;
+        _wakeTimer?.Stop();
+        _recoveryTimer?.Stop();
+        _pendingTimer?.Stop();
+        _scheduleClock?.Stop();
+        _updateLifetime.Cancel();
     }
 
     private async Task QuitOwner()
     {
         if(_quitting) return;
-        _quitting=_stopping=true;
-        _wakeTimer?.Stop();
-        _pendingTimer?.Stop();
-        _scheduleClock?.Stop();
-        _updateLifetime.Cancel();
+        BeginClosing();
         if(_authenticating) AbortAuthentication();
         foreach(var space in _spaces.Values) space.SuspendMonitoring(true);
         _transfers.Stop();

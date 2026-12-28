@@ -23,12 +23,16 @@ public sealed partial class MainWindow
         _syncStore=null;
         _syncRules.Clear();
         _awaitingDirectory.Clear();
+        _waitingForAccess.Clear();
+        _directoryUnavailable=false;
+        PlanRecovery();
         _pausedSyncReasons.Clear();
         _pausedBackups.Clear();
         _ruleStore=null;
         _rules.Clear();
         if(_writingWaits!=null) await _writingWaits;
         _waitJournal=null;
+        _resumeWaitPrompt=false;
         _unmounted.Clear();
         var catalogs=_catalogs.Values.ToArray();
         _catalogs.Clear();

@@ -29,7 +29,7 @@ public sealed partial class MainWindow
 
     private ContentDialog FolderDialog(string title, StackPanel body, string primary)
     {
-        return new ContentDialog
+        var dialog = new ContentDialog
         {
             XamlRoot = PageRoot.XamlRoot, FlowDirection = Manager.FlowDirection, Language = PageRoot.Language,
             Title = T(title), PrimaryButtonText = T(primary), CloseButtonText = T("Отмена"),
@@ -41,6 +41,13 @@ public sealed partial class MainWindow
                 Padding = new Thickness(0,0,9,0), HorizontalContentAlignment = HorizontalAlignment.Stretch, Content = body
             }
         };
+        // A foreground operation may have been hidden while awaiting I/O.
+        // Automatic busy-file questions are deferred before reaching here.
+        dialog.Opened+=(_,_)=>{
+            if(!AppWindow.IsVisible && !_quitting && !App.Smoke && !App.Preview)
+                ReceivePath(ExplorerRequest.Show);
+        };
+        return dialog;
     }
 
     private static TextBlock Note(string text, bool strong = false) => new()

@@ -54,6 +54,10 @@ Telegram отклонил загруженную часть файла. Повт
 Не удалось добавить значок в трей.|Couldn't add the notification icon.|افزودن نماد به نوار وظیفه ممکن نشد.|无法添加通知区域图标。
 В очереди {0}|Queued: {0}|در صف: {0}|排队中 {0}
 Задания приостановлены|Jobs paused|کارها متوقف شده‌اند|任务已暂停
+Требуется решение|Action required|نیاز به تصمیم شما|需要您确认
+Требуется внимание|Needs attention|نیاز به توجه|需要注意
+NoTFS уже открыт в другом сеансе Windows|NoTFS is already open in another Windows session|NoTFS در نشست دیگری از ویندوز باز است|NoTFS 已在另一个 Windows 会话中打开
+NoTFS завершает работу. Повторите запуск через несколько секунд|NoTFS is closing. Try opening it again in a few seconds|NoTFS در حال بسته شدن است. چند ثانیه دیگر دوباره آن را باز کنید|NoTFS 正在退出。请稍后重新启动
 Идёт передача|Transferring|در حال انتقال|正在传输
 Нет подключения к Telegram|No connection to Telegram|اتصال به تلگرام برقرار نیست|未连接到 Telegram
 Продолжить задания|Resume jobs|ادامهٔ کارها|继续任务

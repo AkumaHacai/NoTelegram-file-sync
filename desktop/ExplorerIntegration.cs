@@ -154,6 +154,12 @@ internal sealed record ExplorerRequest(string Action,string Path)
     }
 }
 
+internal sealed class ActivationException(string message) : IOException(message)
+{
+    internal const string OtherSession="NoTFS уже открыт в другом сеансе Windows";
+    internal const string Closing="NoTFS завершает работу. Повторите запуск через несколько секунд";
+}
+
 // A menu click while NoTFS is open must use the existing account and its selected chat.
 // A received path only presents a local confirmation, never an upload command.
 internal sealed class Activation : IDisposable
@@ -161,6 +167,7 @@ internal sealed class Activation : IDisposable
     private readonly string _sessionPipe;
     private readonly Mutex _profileMutex;
     private readonly Mutex _sessionMutex;
+    private readonly EventWaitHandle _closing;
     private readonly CancellationTokenSource _stop = new();
 
     internal Activation(Guid? testId=null)
@@ -173,6 +180,9 @@ internal sealed class Activation : IDisposable
         _sessionPipe=$"{profile}-{process.SessionId}{suffix}";
         _sessionMutex=new(false,@"Local\"+_sessionPipe,out _);
         _profileMutex=new(false,@"Global\"+profile+suffix,out _);
+        // Keep the 0.7/0.8 wire format. A local marker can be checked even
+        // after the owner has stopped accepting pipe connections.
+        _closing=new(false,EventResetMode.ManualReset,@"Local\"+_sessionPipe+"-closing");
     }
 
     internal bool Forward(ExplorerRequest request,bool signIn=false)
@@ -184,18 +194,32 @@ internal sealed class Activation : IDisposable
         }
         if(Claim(_sessionMutex))
         {
-            if(Claim(_profileMutex)) return false;
+            if(Claim(_profileMutex)) { _closing.Reset(); return false; }
             // This session has no window to receive or confirm an Explorer path.
             if(signIn) return true;
-            throw new IOException("NoTFS is running in another Windows session.");
+            throw new ActivationException(ActivationException.OtherSession);
         }
         if(signIn) return true; // A delayed login launch must not reveal a hidden window.
-        using var pipe = new NamedPipeClientStream(".", _sessionPipe, PipeDirection.Out,
-            PipeOptions.CurrentUserOnly, TokenImpersonationLevel.Identification);
-        pipe.Connect(3000);
-        using var writer = new StreamWriter(pipe, new UTF8Encoding(false));
-        writer.WriteLine(request.Encode());
+        if(_closing.WaitOne(0)) throw new ActivationException(ActivationException.Closing);
+        try
+        {
+            using var pipe = new NamedPipeClientStream(".", _sessionPipe, PipeDirection.Out,
+                PipeOptions.CurrentUserOnly, TokenImpersonationLevel.Identification);
+            pipe.Connect(3000);
+            if(_closing.WaitOne(0)) throw new ActivationException(ActivationException.Closing);
+            using var writer = new StreamWriter(pipe, new UTF8Encoding(false));
+            writer.WriteLine(request.Encode());
+        }
+        catch(Exception ex) when(ex is IOException or TimeoutException && _closing.WaitOne(0))
+        { throw new ActivationException(ActivationException.Closing); }
+        if(_closing.WaitOne(0)) throw new ActivationException(ActivationException.Closing);
         return true;
+    }
+
+    internal void BeginShutdown()
+    {
+        _closing.Set();
+        _stop.Cancel();
     }
 
     internal async Task Listen(Action<ExplorerRequest> post)
@@ -213,7 +237,7 @@ internal sealed class Activation : IDisposable
                 var buf = new char[32800];
                 int n = await reader.ReadBlockAsync(buf, timeout.Token).ConfigureAwait(false);
                 string path = new string(buf, 0, n).TrimEnd('\r','\n');
-                if(n<buf.Length && ExplorerRequest.Decode(path) is {} request) post(request);
+                if(!_stop.IsCancellationRequested && n<buf.Length && ExplorerRequest.Decode(path) is {} request) post(request);
             }
             catch (OperationCanceledException) { }
             catch (IOException) { await Task.Delay(250).ConfigureAwait(false); }
@@ -223,6 +247,7 @@ internal sealed class Activation : IDisposable
     public void Dispose()
     {
         _stop.Cancel();
+        _closing.Dispose();
         _sessionMutex.Dispose();
         _profileMutex.Dispose();
     }

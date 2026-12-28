@@ -178,6 +178,21 @@ fn reading_or_sending_requires_the_selected_destination() -> Result<()> {
         assert!(private.check_destination(9).is_err());
     }
     assert!(Request::Select { chat: 123 }.check_destination(0).is_err());
+    let probe: Request = serde_json::from_value(json!({"op":"checktarget","chat":-55}))?;
+    assert!(matches!(probe, Request::CheckTarget { chat: -55 }));
+    assert_eq!(probe.worker_chat(), None);
+    probe.check_destination(-99)?;
+    assert!(
+        Request::CheckTarget { chat: 7 }
+            .check_destination(0)
+            .is_err()
+    );
+    assert!(
+        serde_json::from_value::<Request>(
+            json!({"op":"checktarget","chat":-55,"folder":"unexpected"})
+        )
+        .is_err()
+    );
     Ok(())
 }
 

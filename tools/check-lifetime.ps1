@@ -22,5 +22,8 @@ if($ExpectUnavailableTray) {
     }
 } else {
     Test-NoTFSLifetime @('--smoke-test','--lifetime-test') 'running and queued work stopped'
+    if((Get-Content -LiteralPath $log) -notcontains 'update handoff reached Closed with background enabled') {
+        throw 'Update handoff did not reach Closed'
+    }
 }
 Test-NoTFSLifetime @('--smoke-test','--lifetime-test','--background-check') 'PASS manual cancel wins over quit'

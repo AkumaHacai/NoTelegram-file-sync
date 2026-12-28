@@ -66,6 +66,13 @@ internal static class ExplorerTest
                     var received=inbox.Reader.ReadAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(5)).GetAwaiter().GetResult();
                     Check(received==request,"wrong action delivered to running window");
                 }
+                primary.BeginShutdown();
+                using var exiting=new Activation(channel);
+                bool refused=false;
+                try { exiting.Forward(new(ExplorerRequest.Sync,folder)); }
+                catch(ActivationException failure) { refused=failure.Message==ActivationException.Closing; }
+                Check(refused && !inbox.Reader.TryRead(out _),"Explorer request silently dropped during shutdown");
+                Check(exiting.Forward(ExplorerRequest.Show,signIn:true),"duplicate sign-in during shutdown");
             },CancellationToken.None,TaskCreationOptions.LongRunning,TaskScheduler.Default).GetAwaiter().GetResult();
         }
         listener.WaitAsync(TimeSpan.FromSeconds(5)).GetAwaiter().GetResult();
@@ -98,7 +105,7 @@ internal static class ExplorerTest
             {
                 using var second=new Activation(channel);
                 try { second.Forward(new(ExplorerRequest.Sync,@"D:\private")); }
-                catch(IOException) { return true; }
+                catch(ActivationException failure) { return failure.Message==ActivationException.OtherSession; }
                 return false;
             },CancellationToken.None,TaskCreationOptions.LongRunning,TaskScheduler.Default).GetAwaiter().GetResult();
             stop.Cancel();

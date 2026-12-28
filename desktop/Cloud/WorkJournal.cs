@@ -152,6 +152,7 @@ internal sealed record WaitingFile(long Chat,string Root,string Identity,string 
     public FileRules Rules {get;init;}=FileRules.Sync;
     [System.Text.Json.Serialization.JsonIgnore] internal DateTimeOffset NextProbe {get;init;}
     [System.Text.Json.Serialization.JsonIgnore] internal bool Offered {get;init;}
+    [System.Text.Json.Serialization.JsonIgnore] internal bool QuestionPending {get;init;}
     internal bool CanSnapshot=>!Cloud && Eviction==null && Action==BusyAction.Wait && ShadowSnapshot.Candidate(Name);
     internal bool ShouldOffer(DateTimeOffset now)=>CanSnapshot && !Offered && now-Since>=TimeSpan.FromMinutes(5);
     [System.Text.Json.Serialization.JsonIgnore] internal int Delay {get;init;}

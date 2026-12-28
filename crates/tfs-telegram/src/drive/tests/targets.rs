@@ -478,6 +478,25 @@ fn existing_private_channel_requires_posting_as_self_and_rechecks_rights() -> Re
 }
 
 #[test]
+fn scheduled_target_probe_is_scoped_and_never_switches_the_active_library() -> Result<()> {
+    let (chat, owner) = private_chat(false);
+    let (mut client, sent) = fake(vec![chat, owner]);
+    let previous = client.drive_target_id();
+    let checked = client.with_drive_target_info(GROUP, |session, target| {
+        target.require_write()?;
+        assert_eq!(session.drive_target_id(), GROUP);
+        Ok(target.id)
+    })?;
+    assert_eq!(checked, GROUP);
+    assert_eq!(client.drive_target_id(), previous);
+    assert_eq!(
+        sent.borrow().iter().map(kind).collect::<Vec<_>>(),
+        ["getChat", "getSupergroup"]
+    );
+    Ok(())
+}
+
+#[test]
 fn newly_created_group_can_join_a_late_chat_list_without_creating_twice() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let (chat, owner) = private_chat(false);

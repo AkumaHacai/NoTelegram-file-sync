@@ -240,8 +240,12 @@ public sealed partial class MainWindow
     {
         _resumeLogin=(SettingsStore.Folders(Test).AutoStart || File.Exists(TreeAutoStart) ||
             (_background || _signIn) && File.Exists(ResumeMarker)) && (SettingsStore.HasSaved || Credentials.EnvironmentPair()!=null);
+        PlanRecovery();
         if(_resumeLogin && !_transfers.Blocked)
-            DispatcherQueue.TryEnqueue(()=>{ if(_resumeLogin && !_quitting && _session==null) BeginLogin(this,new RoutedEventArgs()); });
+            DispatcherQueue.TryEnqueue(()=>{
+                if(_resumeLogin && !_quitting && _session==null && !_transfers.Blocked && !_confirming && !OpenDialog)
+                    BeginLogin(this,new RoutedEventArgs());
+            });
     }
 
     private async Task<bool> ResumeSpace()

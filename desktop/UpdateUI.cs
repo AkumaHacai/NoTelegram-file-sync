@@ -13,6 +13,14 @@ public sealed partial class MainWindow
     private readonly CancellationTokenSource _updateLifetime = new();
     private Task _updateCheck=Task.CompletedTask;
     private bool _manualUpdate;
+    private bool _startupCheckPending=true;
+
+    internal void CheckUpdatesWhenVisible()
+    {
+        if(!_startupCheckPending || !AppWindow.IsVisible || _confirming || _quitting) return;
+        _startupCheckPending=false;
+        _=CheckUpdates();
+    }
 
     private HyperlinkButton FeedbackLink(bool compact=false)
     {
@@ -89,6 +97,7 @@ public sealed partial class MainWindow
     internal Task CheckUpdates(bool manual=false)
     {
         if (_updateLifetime.IsCancellationRequested) return Task.CompletedTask;
+        if(manual) _startupCheckPending=false;
         if (manual && !App.Smoke && !App.Preview)
         {
             _manualUpdate=true;
@@ -115,10 +124,11 @@ public sealed partial class MainWindow
             }
             if (!_manualUpdate && release?.ShouldOffer(Updates.Skipped(SkippedRelease))!=true) return;
             // Login, Explorer activation and a transfer can each own a dialog at startup.
-            while (!token.IsCancellationRequested && (_busy || _transfers.Active ||
+            while (!token.IsCancellationRequested && AppWindow.IsVisible && (_busy || _confirming || _transfers.Active ||
                 VisualTreeHelper.GetOpenPopupsForXamlRoot(PageRoot.XamlRoot).Any(p=>p.IsOpen)))
                 await Task.Delay(500,token);
             token.ThrowIfCancellationRequested();
+            if(!AppWindow.IsVisible || _quitting) return;
             FileStream? ready=null;
             await Run("Проверяем обновления…",async () =>
             {
@@ -150,14 +160,16 @@ public sealed partial class MainWindow
                     }
                 }
             });
-            if (ready!=null)
-            {
-                Closed += (_,_) => LaunchInstaller(ready);
-                Close();
-            }
+            if (ready!=null) await QuitForUpdate(()=>LaunchInstaller(ready));
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested) { }
         finally { _manualUpdate=false; }
+    }
+
+    private Task QuitForUpdate(Action launch)
+    {
+        Closed+=(_,_)=>launch();
+        return QuitOwner();
     }
 
     private async Task<FileStream?> DownloadUpdate(HttpClient client, AppRelease release)

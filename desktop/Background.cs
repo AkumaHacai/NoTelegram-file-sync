@@ -21,8 +21,14 @@ public sealed partial class MainWindow
     private TaskCompletionSource? _dialogReady;
     private async Task WaitForDialog(CancellationToken token)
     {
-        while(_busy) await (_dialogReady??=new(TaskCreationOptions.RunContinuationsAsynchronously)).Task.WaitAsync(token);
+        while(_busy || _confirming)
+        {
+            if(_busy) await (_dialogReady??=new(TaskCreationOptions.RunContinuationsAsynchronously)).Task.WaitAsync(token);
+            else await Task.Delay(100,token);
+        }
         token.ThrowIfCancellationRequested();
+        if(!AppWindow.IsVisible && !_quitting && !App.Smoke && !App.Preview)
+            ReceivePath(ExplorerRequest.Show);
     }
 
     private TransferJob Schedule(Target target,string label,Func<TransferJob,Task> work,Action? cancelled=null) =>

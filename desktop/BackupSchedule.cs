@@ -9,6 +9,7 @@ public sealed partial class MainWindow
     private readonly List<BackupRule> _rules=[];
     private DispatcherQueueTimer? _scheduleClock;
     private readonly HashSet<Guid> _pausedBackups=[];
+    private readonly HashSet<long> _waitingForAccess=[];
     private const string AllBusy="Все файлы заняты. Закройте программы, которые их используют, и повторите попытку.";
     private const string RetryCopy="Повторить полный бэкап, если файлы заняты";
     private const string RuleError="Не удалось сохранить или загрузить задания резервного копирования.";
@@ -68,33 +69,36 @@ public sealed partial class MainWindow
         if(_transfers.Blocked) { RefreshTray(); return; }
         if(_busy || _stopping || _session==null || _transfers.Active || _history is {Ready:false}) return;
         var now=DateTimeOffset.UtcNow;
-        var rule=_rules.Where(r=>!_pausedBackups.Contains(r.Id) && r.DueAt<=now).MinBy(r=>r.DueAt);
-        var sync=_syncRules.Values.Where(r=>!r.OnChange && !MassPaused(r.Target.Id) && _folders.GetValueOrDefault(r.Target.Id)==r.Source && r.DueAt<=now)
+        var rule=_rules.Where(r=>!_pausedBackups.Contains(r.Id) && !_waitingForAccess.Contains(r.Target.Id) && r.DueAt<=now).MinBy(r=>r.DueAt);
+        var sync=_syncRules.Values.Where(r=>!r.OnChange && !_waitingForAccess.Contains(r.Target.Id) &&
+            !MassPaused(r.Target.Id) && _folders.GetValueOrDefault(r.Target.Id)==r.Source && r.DueAt<=now)
             .MinBy(r=>r.DueAt);
         if(RetryDue(now,rule==null || sync!=null && sync.DueAt<rule.DueAt ? sync?.DueAt : rule.DueAt)) return;
         if(sync!=null && (rule==null || sync.DueAt<rule.DueAt))
         {
-            if(_targets.Find(t=>t.CanWrite && t.SameDestination(sync.Target)) is {} target)
-                QueueSync(target,sync.Source,false,scheduled:sync);
-            else
-            {
-                _pausedSyncReasons[sync.Target.Id]=JobReason.Access;
-                DisconnectSync(sync.Target.Id);
-                UpdateAccount();
-                Notify(ReviewSchedule,InfoBarSeverity.Warning);
-            }
+            // The chat picker is a partial view, never an access decision.
+            QueueSync(sync.Target,sync.Source,false,scheduled:sync);
             return;
         }
         if(rule!=null) QueueBackup(rule);
     }
 
-    private async Task CheckScheduledAccess(Target target)
+    private async Task CheckScheduledAccess(Target target,bool due)
     {
         if(target.Id==0) return;
-        if(target.TopicId>0) { await Client.VerifyTopic(target,writing:true); return; }
-        var allowed=await Client.TargetsAsync();
-        if(!allowed.Any(item=>item.CanWrite && item.SameDestination(target)))
-            throw new InvalidOperationException(AccessChanged);
+        try
+        {
+            var live=await Client.CheckWriteTargetAsync(target);
+            if(_folders.ContainsKey(live.Id)) UpdateTarget(live);
+        }
+        catch(TemporaryDriveException) when(due && !_stopping && !_quitting)
+        {
+            // No slot has been claimed. Leave the persisted deadline intact,
+            // including for one-off backups, until the recovery timer fires.
+            _waitingForAccess.Add(target.Id);
+            PlanRecovery();
+            throw;
+        }
     }
 
     private void QueueBackup(BackupRule rule,JobRun? previous=null)
@@ -109,13 +113,23 @@ public sealed partial class MainWindow
 
         async Task Execute(TransferJob job,JobAttempt? trace)
         {
-            // Claim the slot for both hourly and calendar rules before publishing.
-            // A retry belongs to that slot and must not move the next one.
-            if(previous==null) await SaveRule(rule.Id,rule.Next(DateTimeOffset.UtcNow));
             job.Token.ThrowIfCancellationRequested();
             try
             {
-                await CheckScheduledAccess(rule.Target);
+                try { await CheckScheduledAccess(rule.Target,previous==null); }
+                catch(Exception ex) when(previous==null && ex is not (TemporaryDriveException or OperationCanceledException))
+                {
+                    _pausedBackups.Add(rule.Id);
+                    RefreshTray();
+                    throw;
+                }
+                // Claim once after authorization and before publishing. Retries
+                // of a previously claimed slot never advance the next one.
+                if(previous==null)
+                {
+                    if(!_rules.Contains(rule)) throw new OperationCanceledException();
+                    await SaveRule(rule.Id,rule.Next(DateTimeOffset.UtcNow));
+                }
                 job.Token.ThrowIfCancellationRequested();
                 using var root=rule.Database==null?CloudNative.LockRoot(rule.Source):null;
                 using var keys=rule.Mode=="local"?CloudNative.LockRoot(rule.Keys):null;

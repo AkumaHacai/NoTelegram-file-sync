@@ -95,6 +95,9 @@ public sealed partial class MainWindow
     private readonly Dictionary<PendingFile,WaitingFile> _pendingFiles=[];
     private DispatcherQueueTimer? _pendingTimer;
 
+    private bool NeedsChoice(WaitingFile file) => file.QuestionPending ||
+        _automation.OfferSnapshots && file.ShouldOffer(DateTimeOffset.UtcNow);
+
     private void ForgetBusy(long chat,bool freeOnly=false)
     {
         foreach(var file in _pendingFiles.Keys.Where(p=>p.Target.Id==chat && (!freeOnly || p.Timer!=null)).ToArray())
@@ -176,7 +179,7 @@ public sealed partial class MainWindow
         if(!_pendingFiles.ContainsKey(file)) return;
         var choice=answer switch {ContentDialogResult.Primary=>BusyAction.Retry,
             ContentDialogResult.Secondary=>BusyAction.Wait,_=>BusyAction.Skip};
-        _pendingFiles[file]=_pendingFiles[file] with {Action=choice,Since=DateTimeOffset.UtcNow};
+        _pendingFiles[file]=_pendingFiles[file] with {Action=choice,Since=DateTimeOffset.UtcNow,QuestionPending=false};
         WaitsChanged();
         if(remember.IsChecked==true && (answer!=ContentDialogResult.None || skipped))
             SaveAutomation(_automation with {Busy=choice});
@@ -246,12 +249,19 @@ public sealed partial class MainWindow
                     if(choice==BusyAction.Ask && !locked) choice=BusyAction.Wait;
                     if(choice==BusyAction.Ask)
                     {
+                        if(!CanAsk)
+                        {
+                            // Do not turn a deferred question into permanent consent.
+                            // Re-probe the file in the background without holding Run.
+                            _pendingFiles[item]=record.Later(now) with {QuestionPending=true};
+                            continue;
+                        }
                         if(_busy || _transfers.Active) continue;
                         await Run("Файл занят другой программой",()=>AskBusy(item));
                         if(!_pendingFiles.TryGetValue(item,out record)) continue;
                         choice=record.Action;
                     }
-                    else { _pendingFiles[item]=record with {Action=choice}; WaitsChanged(); }
+                    else { _pendingFiles[item]=record with {Action=choice,QuestionPending=false}; WaitsChanged(); }
                 }
                 if(choice==BusyAction.Skip) { _pendingFiles.Remove(item); continue; }
                 if(locked && choice==BusyAction.Wait)
@@ -278,7 +288,7 @@ public sealed partial class MainWindow
                     await RecordSyncIssues(Profile,group.Key.Target,group.Key.Root,group.Select(e=>e.Issue).ToArray());
             }
             if(originalCount!=_pendingFiles.Count) WaitsChanged();
-            if(offers.Count>0 && ready.Count==0 && !_busy && !_transfers.Active)
+            if(offers.Count>0 && ready.Count==0 && !_busy && !_transfers.Active && CanAsk)
             {
                 var first=offers[0];
                 await Run(ShadowTitle,()=>OfferShadow(first.Target,first.Root,offers));
@@ -314,6 +324,7 @@ public sealed partial class MainWindow
         finally
         {
             _checkingFiles=false;
+            RefreshTray();
             if(_pendingFiles.Count!=0 && !_stopping) timer.Start();
         }
     }
