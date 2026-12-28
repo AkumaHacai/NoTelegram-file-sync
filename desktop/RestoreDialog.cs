@@ -73,7 +73,14 @@ public sealed partial class MainWindow
                 if (location.SelectedIndex<0) return;
                 Key?.TakePassword();
                 fields.Children.Clear();
-                Key=new KeyInput(fields,Modes[location.SelectedIndex],true,pickKey,Edited);
+                // PasswordChanged can arrive after this control is detached
+                // or after a check has already replaced the form with its result.
+                KeyInput? input=null;
+                input=new KeyInput(fields,Modes[location.SelectedIndex],true,pickKey,()=>
+                {
+                    if(input==Key && !busy && ReferenceEquals(host.Content,form)) Edited();
+                });
+                Key=input;
                 Edited();
             }
             ChangeLocation();

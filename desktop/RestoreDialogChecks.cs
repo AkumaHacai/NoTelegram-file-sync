@@ -128,6 +128,7 @@ public sealed partial class MainWindow
             {
                 while (!done()) await Task.Delay(10,timeout.Token);
             }
+            PasswordBox? previousPassword=null;
             async Task Click(string id)
             {
                 dialog.Dialog.UpdateLayout();
@@ -136,8 +137,15 @@ public sealed partial class MainWindow
                     FrameworkElementAutomationPeer.CreatePeerForElement(button)?.GetPattern(PatternInterface.Invoke)
                         is not IInvokeProvider action)
                     throw new InvalidDataException("Cannot invoke restore action "+id);
-                action.Invoke();
-                await Task.Delay(15,timeout.Token);
+                var delivered=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                void Clicked(object sender,RoutedEventArgs args) => delivered.TrySetResult();
+                button.Click+=Clicked;
+                try
+                {
+                    action.Invoke();
+                    await delivered.Task.WaitAsync(timeout.Token);
+                }
+                finally { button.Click-=Clicked; }
                 dialog.Dialog.UpdateLayout();
             }
             async Task SetupInput()
@@ -147,6 +155,7 @@ public sealed partial class MainWindow
                 var location=dialog.form.Children.OfType<ComboBox>().Single();
                 var fields=dialog.form.Children.OfType<StackPanel>().Single(p=>p.Children.OfType<PasswordBox>().Any());
                 var password=fields.Children.OfType<PasswordBox>().First();
+                previousPassword=password;
                 password.Password="offline sample";
                 location.SelectedIndex=0;
                 Expect(password.Password=="" && dialog.Key.Mode=="local" && !dialog.Key.Ready,"clear on key switch");
@@ -159,6 +168,15 @@ public sealed partial class MainWindow
             var open=dialog.ShowAsync();
             await SetupInput();
             await Click(CheckLabel);
+            // WinUI can deliver PasswordChanged after removing the old key
+            // control. Reproduce the event after the new check has finished.
+            var old=previousPassword!;
+            var changed=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            old.PasswordChanged+=(_,_)=>changed.TrySetResult();
+            old.Password="obsolete fixture";
+            await changed.Task.WaitAsync(timeout.Token);
+            old.Password="";
+            Expect(dialog.Preview==low,"late password event from a detached key input");
             Expect(!open.IsCompleted && dialog.Preview==low && !dialog.Confirming &&
                 dialog.Dialog.SecondaryButtonText=="" && dialog.host.Content is StackPanel { Width:260 },"compact shortage");
             var single=(StackPanel)dialog.host.Content;
