@@ -10,6 +10,9 @@ public sealed partial class MainWindow
     private readonly Dictionary<long,JobReason> _pausedSyncReasons=[];
     private const string SkippedRules="Из-за ошибок или повторов пропущено подключений — {0}. Подключите эти папки заново.";
     private SyncRuleStore? _syncStore;
+    // Only failed login bindings qualify. A later manual disconnect, mass edit
+    // or failed upload must never be treated as a cold chat directory.
+    private readonly HashSet<long> _awaitingDirectory=[];
 
     private async Task LoadSyncRules()
     {
@@ -23,19 +26,8 @@ public sealed partial class MainWindow
         catch { Notify(SyncRuleError,InfoBarSeverity.Warning); return; }
         if(_syncRules.Keys.Any(id=>id<0) && !Client.DirectoryLoaded) await WarmDirectory(Client);
         bool paused=false;
-        foreach(var rule in _syncRules.Values)
-        {
-            try
-            {
-                await RestoreScheduledFolder(rule);
-                paused|=MassPaused(rule.Target.Id);
-            }
-            catch(Exception ex)
-            {
-                _pausedSyncReasons[rule.Target.Id]=JobFailure(ex);
-                paused=true;
-            }
-        }
+        foreach(var rule in _syncRules.Values.ToArray())
+            paused|=!await TryRestoreRule(rule);
         UpdateAccount();
         UpdateSyncTimer(catchUp:true);
         UpdateScheduleClock();
@@ -43,11 +35,67 @@ public sealed partial class MainWindow
         else if(paused) Notify(ReviewSchedule,InfoBarSeverity.Warning);
     }
 
-    private async Task RestoreScheduledFolder(SyncRule rule)
+    // The first reply after wake can be incomplete. A later successful refresh
+    // must reattach saved folders even if there is no further network event.
+    private async Task RestoreAvailableRules(DriveClient owner,List<Target> available)
+    {
+        foreach(var id in _awaitingDirectory.ToArray())
+        {
+            if(_busy) break;
+            if(!_syncRules.TryGetValue(id,out var rule) ||
+                rule.Target.TopicId==0 && !available.Any(t=>t.CanWrite && t.SameDestination(rule.Target))) continue;
+            await TryRestoreRule(rule,waking:true);
+            if(owner!=_client || _session==null || _stopping) return;
+        }
+        UpdateAccount();
+        UpdateSyncTimer(catchUp:true);
+        UpdateScheduleClock();
+    }
+
+    private async Task<bool> TryRestoreRule(SyncRule rule,bool waking=false)
+    {
+        long id=rule.Target.Id;
+        var owner=_client;
+        try
+        {
+            await RestoreScheduledFolder(rule,waking);
+            return !MassPaused(id);
+        }
+        catch(OperationCanceledException) { return false; }
+        catch(Exception ex)
+        {
+            if(owner!=_client || _stopping || !ReferenceEquals(_syncRules.GetValueOrDefault(id),rule))
+                return false;
+            var reason=JobFailure(ex);
+            _pausedSyncReasons[id]=reason;
+            if(id<0 && !_folders.ContainsKey(id) && !_spaces.ContainsKey(id) && !_pendingSpaces.ContainsKey(id) &&
+                (reason==JobReason.Offline || ex.Message==AccessChanged))
+                _awaitingDirectory.Add(id);
+            else _awaitingDirectory.Remove(id);
+            PlanRecovery();
+            return false;
+        }
+    }
+
+    private async Task RestoreScheduledFolder(SyncRule rule,bool waking=false)
     {
         long id=rule.Target.Id;
         string path=rule.Source;
-        if(rule.Target.TopicId>0) UpdateTarget(await Client.VerifyTopic(rule.Target,writing:true));
+        var owner=Client;
+        void RequireCurrent()
+        {
+            if(owner!=_client || _session==null || _stopping ||
+                !ReferenceEquals(_syncRules.GetValueOrDefault(id),rule) ||
+                waking && (_busy || !_awaitingDirectory.Contains(id)))
+                throw new OperationCanceledException();
+        }
+        RequireCurrent();
+        if(rule.Target.TopicId>0)
+        {
+            var topic=await owner.CheckWriteTargetAsync(rule.Target);
+            RequireCurrent();
+            UpdateTarget(topic);
+        }
         var target=_targets.FirstOrDefault(t=>t.CanWrite && t.SameDestination(rule.Target));
         if(target==null || _spaces.ContainsKey(id) || _pendingSpaces.ContainsKey(id) || _folders.ContainsKey(id))
             throw new InvalidOperationException(AccessChanged);
@@ -63,13 +111,18 @@ public sealed partial class MainWindow
             if(CloudNative.RootIdentity(pin)!=rule.Identity || CloudNative.IsCloudPath(path))
                 throw new InvalidOperationException("Папка была заменена. Подключите её заново.");
         });
-        Client.ApproveSource(path,rule.Identity,id);
+        RequireCurrent();
+        if(_folders.ContainsKey(id) || _spaces.ContainsKey(id) || _pendingSpaces.ContainsKey(id) ||
+            !_targets.Any(t=>t.CanWrite && t.SameDestination(rule.Target))) throw new OperationCanceledException();
+        owner.ApproveSource(path,rule.Identity,id);
+        _awaitingDirectory.Remove(id);
         _connections[id]=(rule.Identity,rule.Rules,rule.ReceiveSaved);
         _folders.Add(id,path);
         if(rule.MassReviewRequired ||
             Binding(new(target,path,rule)) is {} binding && _history?.Last(binding.Key)?.Reason==JobReason.MassEdit)
             _pausedSyncReasons[id]=JobReason.MassEdit;
         else _pausedSyncReasons.Remove(id);
+        PlanRecovery();
         if(_destination.Id==id) _comparisonFolder=path;
         // A legacy schedule must wait for its original time slot.
         if(rule.OnChange && !MassPaused(id)) AttachWaits(target,path,null);
@@ -88,6 +141,8 @@ public sealed partial class MainWindow
         if(replacement!=null) updated.Add(replacement);
         try { await _syncStore.Save(updated.ToArray()); }
         catch { throw new InvalidOperationException(SyncRuleError); }
+        _awaitingDirectory.Remove(chat);
+        PlanRecovery();
         if(replacement==null) { _syncRules.Remove(chat); _pausedSyncReasons.Remove(chat); }
         else
         {

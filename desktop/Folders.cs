@@ -162,6 +162,7 @@ public sealed partial class MainWindow
             RebuildSidebar();
             if(TargetPopup.IsOpen) UpdateTargetRows();
             _=WarmPages(owner);
+            if(_awaitingDirectory.Count!=0) await RestoreAvailableRules(owner,available);
         }
         catch(Exception) when(owner!=_client || _session==null) {}
         catch { Notify("Не удалось загрузить список. Нажмите «Обновить».",InfoBarSeverity.Warning); }
@@ -592,7 +593,13 @@ public sealed partial class MainWindow
             SyncResult result;
             try
             {
-                if(scheduled!=null) await SaveSyncRule(id,scheduled.Next(DateTimeOffset.UtcNow));
+                if(scheduled!=null || previous!=null) await CheckScheduledAccess(target,scheduled!=null);
+                if(scheduled!=null)
+                {
+                    job.Token.ThrowIfCancellationRequested();
+                    if(_syncRules.GetValueOrDefault(id)!=scheduled) throw new OperationCanceledException();
+                    await SaveSyncRule(id,scheduled.Next(DateTimeOffset.UtcNow));
+                }
                 job.Token.ThrowIfCancellationRequested();
                 using var rootPin=CloudNative.LockRoot(path);
                 string identity=CloudNative.RootIdentity(rootPin);

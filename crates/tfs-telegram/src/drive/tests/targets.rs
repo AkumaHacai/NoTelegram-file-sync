@@ -478,6 +478,47 @@ fn existing_private_channel_requires_posting_as_self_and_rechecks_rights() -> Re
 }
 
 #[test]
+fn scheduled_target_probe_is_scoped_and_never_switches_the_active_library() -> Result<()> {
+    let (chat, owner) = private_chat(false);
+    let (mut client, sent) = fake(vec![chat, owner]);
+    let previous = client.drive_target_id();
+    let checked = client.with_drive_target_info(GROUP, |session, target| {
+        target.require_write()?;
+        assert_eq!(session.drive_target_id(), GROUP);
+        Ok(target.id)
+    })?;
+    assert_eq!(checked, GROUP);
+    assert_eq!(client.drive_target_id(), previous);
+    assert_eq!(
+        sent.borrow().iter().map(kind).collect::<Vec<_>>(),
+        ["getChat", "getSupergroup"]
+    );
+    Ok(())
+}
+
+// Review: the first chat list may fail after login. The scheduled probe must
+// warm the list for any saved group, not only for groups created by NoTFS.
+#[test]
+fn review_scheduled_probe_survives_a_cold_directory() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let (chat, owner) = private_chat(false);
+    let (mut client, sent) = fake(vec![
+        json!({"@type":"error","code":400,"message":"Chat not found"}),
+        json!({"@type":"chats","total_count":1,"chat_ids":[GROUP]}),
+        chat,
+        owner,
+    ]);
+    client.cache = dir.path().join("cache");
+    let checked = client.with_drive_target_info(GROUP, |_, target| Ok(target.id))?;
+    assert_eq!(checked, GROUP);
+    assert_eq!(
+        sent.borrow().iter().map(kind).collect::<Vec<_>>(),
+        ["getChat", "getChats", "getChat", "getSupergroup"]
+    );
+    Ok(())
+}
+
+#[test]
 fn newly_created_group_can_join_a_late_chat_list_without_creating_twice() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let (chat, owner) = private_chat(false);
@@ -1431,5 +1472,41 @@ fn directory_classifies_once_without_granting_write_access_to_members() -> Resul
             .count(),
         4
     );
+    Ok(())
+}
+
+#[test]
+fn scheduled_access_retries_reads_once_but_never_assumes_permission() -> Result<()> {
+    let (mut empty, _) = private_chat(false);
+    empty["chat_lists"] = json!([]);
+    let page = json!({"@type":"chats","total_count":0,"chat_ids":[]});
+    for cold in [
+        empty,
+        json!({"@type":"error","code":400,"message":"Chat not found"}),
+    ] {
+        let (mut client, sent) = fake(vec![cold.clone(), page.clone(), cold]);
+        let error = client
+            .with_drive_target_info(GROUP, |_, _| -> Result<()> {
+                panic!("cold directory granted access")
+            })
+            .unwrap_err();
+        assert!(crate::SyncStop::is_transient(&error));
+        assert_eq!(
+            sent.borrow().iter().map(kind).collect::<Vec<_>>(),
+            ["getChat", "getChats", "getChat"]
+        );
+        assert_eq!(client.drive_target_id(), 0);
+    }
+    for (code, message) in [
+        (400, "CHANNEL_PRIVATE"),
+        (400, "bad request"),
+        (403, "denied"),
+        (429, "FLOOD_WAIT_2"),
+        (503, "unavailable"),
+    ] {
+        let (mut client, sent) = fake(vec![json!({"@type":"error","code":code,"message":message})]);
+        assert!(client.with_drive_target_info(GROUP, |_, _| Ok(())).is_err());
+        assert_eq!(sent.borrow().len(), 1);
+    }
     Ok(())
 }

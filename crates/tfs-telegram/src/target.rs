@@ -183,30 +183,30 @@ impl Session {
         Ok(())
     }
 
-    fn target_chat(&mut self, id: i64) -> Result<Value> {
+    fn target_chat(&mut self, id: i64, background: bool) -> Result<Value> {
         let read =
             |client: &mut Client| client.call(json!({"@type":"getChat","chat_id":id}), REQUEST);
         let first = read(&mut self.client);
-        // A newly created group can be missing from TDLib's local chat
-        // list, including on the next login. Refresh metadata once. The
-        // marker is account-bound and never substitutes for the checks below.
-        let cold = match &first {
+        // A stored job can outlive TDLib's in-memory directory. Refresh metadata
+        // once for a cold exact lookup. Never retry a send or an access denial.
+        let cold = |reply: &Result<Value>| match reply {
             Ok(chat) => {
                 kind(chat) == "chat"
                     && chat["id"] == id
                     && chat["chat_lists"].as_array().is_some_and(Vec::is_empty)
             }
-            Err(error) => {
-                !error.is::<protocol::SyncStop>()
-                    && matches!(
-                        error.downcast_ref::<protocol::Unavailable>(),
-                        Some(protocol::Unavailable::Request { code: 400, .. })
-                    )
-            }
+            Err(error) => matches!(
+                error.downcast_ref::<protocol::Unavailable>(),
+                Some(protocol::Unavailable::ColdChat)
+            ),
         };
-        if id < 0 && cold && self.private_marker(id).try_exists()? {
+        if id < 0 && cold(&first) && (background || self.private_marker(id).try_exists()?) {
             self.client.chat_page("chatListMain", 256)?;
-            return read(&mut self.client);
+            let refreshed = read(&mut self.client);
+            if cold(&refreshed) {
+                return Err(protocol::SyncStop::cold_chat().into());
+            }
+            return refreshed;
         }
         first
     }
@@ -216,10 +216,19 @@ impl Session {
         key: i64,
         read_only: bool,
     ) -> Result<Option<(DriveTarget, bool)>> {
+        self.resolve_target(key, read_only, false)
+    }
+
+    fn resolve_target(
+        &mut self,
+        key: i64,
+        read_only: bool,
+        background: bool,
+    ) -> Result<Option<(DriveTarget, bool)>> {
         let route = self.topics.resolve(key)?;
         let id = route.chat;
         ensure!(id == self.saved || id < 0, "Недопустимый чат");
-        let chat = self.target_chat(id)?;
+        let chat = self.target_chat(id, background)?;
         ensure!(
             kind(&chat) == "chat" && chat["id"] == id,
             "Неверный ответ о чате"
@@ -409,7 +418,7 @@ impl Session {
         run: impl FnOnce(&mut Self, &DriveTarget) -> Result<T>,
     ) -> Result<T> {
         let previous = self.drive_chat;
-        let target = self.drive_select(chat)?;
+        let target = self.select(chat, true)?;
         let result = run(self, &target);
         self.drive_chat = previous;
         result
@@ -417,9 +426,15 @@ impl Session {
 
     /// A rejected selection leaves the current target unchanged.
     pub fn drive_select(&mut self, chat: i64) -> Result<DriveTarget> {
+        self.select(chat, false)
+    }
+
+    fn select(&mut self, chat: i64, background: bool) -> Result<DriveTarget> {
         ensure!(chat <= 0, "Выберите Избранное, группу или приватный канал");
         let id = if chat == 0 { self.saved } else { chat };
-        let target = self.check_target(id)?;
+        let (target, _) = self
+            .resolve_target(id, false, background)?
+            .context(protocol::Unavailable::Chat)?;
         self.drive_chat = id;
         Ok(target)
     }

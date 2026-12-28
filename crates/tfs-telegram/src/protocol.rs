@@ -48,6 +48,7 @@ impl std::error::Error for PasswordRejected {}
 #[derive(Debug)]
 pub(crate) enum Unavailable {
     Chat,
+    ColdChat,
     Document,
     SenderFilter,
     Request {
@@ -63,6 +64,7 @@ impl std::fmt::Display for Unavailable {
             Self::Chat => {
                 out.write_str("Чат недоступен для документов. Проверьте права и автоудаление")
             }
+            Self::ColdChat => out.write_str("Telegram ещё не загрузил чат."),
             Self::Document => out.write_str("Документ недоступен в выбранном чате"),
             Self::SenderFilter => {
                 out.write_str("Telegram отклонил фильтр отправителя (TDLib 400).")
@@ -81,6 +83,7 @@ impl std::error::Error for Unavailable {}
 // Only static labels are allowed. The request can contain paths, account IDs,
 // captions and search terms. The server error may echo any of them.
 const SENDER_SEARCH: &str = "Не удалось найти свои сообщения";
+const OPEN_CHAT: &str = "Не удалось проверить доступ к чату";
 const OPEN_MESSAGE: &str = "Не удалось открыть сообщение";
 
 /// A failed access check for a chat or topic is not a missing backup part.
@@ -107,7 +110,7 @@ fn operation(request: &Value) -> &'static str {
         "getMessageProperties" | "deleteMessages" => {
             "Не удалось подтвердить удаление. Проверьте права и обновите список."
         }
-        "getChat" | "getSupergroup" | "getBasicGroup" => "Не удалось проверить доступ к чату",
+        "getChat" | "getSupergroup" | "getBasicGroup" => OPEN_CHAT,
         "getMessage" => OPEN_MESSAGE,
         "downloadFile" => "Не удалось загрузить документ",
         _ => "Telegram отклонил запрос",
@@ -209,6 +212,13 @@ impl SyncStop {
             refused: false,
         }
     }
+    pub(crate) fn cold_chat() -> Self {
+        Self {
+            transient: true,
+            ..Self::destination("Telegram ещё не загрузил чат.")
+        }
+    }
+
     pub fn timeout() -> Self {
         Self {
             message: "истекло время ожидания TDLib".into(),
@@ -302,6 +312,7 @@ fn sanitized_error(event: &Value, operation: &'static str) -> anyhow::Error {
             anyhow::Error::new(Unavailable::Chat)
                 .context(SyncStop::destination(crate::topics::INVALID))
         }
+        (400, "Chat not found") if operation == OPEN_CHAT => Unavailable::ColdChat.into(),
         (400, "PASSWORD_HASH_INVALID") => PasswordRejected.into(),
         (400, "API_ID_INVALID" | "API_ID_PUBLISHED_FLOOD") => {
             anyhow::anyhow!("Telegram отклонил параметры приложения. Проверьте API ID и API Hash.")

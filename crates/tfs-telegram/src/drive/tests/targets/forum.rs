@@ -753,3 +753,41 @@ fn damaged_topic_cache_cannot_redirect_a_saved_job_or_block_other_chats() -> Res
     assert_eq!(fs::read(path)?, b"broken");
     Ok(())
 }
+
+#[test]
+fn cold_scheduled_topics_are_rechecked_by_id_including_general() -> Result<()> {
+    for n in [1, 2, 3] {
+        for closed in [true, false] {
+            let mut selected = topic(n);
+            selected["info"]["is_closed"] = json!(closed);
+            let (mut client, sent) = fake(vec![
+                supergroup(),
+                forum(),
+                listing(&[1, 2, 3], 0),
+                json!({"@type":"error","code":400,"message":"Chat not found"}),
+                json!({"@type":"chats","total_count":1,"chat_ids":[GROUP]}),
+                supergroup(),
+                forum(),
+                selected,
+            ]);
+            let target = client
+                .drive_topics(GROUP, false)?
+                .into_iter()
+                .find(|t| t.topic_id == n)
+                .unwrap();
+            let result = client.with_drive_target_info(target.id, |session, live| {
+                live.require_write()?;
+                assert_eq!(session.drive_target_id(), target.id);
+                assert_eq!((live.group_id, live.topic_id), (GROUP, n));
+                Ok(())
+            });
+            assert_eq!(result.is_err(), closed, "{result:?}");
+            assert_eq!(client.drive_target_id(), 0);
+            let calls = sent.borrow();
+            assert_eq!(calls.iter().filter(|q| kind(q) == "getChats").count(), 1);
+            assert!(calls.iter().all(|q| kind(q).starts_with("get")));
+            assert_eq!(calls.last().unwrap()["forum_topic_id"], n);
+        }
+    }
+    Ok(())
+}
