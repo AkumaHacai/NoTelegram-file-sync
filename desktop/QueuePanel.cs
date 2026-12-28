@@ -40,10 +40,21 @@ public sealed class TransferRow : INotifyPropertyChanged
     public Visibility ShowDetail => Detail.Length > 0 || _percent != null ? Visibility.Visible : Visibility.Collapsed;
     public Visibility ErrorMark => _state is TransferState.Failed or TransferState.Warning ? Visibility.Visible : Visibility.Collapsed;
     public Visibility ShowCancel => Job.CanCancel ? Visibility.Visible : Visibility.Collapsed;
+    private readonly Action<RestoreReport> showReport;
+    private bool HasReport => !Job.Active && Job.Receipt!=null;
+    public Visibility ShowReport => HasReport ? Visibility.Visible : Visibility.Collapsed;
+    public int SummarySpan => HasReport ? 1 : 2;
+    public string ReportLabel => Locale.T("Отчёт");
+    public string ReportName => Locale.T("Отчёт о восстановлении «{0}»",Job.Receipt?.Name ?? "");
+    public void OpenReport()
+    {
+        if(!Job.Active && Job.Receipt is {} report) showReport(report);
+    }
 
-    internal TransferRow(TransferJob job)
+    internal TransferRow(TransferJob job,Action<RestoreReport> showReport)
     {
         Job = job;
+        this.showReport=showReport;
         WasActive = job.Active;
         Title = DriveClient.Display(job.Title, 300);
         Chat = DriveClient.Display(job.ChatTitle, 200);
@@ -95,6 +106,16 @@ public sealed partial class MainWindow
         {
             Progress.Visibility=Visibility.Collapsed;
             await ShowJobHistory(null);
+        });
+    }
+
+    private async void OpenRestoreReport(RestoreReport report)
+    {
+        QueuePopup.Hide();
+        await Run("Отчёт",async ()=>
+        {
+            Progress.Visibility=Visibility.Collapsed;
+            await RestoreDialog.ReportDialog(this,report).ShowAsync();
         });
     }
 
@@ -163,7 +184,7 @@ public sealed partial class MainWindow
             if (index < _queueRows.Count && ReferenceEquals(_queueRows[index].Job, job))
                 _queueRows[index].Refresh();
             else
-                _queueRows.Insert(index, new TransferRow(job));
+                _queueRows.Insert(index, new TransferRow(job,OpenRestoreReport));
             index++;
         }
         foreach (var job in jobs) if (job.Active) Present(job);

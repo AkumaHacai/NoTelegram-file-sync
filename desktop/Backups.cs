@@ -560,7 +560,7 @@ public sealed partial class MainWindow
         var dest = editor.Destination!;
         var plan = editor.Preview!;
         var password = editor.Key.TakePassword();
-        Schedule(target,WithName("Восстановление из копии",file.DisplayName),async job=>
+        Schedule(target,WithName("Восстановление",RestoreReport.CopyName(file)),async job=>
         {
             try
             {
@@ -574,15 +574,18 @@ public sealed partial class MainWindow
                     CheckPath(dest);
                     return choice==ContentDialogResult.Primary;
                 },preview:plan);
-                Notify((result.Skipped>0?T("Пропущено при создании копии {0}",result.Skipped)+". ":"")+
-                    (result.Declined>0?T("Пропущено при восстановлении {0}",result.Declined)+". ":"")+T("Сохранено в {0}",dest),
-                    result.Skipped+result.Declined>0?InfoBarSeverity.Warning:InfoBarSeverity.Success,
-                    T("Восстановлено файлов {0} ({1})",result.Files,DriveFile.Bytes(result.Bytes)));
+                RecordRestore(job,RestoreReport.Restored(file,dest,result));
+                Notify(T("Сохранено в {0}",dest),
+                    job.Warning==null ? InfoBarSeverity.Success : InfoBarSeverity.Warning,
+                    job.Warning ?? T("Восстановлено файлов {0} ({1})",result.Files,DriveFile.Bytes(result.Bytes)));
             }
-            catch(Exception ex) when(RestoreProblem.From(ex)?.Retained is {Parts:>0} saved)
+            catch(Exception ex) when(job.Receipt==null)
             {
-                Notify(T("Для продолжения выберите ту же копию и папку."),InfoBarSeverity.Warning,
-                    T("Сохранено частей {0} из {1}",saved.Parts,plan.Parts));
+                var report=RestoreReport.Stopped(file,dest,plan,ex);
+                job.Receipt=report;
+                if(report.Saved is {} saved)
+                    Notify(T("Для продолжения выберите ту же копию и папку."),InfoBarSeverity.Warning,
+                        T("Сохранено частей {0} из {1}",saved.Parts,plan.Parts));
                 throw;
             }
             finally { password=""; }

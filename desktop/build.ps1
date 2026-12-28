@@ -65,7 +65,8 @@ try {
         return
     }
     $startup = Start-Process -FilePath $gui -ArgumentList '--smoke-test' -PassThru -WindowStyle Hidden
-    if (!$startup.WaitForExit(15000) -or $startup.ExitCode -ne 0) {
+    # Use the same startup budget as the installed and portable Windows checks.
+    if (!$startup.WaitForExit(30000) -or $startup.ExitCode -ne 0) {
         throw "WinUI startup failed. See $output\startup-test.log"
     }
     dotnet run --project (Join-Path $PSScriptRoot 'tests/AdapterSmoke.csproj') -c Release

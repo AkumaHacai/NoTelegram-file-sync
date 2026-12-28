@@ -11,6 +11,58 @@ public sealed partial class MainWindow
 {
     private sealed partial class RestoreDialog
     {
+        internal static void CheckReports(MainWindow owner)
+        {
+            if(!App.Smoke || !owner._queueShowing || owner._transfers.Jobs.Count!=0)
+                throw new InvalidOperationException("Expected an empty offline queue");
+            static void Expect(bool condition)
+            {
+                if(!condition) throw new InvalidDataException("Restore report state or translation");
+            }
+            const string name="Documents",parent=@"D:\Copies",output=@"D:\Copies\TFS-Restore-1";
+            var full=new RestoreReport.Completed(name,output,20,12000000000,0,[],4500000000,false);
+            foreach(var report in new[]{full,full with {Skipped=1},full with {Declined=[@"a\b.exe",@"a\c.ps1"]},
+                full with {CleanupPending=true}})
+            {
+                var finished=owner._transfers.Enqueue(0,"Test","restore",job=>
+                {
+                    RecordRestore(job,report);
+                    Expect(owner._queueRows.Single().ShowReport==Visibility.Collapsed);
+                    return Task.CompletedTask;
+                });
+                bool warning=report.HasSkips || report.CleanupPending;
+                Expect(finished.State==(warning ? TransferState.Warning : TransferState.Succeeded));
+                var row=owner._queueRows.Single();
+                Expect(row.ShowReport==Visibility.Visible && row.SummarySpan==1 && row.ReportLabel==T("Отчёт"));
+                Expect(row.ShowCancel==Visibility.Collapsed && row.ReportName.Contains(name));
+                var dialog=ReportDialog(owner,report);
+                var body=(StackPanel)dialog.Content;
+                Expect(dialog.FlowDirection==owner.Manager.FlowDirection && dialog.CloseButtonText==T("Закрыть"));
+                Expect(AutomationProperties.GetName(dialog)==T(report.HasSkips ? "Восстановлено с пропусками" : "Восстановлено"));
+                var details=body.Children.OfType<Expander>().SingleOrDefault();
+                Expect((details!=null)==(report.Declined.Length>0));
+                if(details!=null) Expect(!details.IsExpanded && details.Content is ListView {ItemsSource:null});
+                var metrics=body.Children.OfType<StackPanel>().Last();
+                Expect(metrics.Children.Count==(report.Skipped>0 ? 4 : 3));
+                owner._transfers.ClearFinished();
+                Expect(owner._queueRows.Count==0);
+            }
+            var stop=new RestoreReport.Interrupted(name,parent,"network",4,6,new(3,4500000000),[],false);
+            var stopped=owner._transfers.Enqueue(0,"Test","restore",job=>
+            {
+                job.Receipt=stop;
+                return Task.FromCanceled(new CancellationToken(true));
+            });
+            Expect(stopped.State==TransferState.Cancelled && owner._queueRows.Single().ShowReport==Visibility.Visible);
+            var pending=(StackPanel)ReportDialog(owner,stop).Content;
+            Expect(pending.Children.OfType<TextBlock>().First().Text==T("Не удалось скачать часть №{0}.",4));
+            Expect(pending.Children.Last() is TextBlock hint && hint.Text==T("Чтобы продолжить, выберите эту же копию и папку."));
+            var lost=(StackPanel)ReportDialog(owner,stop with {Saved=null,Reason="cancel",Part=null}).Content;
+            Expect(lost.Children.Count==2 && lost.Children.Last() is TextBlock cancelled && cancelled.Text==T("Отменено"));
+            owner._transfers.ClearFinished();
+            App.Record($"Restore reports ready {Locale.Codes[Locale.Current]} {owner.PageRoot.RequestedTheme}");
+        }
+
         // Drive the real WinUI buttons. The two pickers and the transport are
         // in memory, so the smoke test never reads the current user's backups.
         internal static async Task ExerciseAsync(MainWindow owner)

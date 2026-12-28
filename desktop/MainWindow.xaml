@@ -7,6 +7,10 @@
     <Viewbox Stretch="Uniform" HorizontalAlignment="Center" VerticalAlignment="Center">
     <Grid x:Name="PageRoot" Width="1000" Height="675" Background="{ThemeResource PageBrush}" RowDefinitions="48,*">
         <Grid.Resources>
+            <DataTemplate x:Key="RestoreReportPath">
+                <TextBlock Text="{Binding}" TextWrapping="Wrap" IsTextSelectionEnabled="True"
+                           FlowDirection="LeftToRight" TextReadingOrder="UseFlowDirection"/>
+            </DataTemplate>
             <DataTemplate x:Key="FeedbackContent">
                 <Grid ColumnDefinitions="Auto,*" ColumnSpacing="8">
                     <FontIcon Glyph="&#xE8BD;" FontSize="16" VerticalAlignment="Center"
@@ -436,9 +440,9 @@
                                                                                   Visibility="{x:Bind ErrorMark, Mode=OneWay}"/>
                                                                         <TextBlock Text="{x:Bind StateLabel, Mode=OneWay}" FontSize="12" FontWeight="SemiBold"/>
                                                                     </StackPanel>
-                                                                    <TextBlock Grid.Row="1" Grid.ColumnSpan="2" Text="{x:Bind Chat, Mode=OneWay}" TextTrimming="CharacterEllipsis"
+                                                                    <TextBlock Grid.Row="1" Grid.ColumnSpan="{x:Bind SummarySpan, Mode=OneWay}" Text="{x:Bind Chat, Mode=OneWay}" TextTrimming="CharacterEllipsis"
                                                                                FontSize="13" Foreground="{ThemeResource SubtleBrush}" ToolTipService.ToolTip="{x:Bind Chat, Mode=OneWay}"/>
-                                                                    <Grid Grid.Row="2" Grid.ColumnSpan="2" ColumnDefinitions="*,Auto" ColumnSpacing="10"
+                                                                    <Grid Grid.Row="2" Grid.ColumnSpan="{x:Bind SummarySpan, Mode=OneWay}" ColumnDefinitions="*,Auto" ColumnSpacing="10"
                                                                           Visibility="{x:Bind ShowDetail, Mode=OneWay}">
                                                                         <TextBlock Text="{x:Bind Detail, Mode=OneWay}" TextWrapping="Wrap" TextTrimming="CharacterEllipsis"
                                                                                    MaxLines="2" FontSize="12" Foreground="{ThemeResource SubtleBrush}"
@@ -446,6 +450,10 @@
                                                                         <TextBlock Grid.Column="1" Text="{x:Bind PercentLabel, Mode=OneWay}" FontSize="12"
                                                                                    Typography.NumeralAlignment="Tabular" Foreground="{ThemeResource SubtleBrush}"/>
                                                                     </Grid>
+                                                                    <Button Grid.Row="1" Grid.RowSpan="2" Grid.Column="1" HorizontalAlignment="Right"
+                                                                            Content="{x:Bind ReportLabel, Mode=OneWay}" Click="{x:Bind OpenReport}"
+                                                                            Visibility="{x:Bind ShowReport, Mode=OneWay}"
+                                                                            AutomationProperties.Name="{x:Bind ReportName, Mode=OneWay}"/>
                                                                     <ProgressBar Grid.Row="3" Grid.ColumnSpan="2" Height="3" Margin="0,5,0,0"
                                                                                  Visibility="{x:Bind ShowProgress, Mode=OneWay}" Value="{x:Bind Value, Mode=OneWay}"
                                                                                  IsIndeterminate="{x:Bind Indeterminate, Mode=OneWay}"
