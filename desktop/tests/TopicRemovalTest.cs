@@ -94,6 +94,18 @@ internal static class TopicRemovalTest
             .Select(s=>JsonSerializer.Deserialize<JsonElement>(s)).ToArray();
         Check(queried.All(q=>q.GetProperty("op").GetString()=="checktarget") &&
             queried.Select(q=>q.GetProperty("chat").GetInt64()).SequenceEqual([work.Id,general.Id]));
+        var personal=new Target(0,"Saved Messages","saved");
+        using(var checkSaved=Fake(new(),Destination(work),new {ok=false,transient=true,error="offline"},Destination(personal)))
+        {
+            await Reject(()=>checkSaved.CheckWriteTargetAsync(personal));
+            try
+            {
+                await checkSaved.CheckWriteTargetAsync(personal);
+                throw new InvalidDataException("A cold directory was accepted");
+            }
+            catch(TemporaryDriveException) {}
+            Check(await checkSaved.CheckWriteTargetAsync(personal)==personal);
+        }
         Console.WriteLine("Passed: scheduled authorization keeps exact topic IDs, including General, and refuses closed or mismatched destinations.");
         var sink=new StringWriter();
         using(var client=Fake(sink,new {ok=true,topics=new[]{general,work,other}},new {ok=true,topics=new[]{closed}},

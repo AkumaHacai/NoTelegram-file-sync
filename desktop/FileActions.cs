@@ -153,11 +153,14 @@ public sealed partial class MainWindow
         return dialog;
     }
 
+    private PendingFile? _askingAbout;
     private async Task AskBusy(PendingFile file)
     {
         Progress.Visibility=Visibility.Collapsed;
         var remember=new CheckBox();
-        if(!_pendingFiles.TryGetValue(file,out var entry)) return;
+        if(!_pendingFiles.TryGetValue(file,out var entry) || entry.Action!=BusyAction.Ask) return;
+        var id=await Task.Run(entry.LockedIdentity);
+        if(id==null || !StillConnected(file) || _pendingFiles.GetValueOrDefault(file)!=entry || !CanAsk) return;
         var owner=Note("");
         owner.Visibility=Visibility.Collapsed;
         var dialog=BusyDialog(file,remember,owner);
@@ -175,14 +178,28 @@ public sealed partial class MainWindow
         _=ShowOwners();
         bool skipped=false;
         dialog.CloseButtonClick+=(_,_)=>skipped=true;
-        var answer=await dialog.ShowAsync();
-        if(!_pendingFiles.ContainsKey(file)) return;
+        _askingAbout=file;
+        ContentDialogResult? answer;
+        try { answer=await AskInForeground(dialog); }
+        finally { _askingAbout=null; }
+        if(answer==null || id!=await Task.Run(entry.LockedIdentity) || !StillConnected(file) ||
+            _pendingFiles.GetValueOrDefault(file)!=entry || _stopping) return;
         var choice=answer switch {ContentDialogResult.Primary=>BusyAction.Retry,
             ContentDialogResult.Secondary=>BusyAction.Wait,_=>BusyAction.Skip};
-        _pendingFiles[file]=_pendingFiles[file] with {Action=choice,Since=DateTimeOffset.UtcNow,QuestionPending=false};
+        _pendingFiles[file]=entry with {Action=choice,Since=DateTimeOffset.UtcNow,QuestionPending=false,NextProbe=default};
         WaitsChanged();
         if(remember.IsChecked==true && (answer!=ContentDialogResult.None || skipped))
             SaveAutomation(_automation with {Busy=choice});
+    }
+
+    private async Task OfferPending(PendingFile? question,List<PendingFile> snapshots)
+    {
+        try
+        {
+            if(question!=null) await AskBusy(question);
+            else if(snapshots.Count!=0) await OfferShadow(snapshots[0].Target,snapshots[0].Root,snapshots);
+        }
+        catch(Exception ex) { if(!_stopping) Notify(ErrorMessage(ex),InfoBarSeverity.Warning); }
     }
 
     // Waiting for an editor must not occupy the Telegram queue or keep a file open.
@@ -201,11 +218,17 @@ public sealed partial class MainWindow
             if(_stopping) return;
             var ready=new List<PendingFile>();
             var offers=new List<PendingFile>();
+            PendingFile? question=null;
             var errors=new List<(PendingFile File,SyncIssue Issue)>();
             foreach(var (item,saved) in pending)
             {
                 if(!_pendingFiles.TryGetValue(item,out var record) || record!=saved) continue;
                 var state=states[saved];
+                if(_askingAbout==item)
+                {
+                    if(state==FileState.Busy) continue;
+                    DeferQuestion();
+                }
                 if(state==FileState.RootUnavailable)
                 {
                     if(record.Delay==0) Notify("Папка недоступна. Ожидание продолжится.",InfoBarSeverity.Warning,item.Root);
@@ -249,19 +272,12 @@ public sealed partial class MainWindow
                     if(choice==BusyAction.Ask && !locked) choice=BusyAction.Wait;
                     if(choice==BusyAction.Ask)
                     {
-                        if(!CanAsk)
-                        {
-                            // Do not turn a deferred question into permanent consent.
-                            // Re-probe the file in the background without holding Run.
-                            _pendingFiles[item]=record.Later(now) with {QuestionPending=true};
-                            continue;
-                        }
-                        if(_busy || _transfers.Active) continue;
-                        await Run("Файл занят другой программой",()=>AskBusy(item));
-                        if(!_pendingFiles.TryGetValue(item,out record)) continue;
-                        choice=record.Action;
+                        _pendingFiles[item]=record.Later(now) with {QuestionPending=true};
+                        question??=item;
+                        continue;
                     }
-                    else { _pendingFiles[item]=record with {Action=choice,QuestionPending=false}; WaitsChanged(); }
+                    _pendingFiles[item]=record with {Action=choice,QuestionPending=false};
+                    WaitsChanged();
                 }
                 if(choice==BusyAction.Skip) { _pendingFiles.Remove(item); continue; }
                 if(locked && choice==BusyAction.Wait)
@@ -288,11 +304,8 @@ public sealed partial class MainWindow
                     await RecordSyncIssues(Profile,group.Key.Target,group.Key.Root,group.Select(e=>e.Issue).ToArray());
             }
             if(originalCount!=_pendingFiles.Count) WaitsChanged();
-            if(offers.Count>0 && ready.Count==0 && !_busy && !_transfers.Active && CanAsk)
-            {
-                var first=offers[0];
-                await Run(ShadowTitle,()=>OfferShadow(first.Target,first.Root,offers));
-            }
+            if(ready.Count==0 && !_transfers.Active && CanAsk)
+                _=OfferPending(question,offers);
             foreach(var group in ready.Where(p=>StillConnected(p) && _pendingFiles.ContainsKey(p)).GroupBy(p=>(p.Target.Id,p.Folder,p.Timer,Free:p.Eviction!=null)))
             {
                 if(group.Key.Folder==null && _syncJobs.GetValueOrDefault(group.Key.Id) is {Active:true}) continue;

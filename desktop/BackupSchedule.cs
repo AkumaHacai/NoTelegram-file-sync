@@ -85,7 +85,6 @@ public sealed partial class MainWindow
 
     private async Task CheckScheduledAccess(Target target,bool due)
     {
-        if(target.Id==0) return;
         try
         {
             var live=await Client.CheckWriteTargetAsync(target);
@@ -103,7 +102,7 @@ public sealed partial class MainWindow
 
     private void QueueBackup(BackupRule rule,JobRun? previous=null)
     {
-        Schedule(rule.Target,WithName("Резервная копия",DriveClient.Display(rule.Database?.Label??Path.GetFileName(rule.Source))),async job=>
+        Schedule(rule.Target,T("Резервная копия «{0}»",DriveClient.Display(rule.Database?.Label??Path.GetFileName(rule.Source))),async job=>
         {
             if(!_rules.Contains(rule)) return;
             var start=rule.Attempts>0?JobStart.BusyFiles:rule.Calendar!=null?JobStart.Calendar:JobStart.Interval;
@@ -127,6 +126,7 @@ public sealed partial class MainWindow
                 // of a previously claimed slot never advance the next one.
                 if(previous==null)
                 {
+                    job.Token.ThrowIfCancellationRequested();
                     if(!_rules.Contains(rule)) throw new OperationCanceledException();
                     await SaveRule(rule.Id,rule.Next(DateTimeOffset.UtcNow));
                 }
@@ -171,7 +171,7 @@ public sealed partial class MainWindow
         var next=rule.Retry(DateTimeOffset.UtcNow,paths);
         await SaveRule(rule.Id,next);
         string notice=next==null ? T("Повторы исчерпаны. Проверьте копию и запустите бэкап вручную.") :
-            T("Следующая попытка в {0}.",next.Due.ToLocalTime().ToString("HH:mm"));
+            T("Следующая попытка в {0}.",DisplayTime.Clock(next.Due));
         if(notify) Notify(notice,InfoBarSeverity.Warning,TargetLabel(rule.Target));
         return notice;
     }

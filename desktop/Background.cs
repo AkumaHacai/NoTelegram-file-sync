@@ -21,7 +21,7 @@ public sealed partial class MainWindow
     private TaskCompletionSource? _dialogReady;
     private async Task WaitForDialog(CancellationToken token)
     {
-        while(_busy || _confirming)
+        while(_busy || _confirming || _question!=null)
         {
             if(_busy) await (_dialogReady??=new(TaskCreationOptions.RunContinuationsAsynchronously)).Task.WaitAsync(token);
             else await Task.Delay(100,token);

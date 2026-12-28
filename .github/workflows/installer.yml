@@ -9,6 +9,11 @@ on:
         description: Published tag to check. Leave empty to build and test this ref.
         required: false
         type: string
+      restore_preview:
+        description: Include the private 0.8.0-pre.3 upgrade source while its Actions artifacts exist
+        required: false
+        type: boolean
+        default: false
       keep_packages:
         description: Retain tested candidate packages as Actions artifacts for one day
         required: false
@@ -17,6 +22,7 @@ on:
 
 permissions:
   contents: read
+  actions: read
 
 jobs:
   install:
@@ -30,6 +36,7 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 35
     env:
+      RESTORE_PREVIEW: ${{ inputs.restore_preview }}
       ARCH: ${{ matrix.arch }}
       TAG: ${{ inputs.tag || github.event.release.tag_name }}
     steps:
@@ -88,7 +95,7 @@ jobs:
           $crt = Get-ChildItem "$vs\VC\Redist\MSVC\*\$env:ARCH\Microsoft.VC14*.CRT" -Directory |
             Sort-Object { [version]$_.Parent.Parent.Name } -Descending | Select-Object -First 1
           if (!$crt) { throw 'MSVC redistributable not found' }
-          ./tools/package.ps1 -Arch $env:ARCH -Wix ./target/wix/wix.exe -Crt $crt.FullName -Destination current
+          ./tools/package.ps1 -Arch $env:ARCH -Wix ./target/wix/wix.exe -Crt $crt.FullName -Destination current -StableFixture target/stable-test.msi
       - name: Verify the current package and download the last earlier release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -120,17 +127,33 @@ jobs:
           $older = ($releases | Where-Object { !$_.isPrerelease }).tagName | Where-Object { $_ -cmatch '^v[0-9]+\.[0-9]+\.[0-9]+$' -and [version]$_.Substring(1) -lt [version]$version } |
             Sort-Object { [version]$_.Substring(1) } -Descending | Select-Object -First 1
           if ($older) { Save-NoTFSRelease $older previous }
-          if (!$env:TAG -and $version -eq '0.7.6' -and $project.VersionSuffix -cmatch '^pre\.([1-9][0-9]*)$' -and [int]$Matches[1] -gt 1) {
-            $prior = [int]$Matches[1] - 1
-            Save-NoTFSRelease "v$version-pre.$prior" preview $version
-          } elseif (!$env:TAG -and $version -in @('0.7.4','0.7.6') -and !$project.VersionSuffix) {
-            $pattern = '^v' + [regex]::Escape($version) + '(?:-pre\.[1-9][0-9]*)?$'
-            $preview = $releases | Where-Object { $_.isPrerelease -and $_.tagName -cmatch $pattern } |
-              Sort-Object { if ($_.tagName -ceq "v$version") { 0 } else { [int]$_.tagName.Split('.')[-1] } } -Descending | Select-Object -First 1
-            if ($version -eq '0.7.6' -and (!$older -or !$preview)) { throw 'Both upgrade sources are required for 0.7.6' }
+          if (!$env:TAG) {
+            if (!$older) { throw 'No previous stable release found' }
+            . ./tools/msi-version.ps1
+            $candidate = [version](Get-NoTFSMsiVersion $version $project.VersionSuffix)
+            $pattern = '^v' + [regex]::Escape($version) + '-(pre\.[1-9][0-9]?)$'
+            $preview = $releases | Where-Object {
+              $_.isPrerelease -and $_.tagName -cmatch $pattern -and
+              [version](Get-NoTFSMsiVersion $version $Matches[1]) -lt $candidate
+            } | Sort-Object { [int]$_.tagName.Split('.')[-1] } -Descending | Select-Object -First 1
             if ($preview) {
               Save-NoTFSRelease $preview.tagName preview $version
               "EXPECTED_PREVIEW=$($preview.tagName)" >> $env:GITHUB_ENV
+            } elseif ($project.VersionSuffix -and $project.VersionSuffix -ne 'pre.1' -and
+                      !($version -eq '0.8.0' -and $env:RESTORE_PREVIEW -eq 'true')) {
+              throw "No earlier preview for $version"
+            }
+            if ($env:RESTORE_PREVIEW -eq 'true') {
+              # No public 0.8 tag. Use the reviewed binaries, pinned by SHA256, while retained.
+              $hash = @{
+                x64 = '6E723B7EECB637CAE7BF5478C901160FEB14DE83F1699A88917DB443D6EE8924'
+                arm64 = 'D0FAF793256B25DC7A20EB0439ADC1AF9D0853D9E7C6980EC52F5FE79AC45789'
+              }
+              $name = "NoTFS-$env:ARCH-476fc9dc1dd3ba11172388c5b110bce14e2d061d"
+              gh run download 52276479479 --repo "$env:GITHUB_REPOSITORY" -n $name -D restorePreview
+              if ($LASTEXITCODE) { throw 'Could not download the 0.8 preview' }
+              $file = Get-Item -LiteralPath "restorePreview/NoTFS-0.8.0-win-$env:ARCH.msi"
+              if ((Get-FileHash $file.FullName).Hash -cne $hash[$env:ARCH]) { throw 'Unexpected 0.8 MSI' }
             }
           }
       - name: Test portable startup, installation, upgrade and removal without an account
@@ -229,25 +252,46 @@ jobs:
             } finally { Invoke-NoTFSInstaller x }
             if (Test-Path "$app\TfsDesktop.exe") { throw 'Clean uninstall failed' }
           }
-          if (Test-Path preview/*.msi) {
-            Invoke-NoTFSInstaller i (Get-Item preview/*.msi).FullName
+          foreach ($kind in 'preview','restorePreview') {
+            if (!(Test-Path "$kind/*.msi")) { continue }
+            Invoke-NoTFSInstaller i (Get-Item "$kind/*.msi").FullName
             $previewCode = Get-NoTFSProductCode
             $source = (Get-Item "$app\TfsDesktop.dll").VersionInfo.ProductVersion.Split('+')[0]
-            if ($env:EXPECTED_PREVIEW -and "v$source" -cne $env:EXPECTED_PREVIEW) { throw 'Wrong installed preview' }
+            $expected = if ($kind -eq 'restorePreview') { 'v0.8.0-pre.3' } else { $env:EXPECTED_PREVIEW }
+            if ("v$source" -cne $expected) { throw 'Wrong installed preview' }
             Write-Host "Testing $source -> $env:CANDIDATE_TAG on $env:ARCH"
             $previewVersion = [Reflection.AssemblyName]::GetAssemblyName("$app\TfsDesktop.dll").Version.ToString(3)
-            $store = Join-Path $env:RUNNER_TEMP 'NoTFS-preview-settings'
+            $store = Join-Path $env:RUNNER_TEMP "NoTFS-$kind-settings"
             dotnet run --project tools/upgrade/Upgrade.csproj -c Release -- seed $app $store $previewVersion
             if ($LASTEXITCODE) { throw 'Could not seed the preview profile' }
             Invoke-NoTFSInstaller i $msi
             try {
               Confirm-NoTFSApp $app
               if ((Get-NoTFSProductCode) -eq $previewCode) { throw 'Preview registration was not replaced' }
-              dotnet run --project tools/upgrade/Upgrade.csproj -c Release --no-build -- check $app $store $previewVersion
+              dotnet run --project tools/upgrade/Upgrade.csproj -c Release --no-build -- check $app $store $newVersion $previewVersion
               if ($LASTEXITCODE) { throw 'Upgrade changed the preview profile' }
-              Write-Host "PASS same-version preview upgrade on $env:ARCH"
+              Write-Host "PASS $source upgrade on $env:ARCH"
             } finally { Invoke-NoTFSInstaller x }
             if (Test-Path "$app\TfsDesktop.exe") { throw 'Preview upgrade uninstall failed' }
+          }
+          if (Test-Path -LiteralPath target/stable-test.msi) {
+            $final = (Get-Item target/stable-test.msi).FullName
+            Invoke-NoTFSInstaller i
+            $pre = Get-NoTFSProductCode
+            Invoke-NoTFSInstaller i $final
+            try {
+              $installed = Get-NoTFSProductCode
+              if ($installed -eq $pre) { throw 'Final MSI did not replace candidate' }
+              $attempt = Start-Process msiexec.exe -ArgumentList "/i `"$msi`" /qn /norestart /l*v downgrade.log" -Wait -PassThru -WindowStyle Hidden
+              if ($attempt.ExitCode -ne 1603 -or !(Select-String -Quiet -SimpleMatch 'A newer version of NoTFS is already installed.' downgrade.log)) {
+                throw 'Expected an explicit downgrade rejection'
+              }
+              if ((Get-NoTFSProductCode) -ne $installed) { throw 'Downgrade changed registration' }
+              Invoke-NoTFSInstaller fa $final
+              Confirm-NoTFSPayload $app $payload
+              Write-Host "PASS final-version MSI fixture, downgrade refusal and repair on $env:ARCH"
+            } finally { Invoke-NoTFSInstaller x $final }
+            if (Test-Path "$app\TfsDesktop.exe") { throw 'Final fixture uninstall failed' }
           }
       - name: Check Cloud Files on a clean Windows 11 profile
         if: env.TAG == '' && matrix.os == 'windows-11-arm'

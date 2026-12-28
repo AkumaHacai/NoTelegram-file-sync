@@ -119,7 +119,7 @@ public sealed partial class MainWindow
                 string index=Path.Combine(PreferencesDirectory,$"cloud-{DriveLink.CatalogScope(profile,chat)}.json");
                 if(!File.Exists(index) && !File.Exists(index+".recovery")) return;
             }
-            string title=chat==0 ? T("Избранное") : target.Title;
+            string title=chat==0 ? T("Избранное") : target.DisplayName(256);
             var store=new DriveClient.CloudStore(owner,chat,Test);
             var dispatcher=DispatcherQueue;
             opening=Task.Run(()=>DriveLink.Connect(ExplorerIntegration.Root,PreferencesDirectory,profile,chat,title,store,
@@ -209,7 +209,7 @@ public sealed partial class MainWindow
         if(source!=null && target.CanWrite)
         {
             var name=DriveClient.Display(Path.GetFileName(Path.TrimEndingDirectorySeparator(source)),36);
-            AddMenu(menu,WithName("Резервная копия",name),
+            AddMenu(menu,T("Резервная копия «{0}»",name),
                 ()=>Run("Резервная копия",()=>CreateBackup(source,connected:target)),!_transfers.Active,hint:source);
         }
         AddMenu(menu,"Выбрать папку…",()=>Run("Резервная копия",async ()=>

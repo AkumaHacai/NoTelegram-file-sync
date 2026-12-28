@@ -123,10 +123,61 @@ impl Receipt {
     }
 }
 
+// An open handle and a matching identity are prerequisites. A sharing
+// violation or denied access must never turn a receipt into disposable data.
+pub(super) const CACHE_READ: &str =
+    "Не удалось прочитать часть копии на диске. Проверьте диск и повторите попытку.";
+
+#[cfg(test)]
+thread_local! {
+    pub(in crate::drive::backup) static TEST_CACHE_READ: std::cell::Cell<(usize,u8,std::io::ErrorKind)> =
+        const { std::cell::Cell::new((0,0,std::io::ErrorKind::Other)) };
+}
+
+fn read_cached(
+    _index: usize,
+    input: &mut BufReader<File>,
+    codec: &BackupCodec,
+    block: &Block,
+    n: u64,
+    buf: &mut Vec<u8>,
+) -> Result<()> {
+    #[cfg(test)]
+    TEST_CACHE_READ.with(|state| {
+        let (part, left, kind) = state.get();
+        if part == _index && left > 0 {
+            state.set((part, left - 1, kind));
+            return Err(std::io::Error::from(kind));
+        }
+        Ok(())
+    })?;
+    read_block(input, codec, block, n, buf)
+}
+
+fn media_failure(error: &anyhow::Error) -> Result<bool> {
+    use std::io::ErrorKind;
+    let Some(io) = error.downcast_ref::<std::io::Error>() else {
+        return Ok(false);
+    };
+    #[cfg(windows)]
+    if matches!(io.raw_os_error(), Some(32 | 33)) {
+        anyhow::bail!("Файл занят другой программой");
+    }
+    match io.kind() {
+        ErrorKind::WouldBlock => anyhow::bail!("Файл занят другой программой"),
+        ErrorKind::PermissionDenied => anyhow::bail!("Нет доступа к выбранному файлу или папке."),
+        ErrorKind::UnexpectedEof | ErrorKind::Other => Ok(true),
+        #[cfg(windows)]
+        _ if matches!(io.raw_os_error(), Some(23 | 27 | 30 | 1117 | 1392 | 1393)) => Ok(true),
+        _ => anyhow::bail!("{CACHE_READ}"),
+    }
+}
+
 pub(super) struct Cache {
     prefix: String,
     parts: Vec<Option<Receipt>>,
-    stale: Vec<Receipt>,
+    stale: std::collections::BTreeMap<usize, Receipt>,
+    pub read_failure: Option<usize>,
 }
 
 fn name(prefix: &str, index: usize, id: FileIdentity) -> String {
@@ -148,7 +199,8 @@ impl Cache {
         let mut cache = Self {
             prefix,
             parts: (0..catalog.parts.len()).map(|_| None).collect(),
-            stale: Vec::new(),
+            stale: Default::default(),
+            read_failure: None,
         };
         // A filename is a lookup hint, never a proof of valid contents.
         for item in fs::read_dir(profile)? {
@@ -171,7 +223,13 @@ impl Cache {
             if !md.is_file() || sync::unsafe_meta(&md) {
                 continue;
             }
-            let handle = guard_part(&path)?;
+            let handle = guard_part(&path).map_err(|error| {
+                if error.is::<std::io::Error>() {
+                    error.context(CACHE_READ)
+                } else {
+                    error
+                }
+            })?;
             let id = file_identity(&handle)?;
             if label != name(&cache.prefix, index, id) || !single_link(&handle)? {
                 continue;
@@ -209,11 +267,20 @@ impl Cache {
                 let (block, n) = records.next().context(INVALID)?;
                 left = left.checked_sub(u64::from(block.stored)).context(INVALID)?;
                 if let Some(input) = &mut reader
-                    && let Err(error) = read_block(input, codec, block, n, &mut buf)
+                    && let Err(error) = read_cached(i, input, codec, block, n, &mut buf)
                 {
-                    // Retry a failed read without discarding a verified volume.
-                    if error.is::<std::io::Error>() {
-                        return Err(error.context(CACHE_CHANGED));
+                    if media_failure(&error)? {
+                        use std::io::{Seek, SeekFrom};
+                        checkpoint()?;
+                        let offset = part.size - left - u64::from(block.stored);
+                        input.seek(SeekFrom::Start(offset)).context(CACHE_READ)?;
+                        match read_cached(i, input, codec, block, n, &mut buf) {
+                            Ok(()) => continue,
+                            Err(second) if media_failure(&second)? => {
+                                self.read_failure.get_or_insert(i + 1);
+                            }
+                            Err(_) => {}
+                        }
                     }
                     reader = None;
                 }
@@ -222,7 +289,7 @@ impl Cache {
                 // Only renew after authenticating the entire volume.
                 slot.as_ref().context(INVALID)?.renew(input.get_ref())?;
             } else if let Some(bad) = slot.take() {
-                self.stale.push(bad);
+                self.stale.insert(i, bad);
             }
         }
         Ok(())
@@ -252,13 +319,6 @@ impl Cache {
         Ok(Some(handle))
     }
 
-    pub fn discard_invalid(&mut self) -> Result<()> {
-        for receipt in self.stale.drain(..) {
-            receipt.remove().context(CACHE_CHANGED)?;
-        }
-        Ok(())
-    }
-
     pub fn save(&mut self, profile: &Path, index: usize, path: &Path, handle: File) -> Result<()> {
         ensure!(single_link(&handle)?, "{CACHE_CHANGED}");
         handle.sync_all().context(SPACE)?;
@@ -267,6 +327,11 @@ impl Cache {
         // even when SessionDir was opened with a short, ordinary spelling.
         let path = path.canonicalize()?;
         let target = profile.canonicalize()?.join(name(&self.prefix, index, id));
+        // Retire only this exact receipt and only once its complete, verified
+        // replacement has reached disk. Failure leaves neighbouring parts alone.
+        if let Some(old) = self.stale.remove(&index) {
+            old.remove().context(CACHE_READ)?;
+        }
         drop(handle);
         tempfile::TempPath::try_from_path(path)?
             .persist_noclobber(&target)

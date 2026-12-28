@@ -135,7 +135,9 @@ public sealed partial class MainWindow : Window
     private static string ErrorMessage(Exception error) => error switch
     {
         _ when RestoreProblem.From(error) is {Part:>0} problem => PartError(problem.RestoreFailure,problem.Part.Value),
-        TemporaryDriveException {Message:"истекло время ожидания TDLib"} => T("Telegram не ответил. Проверьте сеть и прокси."),
+        TemporaryDriveException {Message:ProxyProfile.NoRoute or ProxyProfile.TgWsMissing or ProxyProfile.SystemMissing
+            or "Telegram ещё не загрузил чат."} => T(error.Message),
+        TemporaryDriveException => T("Telegram не ответил. Проверьте сеть и прокси."),
         InvalidOperationException or InvalidDataException when Locale.Current==0 || Locale.Known(error.Message) => T(error.Message),
         InvalidOperationException when error.Message.StartsWith("ошибка TDLib ",StringComparison.Ordinal)
             => "TDLib " + error.Message.Split(' ')[^1],
@@ -263,7 +265,7 @@ public sealed partial class MainWindow : Window
         {
             Line("1. Войдите на my.telegram.org по номеру телефона. Код придёт в Telegram. Введите его только на этом сайте.");
             Line("2. Откройте API development tools. Если приложения ещё нет, заполните форму. Скопируйте API ID и API Hash в NoTFS.");
-            Line("3. Нажмите «Продолжить вход». Для сканирования QR-кода в Telegram на телефоне выберите «Настройки → Устройства → Подключить устройство».");
+            Line("3. Нажмите «Продолжить вход». На телефоне откройте настройки Telegram. В разделе «Устройства» нажмите «Подключить устройство» и отсканируйте QR-код.");
         }
         Line("Сайт не открывается?",true);
         Line(regional
@@ -275,7 +277,7 @@ public sealed partial class MainWindow : Window
         {
             Line("Если Telegram просит подождать, повторите попытку через указанное время.");
             Line("Данные получены, но NoTFS не подключается?",true);
-            Line("Сверьте API ID и API Hash. Убедитесь, что тестовая сеть выключена. В NoTFS выберите «Прокси → Автоматически → Проверить». Это не влияет на браузер.");
+            Line("Сверьте API ID и API Hash. Выключите тестовую сеть. В разделе «Прокси» выберите «Автоматически» и нажмите «Проверить». Это не меняет настройки браузера.");
             Line("Не отправляйте никому код входа, QR-код, API Hash и пароли.");
         }
         if(scroll.IsLoaded) scroll.ChangeView(null,0,null,true);
@@ -427,7 +429,6 @@ public sealed partial class MainWindow : Window
             // local schedules for the rest of the session.
             try { if(!await ResumeSpace()) await LoadPage(false); }
             finally { await LoadSyncRules(); }
-            await ResumeWaits();
         });
         if(_session!=null)
         {
@@ -873,7 +874,7 @@ public sealed partial class MainWindow : Window
             string? approvedSecret=identity==null?null:info.Name;
             var length=info.Length;
             var modified=info.LastWriteTimeUtc;
-            Schedule(target,WithName("Загрузить",DriveClient.Display(info.Name)),async job=>
+            Schedule(target,WithName("Отправить",DriveClient.Display(info.Name)),async job=>
             {
                 info.Refresh();
                 if(owner!=_client || !info.Exists || info.Length!=length || info.LastWriteTimeUtc!=modified ||
@@ -909,7 +910,7 @@ public sealed partial class MainWindow : Window
             panel.Children.Add(Note(T("Файлы из Telegram не откроются без подключения. Загруженные файлы и правки останутся на ПК."),true));
             if(_spaces.Count>0) panel.Children.Add(Note(T("Войдите в этот же аккаунт, чтобы подключить папку и продолжить отправку новых файлов и правок.")));
             if(_trees.Count>0) panel.Children.Add(Note(T(TreeHint)));
-            var dialog=FolderDialog("Выйти из Telegram?",panel,"Выйти");
+            var dialog=FolderDialog("Выйти из Telegram?",panel,"Выйти из Telegram");
             dialog.DefaultButton=ContentDialogButton.Close;
             if(await dialog.ShowAsync()!=ContentDialogResult.Primary) return;
             Progress.Visibility=Visibility.Visible;
@@ -991,8 +992,7 @@ public sealed partial class MainWindow : Window
 
     internal async Task CheckLayout()
     {
-        if (AppWindow.Presenter is not OverlappedPresenter {IsResizable:false, IsMaximizable:false})
-            throw new InvalidOperationException("Window should be fixed");
+        CheckWindowSize();
         foreach(var theme in new[]{ElementTheme.Light,ElementTheme.Dark})
         {
             PageRoot.RequestedTheme=theme;
@@ -1010,17 +1010,20 @@ public sealed partial class MainWindow : Window
                 LanguagePicker.SelectedIndex=language;
                 ShowPage(Welcome);
                 PageRoot.UpdateLayout();
+                CheckSmallWelcome();
                 CheckWelcomeFeedback();
                 CheckSettingsInfo((Grid)UpdateSettingsRow.Children.Single());
                 CheckApiHelp();
-                CheckManagerLayout();
+                await CheckManagerLayout();
             }
         }
         PageRoot.RequestedTheme=ElementTheme.Default;
         await CheckSaveDispatch();
+        await CheckAutomaticQuestions();
         await CheckClearSearch(busy:false);
         await CheckClearSearch(busy:true);
         await CheckSettingsDraft();
+        await CheckHistoryNavigation();
         await RestoreDialog.ExerciseAsync(this);
         StartPreview();
         PrepareTargets(TargetPicker,EventArgs.Empty);
@@ -1037,8 +1040,11 @@ public sealed partial class MainWindow : Window
         App.Record("Group picker search ready");
     }
 
-    private void CheckManagerLayout()
+    private async Task CheckManagerLayout()
     {
+        if(AppWindow.Presenter is not OverlappedPresenter { IsResizable:true, IsMaximizable:true } ||
+            !double.IsNaN(PageRoot.Width) || !double.IsNaN(PageRoot.Height))
+            throw new InvalidDataException("A fixed-size surface scales the text on small screens");
         ShowPage(Manager);
         _files.Clear();
         _files.Add(new DriveFile(1, new string('W', 220) + ".pdf", 10240, 100000));
@@ -1046,7 +1052,9 @@ public sealed partial class MainWindow : Window
         Filter();
         Files.SelectedIndex = 0;
         PageRoot.UpdateLayout();
+        await WaitForInlinePane();
         CheckAxes();
+        await CheckAdaptiveLayout();
         CheckBackupActions();
         foreach (var item in new FrameworkElement[] { Manager, Search, RefreshButton, TargetPicker, AddFolderButton, Files, SaveButton, OpenButton })
         {

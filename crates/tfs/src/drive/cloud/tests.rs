@@ -1,11 +1,14 @@
 use super::*;
-use std::fs::OpenOptions;
+use std::fs::{self, OpenOptions};
 
 struct Fake {
     files: Vec<(DriveFile, Vec<u8>)>,
     indexed: usize,
     recent: bool,
     fail: bool,
+    lose_reply: bool,
+    refused: bool,
+    fail_before_send: bool,
     sends: usize,
     last_fresh: Option<bool>,
     last_upload: Option<PathBuf>,
@@ -30,6 +33,9 @@ fn fake() -> Fake {
         indexed: 1,
         recent: true,
         fail: false,
+        lose_reply: false,
+        refused: false,
+        fail_before_send: false,
         sends: 0,
         last_fresh: None,
         last_upload: None,
@@ -82,8 +88,18 @@ impl Drive for Fake {
         File::create_new(path)?.write_all(data)?;
         Ok(blake3::hash(data))
     }
-    fn send(&mut self, path: &Path, caption: &str) -> Result<DriveFile> {
+    fn send(
+        &mut self,
+        path: &Path,
+        caption: &str,
+        checkpoint: &mut dyn FnMut() -> Result<()>,
+    ) -> Result<DriveFile> {
+        ensure!(!self.fail_before_send, "preliminary upload failed");
+        checkpoint()?;
         self.sends += 1;
+        if self.refused {
+            anyhow::bail!(tfs_telegram::SyncStop::write_forbidden());
+        }
         self.last_upload = Some(path.to_owned());
         ensure!(!self.fail, "simulated timeout");
         let data = fs::read(path)?;
@@ -96,6 +112,7 @@ impl Drive for Fake {
             ..original()
         };
         self.files.push((next.clone(), data));
+        ensure!(!self.lose_reply, "simulated lost reply after accepting");
         Ok(next)
     }
 }
@@ -514,5 +531,121 @@ fn renamed_sqlite_cannot_replace_a_cloud_document() -> Result<()> {
     );
     assert_eq!(drive.sends, 0);
     assert_eq!(fs::read(&path)?, b"SQLite format 3\0protected content");
+    Ok(())
+}
+
+#[test]
+fn lost_cloud_reply_is_reconciled_without_reposting_after_restart() -> Result<()> {
+    for case in [
+        "immediate",
+        "delayed",
+        "indexed",
+        "edited",
+        "replaced",
+        "competing",
+        "foreign",
+        "body",
+    ] {
+        let dir = tempfile::tempdir()?;
+        let root = dir.path();
+        let mut drive = fake();
+        drive.lose_reply = true;
+        let mut ws = Workspace::default();
+        let staged = stage(&mut ws, &mut drive, root)?;
+        assert!(ws.put(&mut drive, root, 1, "remote-one", &staged).is_err());
+        assert_eq!(fs::read(&staged)?, b"new content");
+        ws.release(&staged)?;
+        drop(ws);
+        assert_eq!(drive.files.len(), 2);
+
+        drive.lose_reply = false;
+        match case {
+            "delayed" => {
+                drive.recent = false;
+            }
+            "indexed" => {
+                drive.recent = false;
+                drive.indexed = 2;
+            }
+            "replaced" => drive.files[1].0.caption.push_str("bad"),
+            "foreign" => drive.files[1].0.mine = false,
+            "body" => drive.files[1].1[1] ^= 1,
+            "competing" => {
+                let mut other = drive.files[1].clone();
+                other.0.id += 1;
+                drive.files.push(other);
+            }
+            _ => {}
+        }
+        let mut ws = Workspace::default();
+        let staged = stage(&mut ws, &mut drive, root)?;
+        if case == "edited" {
+            fs::write(&staged, b"later edit!")?;
+        }
+        let result = ws.put(&mut drive, root, 1, "remote-one", &staged);
+        ws.release(&staged)?;
+        assert_eq!(drive.sends, 1, "{case}");
+        if matches!(case, "immediate" | "indexed") {
+            assert_eq!(result?.1, drive.files[1].0);
+            assert_eq!(drive.last_fresh, Some(true));
+        } else {
+            assert!(result.is_err(), "{case}");
+        }
+        if case == "delayed" {
+            drive.recent = true;
+            let staged = stage(&mut ws, &mut drive, root)?;
+            assert_eq!(ws.put(&mut drive, root, 1, "remote-one", &staged)?.1.id, 2);
+            ws.release(&staged)?;
+            assert_eq!(drive.sends, 1);
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn timeout_without_visible_delivery_never_resends_on_a_new_lease() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut drive = fake();
+    drive.fail = true;
+    for _ in 0..3 {
+        let mut ws = Workspace::default();
+        let stage = stage(&mut ws, &mut drive, dir.path())?;
+        assert!(
+            ws.put(&mut drive, dir.path(), 1, "remote-one", &stage)
+                .is_err()
+        );
+        ws.release(&stage)?;
+        drive.fail = false;
+        assert_eq!(drive.sends, 1);
+    }
+    Ok(())
+}
+
+#[test]
+fn rejected_cloud_write_or_failed_preupload_can_be_retried() -> Result<()> {
+    for refused in [true, false] {
+        let dir = tempfile::tempdir()?;
+        let root = dir.path();
+        let mut drive = fake();
+        drive.refused = refused;
+        drive.fail_before_send = !refused;
+        let mut ws = Workspace::default();
+        let path = stage(&mut ws, &mut drive, root)?;
+        assert!(ws.put(&mut drive, root, 1, "remote-one", &path).is_err());
+        ws.release(&path)?;
+        assert_eq!(drive.files.len(), 1);
+        drive.refused = false;
+        drive.fail_before_send = false;
+        let path = stage(&mut ws, &mut drive, root)?;
+        let sent = ws.put(&mut drive, root, 1, "remote-one", &path)?.1;
+        assert_eq!(sent.id, 2);
+        ws.release(&path)?;
+        // A crash between Rust's successful return and the desktop journal.
+        let mut ws = Workspace::default();
+        let path = stage(&mut ws, &mut drive, root)?;
+        assert_eq!(ws.put(&mut drive, root, 1, "remote-one", &path)?.1, sent);
+        assert_eq!(drive.files.len(), 2);
+        ws.release(&path)?;
+    }
     Ok(())
 }

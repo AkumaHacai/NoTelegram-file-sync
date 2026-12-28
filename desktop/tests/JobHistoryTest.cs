@@ -148,6 +148,7 @@ internal static class JobHistoryTest
             await stopped.Finish(JobStatus.Failed,reason);
             Check(stopped.Run is {RetryAt:null,Retryable:false,Receipt:null},"permanent refusal stops the job");
         }
+        await Sweeps(storage,backup,sync,now);
         await Limit(storage,backup,now);
         await LockedJournal(storage,backup,now);
         await Protocol();
@@ -192,6 +193,70 @@ internal static class JobHistoryTest
         }
         await write;
         Check(history.Ready && !File.Exists(file) && history.Items.Count==0,"clear succeeds after a short lock");
+    }
+
+    private static async Task Sweeps(string storage,JobBinding backup,JobBinding sync,DateTimeOffset now)
+    {
+        const string profile="sweeps";
+        var history=new JobHistory(storage,profile);
+        await history.Load();
+        var copy=await history.Begin(backup,JobStart.Calendar,now,true);
+        copy.Backup(new(2,34,1,0,"archive",Verified:true),new(2,34,0,1024,"token",[]),true);
+        await copy.Finish(JobStatus.Completed);
+        for(int i=0;i<200;i++)
+        {
+            var empty=await history.Begin(sync,JobStart.Interval,null,true);
+            empty.Sync(new(0,0,0,0));
+            await empty.Finish(JobStatus.Completed);
+        }
+        history=new JobHistory(storage,profile);
+        await history.Load();
+        Check(history.Items.Single().Id==copy.Run.Id,"200 idle sweeps preserve backup history across restart");
+        async Task Warn(JobBinding binding,string file,string cause,bool repeat)
+        {
+            var item=await history.Begin(binding,JobStart.Interval,null,true);
+            item.Sync(new(0,0,0,1,Issues:[new(file,cause)]));
+            Check(item.RepeatedWarning==repeat,"same folder, cause and path set only");
+            await item.Finish(JobStatus.Warning);
+        }
+        await Warn(sync,"a.bin","databaseType",false);
+        history=new JobHistory(storage,profile);
+        await history.Load();
+        await Warn(sync,"a.bin","databaseType",true);
+        Check(history.Items.Count==2,"repeated skip did not create an entry");
+        await Warn(sync,"b.bin","databaseType",false);
+        await Warn(sync,"b.bin","size",false);
+        await Warn(sync with {Key=new string('A',64)},"b.bin","size",false);
+        var clean=await history.Begin(sync,JobStart.Interval,null,true);
+        clean.Sync(new(0,0,0,0));
+        await clean.Finish(JobStatus.Completed);
+        await Warn(sync,"b.bin","size",false);
+        foreach(var start in new[]{JobStart.Manual,JobStart.Calendar})
+        {
+            var explicitRun=await history.Begin(sync,start,now,true);
+            explicitRun.Sync(new(0,0,0,0));
+            await explicitRun.Finish(JobStatus.Completed);
+            Check(history.Items[0].Id==explicitRun.Run.Id,"keep requested empty runs");
+        }
+        var bound=new WorkJournal<JobRun>(storage,profile,"job-history");
+        var full=Enumerable.Range(1,JobHistory.Limit).Select(i=>copy.Run with {
+            Id=Guid.NewGuid(),Binding=backup with {Key=i.ToString("X64")}}).ToArray();
+        await bound.Save(full);
+        await history.Load();
+        var pass=await history.Begin(sync,JobStart.Interval,null,true);
+        var restarted=new JobHistory(storage,profile);
+        await restarted.Load();
+        Check(restarted.Last(sync.Key) is {Status:JobStatus.Interrupted,Retryable:true},
+            "an active scan is recoverable even at the limit");
+        pass.Sync(new(0,0,0,0));
+        await pass.Finish(JobStatus.Completed);
+        await history.Load();
+        Check(history.Items.Select(row=>row.Id).SequenceEqual(full.Select(r=>r.Id)),"no eviction by empty scan at capacity");
+        var cleared=await history.Begin(sync,JobStart.Interval,null,true);
+        await history.Clear();
+        cleared.Sync(new(0,0,0,0));
+        await cleared.Finish(JobStatus.Completed);
+        Check(history.Items.Count==0,"never restore a row that was explicitly cleared");
     }
 
     private static async Task Limit(string storage,JobBinding binding,DateTimeOffset now)

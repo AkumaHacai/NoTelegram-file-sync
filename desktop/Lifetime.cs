@@ -18,10 +18,6 @@ public sealed partial class MainWindow
     private int _recoveryStep;
     private bool _directoryUnavailable;
     private bool _reconcile;
-    private bool OpenDialog => PageRoot.XamlRoot is {} root &&
-        Microsoft.UI.Xaml.Media.VisualTreeHelper.GetOpenPopupsForXamlRoot(root)
-            .Any(p=>p.IsOpen && p.Child is ContentDialog);
-    private bool CanAsk => AppWindow.IsVisible && !_confirming && !_quitting && !_stopping && !OpenDialog;
 
     internal bool StartLifetime(bool login,bool synthetic=false)
     {
@@ -163,6 +159,7 @@ public sealed partial class MainWindow
     {
         foreach(var space in _spaces.Values) space.SuspendMonitoring(paused || offline);
         _transfers.SetAvailability(paused,offline);
+        QuestionVisibilityChanged();
     }
 
     private static bool Online()

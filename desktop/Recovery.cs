@@ -15,6 +15,9 @@ public sealed partial class MainWindow
     private async Task StopProviders()
     {
         _stopping=true;
+        DeferQuestion();
+        _pendingTrees.Clear();
+        _resumeRoots.Clear();
         StopWatches();
         _explorerReady=false;
         await _shortcutWork;
@@ -28,11 +31,13 @@ public sealed partial class MainWindow
         PlanRecovery();
         _pausedSyncReasons.Clear();
         _pausedBackups.Clear();
+        _awaitingDirectory.Clear();
+        _waitingForAccess.Clear();
+        PlanRecovery();
         _ruleStore=null;
         _rules.Clear();
         if(_writingWaits!=null) await _writingWaits;
         _waitJournal=null;
-        _resumeWaitPrompt=false;
         _unmounted.Clear();
         var catalogs=_catalogs.Values.ToArray();
         _catalogs.Clear();
@@ -46,20 +51,28 @@ public sealed partial class MainWindow
 
     private ContentDialog RestrictedFilesDialog(long chat,long? author,string[] paths,bool download=false)
     {
-        var body=new StackPanel{Spacing=10};
-        body.Children.Add(Note(CurrentChatLabel(chat)+(author is {} id?"\n"+T("Автор {0}",id):"")));
-        body.Children.Add(Note(download ? T("Файл можно сохранить. NoTFS не будет его запускать.") :
-            T("Программы, скрипты или файлы настроек ({0}). Они могут изменить работу Windows или других приложений.",paths.Length),true));
-        var list=new ListView {ItemsSource=paths,MaxHeight=150,SelectionMode=ListViewSelectionMode.None,FlowDirection=FlowDirection.LeftToRight};
-        ScrollViewer.SetHorizontalScrollMode(list,ScrollMode.Enabled);
-        ScrollViewer.SetHorizontalScrollBarVisibility(list,ScrollBarVisibility.Auto);
+        var body=new StackPanel{Spacing=12};
+        var selected=_targets.Find(t=>t.Id==chat)??_readTopics.GetValueOrDefault(chat);
+        var name=selected==null ? CurrentChatLabel(chat) : TargetOption.Caption(selected);
+        var header=DialogRow("\uE716",name,author is {} id?T("Автор {0}",id):null);
+        ToolTipService.SetToolTip(header,CurrentChatLabel(chat));
+        body.Children.Add(header);
+        body.Children.Add(Note(T(download ? "Файл можно сохранить. NoTFS не будет его запускать." :
+            "Эти файлы могут изменить настройки Windows или других программ."),true));
+        var list=new ListView
+        {
+            ItemsSource=paths.Select(p=>DriveClient.Display(p.Replace('/','\\'),p.Length)).ToArray(),
+            ItemTemplate=(DataTemplate)Application.Current.Resources["RestrictedPath"],
+            MaxHeight=148,SelectionMode=ListViewSelectionMode.None
+        };
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(list,T("Файлы"));
         body.Children.Add(list);
-        body.Children.Add(Note(T(download ? "Открывайте файл только в том случае, если доверяете источнику." :
-            "Восстановите их только при доверии к источнику. Остальные файлы будут доступны в любом случае.")));
-        var warning=download ? FolderDialog("Скачать файл?",body,"Скачать без запуска") :
-            FolderDialog("Восстановить эти файлы?",body,"Восстановить");
+        body.Children.Add(DialogDivider());
+        body.Children.Add(SecondaryText(T(download ? "Открывайте файл только в том случае, если доверяете источнику." :
+            "Восстанавливайте их, только если доверяете источнику. Остальные файлы можно восстановить без них.")));
+        var warning=download ? QuestionDialog("Скачать файл?",body,"Скачать без запуска",372) :
+            QuestionDialog("Восстановить эти файлы?",body,"Восстановить",372);
         warning.CloseButtonText=T(download?"Отмена":"Пропустить");
-        warning.DefaultButton=ContentDialogButton.Close;
         return warning;
     }
 
@@ -92,11 +105,11 @@ public sealed partial class MainWindow
     }
 
     private async Task<RecoveryTree?> MountTree(TreePlan plan,bool resume,CancellationToken cancel=default,
-        RecoveryDestination? destination=null,string? existingIdentity=null)
+        RecoveryDestination? destination=null,string? existingIdentity=null,bool? approved=null)
     {
         var profile=Profile;
         var scope=destination?.Scope(plan,profile)??plan.Scope(profile);
-        bool allowRestricted=await ApproveRestricted(plan,cancel);
+        bool allowRestricted=approved ?? await ApproveRestricted(plan,cancel);
         int selectedCount=plan.Files.Count(f=>allowRestricted || !f.Restricted);
         if(destination!=null) CheckRecoveryPath(destination,plan,true);
         if(_trees.TryGetValue(scope,out var existing))
@@ -127,6 +140,7 @@ public sealed partial class MainWindow
             }),resume,allowRestricted,destination,existingIdentity));
         try
         {
+            if(_stopping || _client!=client) throw new OperationCanceledException();
             if(destination!=null && !resume)
             {
                 using var guard=CloudNative.LockRoot(tree.Root);
@@ -143,34 +157,90 @@ public sealed partial class MainWindow
         catch {await tree.StopAsync();throw;}
     }
 
+    private const string MountFailed="Не все папки подключены. Повторите восстановление из Telegram.";
+    private sealed record SavedTree(string Index,string Root,string Identity,RecoveryDestination? Destination);
+    private readonly Dictionary<string,SavedTree> _pendingTrees=[];
+
+    private async Task ResumeTree(string index,string profile,RecoveryMount? mount=null)
+    {
+        var destination=mount?.Destination;
+        var plan=await Task.Run(()=>RecoveryTree.Load(index,profile,destination));
+        if(_stopping || _session==null || profile!=Profile) return;
+        var root=destination?.Root(plan,profile)??Path.Combine(ExplorerIntegration.Root,"Recovery",plan.FolderName(profile));
+        if(destination==null && !Directory.Exists(root)) return;
+        if(!plan.Files.Any(f=>f.Restricted))
+        {
+            await MountTree(plan,true,destination:destination,existingIdentity:mount?.RootIdentity);
+            return;
+        }
+        // Keep only the address of a validated snapshot. Loading the index
+        // checks its name against the full plan, author and destination.
+        using var parent=destination?.Lock();
+        using var pin=CloudNative.LockRoot(root);
+        var identity=CloudNative.RootIdentity(pin);
+        if(mount!=null && identity!=mount.RootIdentity) throw new IOException();
+        _pendingTrees[Path.GetFileNameWithoutExtension(index)]=new(index,root,identity,destination);
+        RefreshTray();
+    }
+
+    private static TreePlan ReadSavedTree(SavedTree saved,string profile)
+    {
+        using var parent=saved.Destination?.Lock();
+        using var pin=CloudNative.LockRoot(saved.Root);
+        if(CloudNative.RootIdentity(pin)!=saved.Identity) throw new IOException();
+        return RecoveryTree.Load(saved.Index,profile,saved.Destination);
+    }
+
+    private async Task ResumeRestrictedTrees()
+    {
+        var owner=_client;
+        var profile=Profile;
+        foreach(var (scope,saved) in _pendingTrees.ToArray())
+        {
+            bool Current()=>!_stopping && owner==_client && _session!=null && Profile==profile &&
+                _pendingTrees.GetValueOrDefault(scope)==saved;
+            if(!Current() || !CanAsk || _transfers.Active) return;
+            try
+            {
+                if(_trees.ContainsKey(scope)) { _pendingTrees.Remove(scope); continue; }
+                var plan=await Task.Run(()=>ReadSavedTree(saved,profile));
+                if(!Current()) return;
+                var paths=plan.Files.Where(f=>f.Restricted).Select(f=>f.Tree!).ToArray();
+                var choice=await AskInForeground(RestrictedFilesDialog(plan.Chat,plan.Author,paths));
+                if(choice==null || !Current()) return;
+                var verified=await Task.Run(()=>ReadSavedTree(saved,profile));
+                if(!Current()) return;
+                _pendingTrees.Remove(scope);
+                if(_trees.ContainsKey(scope)) continue;
+                await MountTree(verified,true,destination:saved.Destination,existingIdentity:saved.Identity,
+                    approved:choice==ContentDialogResult.Primary);
+            }
+            catch
+            {
+                if(_stopping || owner!=_client) return;
+                _pendingTrees.Remove(scope);
+                Notify(MountFailed,InfoBarSeverity.Warning);
+            }
+        }
+    }
+
     private async Task ResumeTrees()
     {
         if(App.Smoke || App.Preview || !Directory.Exists(PreferencesDirectory)) return;
         var profile=Profile;
-        const string failed="Не все папки подключены. Повторите восстановление из Telegram.";
         // The original indices had no destination. Only these belong in Recovery.
         foreach(string index in Directory.EnumerateFiles(PreferencesDirectory,$"tree-{profile}-*.json"))
         {
-            try
-            {
-                var plan=await Task.Run(()=>RecoveryTree.Load(index,profile));
-                if(!Directory.Exists(Path.Combine(ExplorerIntegration.Root,"Recovery",plan.FolderName(profile)))) continue;
-                await MountTree(plan,true);
-            }
-            catch { Notify(failed,InfoBarSeverity.Warning); }
+            try { await ResumeTree(index,profile); }
+            catch { Notify(MountFailed,InfoBarSeverity.Warning); }
         }
         RecoveryMount[] saved;
         try { saved=await RecoveryMounts.Read(); }
-        catch {Notify(failed,InfoBarSeverity.Warning);return;}
+        catch {Notify(MountFailed,InfoBarSeverity.Warning);return;}
         foreach(var mount in saved)
         {
-            try
-            {
-                string index=mount.Index(PreferencesDirectory,profile);
-                var plan=await Task.Run(()=>RecoveryTree.Load(index,profile,mount.Destination));
-                await MountTree(plan,true,destination:mount.Destination,existingIdentity:mount.RootIdentity);
-            }
-            catch {Notify(failed,InfoBarSeverity.Warning);}
+            try { await ResumeTree(mount.Index(PreferencesDirectory,profile),profile,mount); }
+            catch {Notify(MountFailed,InfoBarSeverity.Warning);}
         }
     }
 
@@ -245,7 +315,7 @@ public sealed partial class MainWindow
         foreach(var tree in _trees.Values)
         {
             var name=tree.Plan.Files[0].Tree!.Split('/')[0];
-            var date=DateTimeOffset.FromUnixTimeSeconds(tree.Plan.Files.Max(f=>f.Date)).ToLocalTime().ToString("dd.MM HH:mm");
+            var date=DisplayTime.Short(DateTimeOffset.FromUnixTimeSeconds(tree.Plan.Files.Max(f=>f.Date)));
             var roots=tree.Plan.Files.Select(f=>f.Tree!.Split('/')[0]).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
             var action=roots.Length==1 ? T("Открыть «{0}»",DriveClient.Display(name,26)) : T("Открыть копию");
             Choice($"{action} ({date})",()=>Run(TreeTitle,()=>BrowseTree(tree)),

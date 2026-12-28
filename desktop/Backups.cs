@@ -65,7 +65,7 @@ public sealed partial class MainWindow
     {
         var panel = new StackPanel { Spacing = 12 };
         panel.Children.Add(PathText(path));
-        panel.Children.Add(Note(T("Копия — один зашифрованный архив. Для восстановления нужен ключ.")));
+        panel.Children.Add(Note(T("Файлы сохранятся в зашифрованном архиве. Для восстановления нужен ключ.")));
         panel.Children.Add(Note(T("NoTFS отправит файлы из этой папки и подпапок. Участники чата увидят их содержимое и пути.")));
         panel.Children.Add(Note(SyncFrequency()));
         var dialog = FolderDialog("Что сделать с папкой?", panel, "Создать копию");
@@ -161,7 +161,7 @@ public sealed partial class MainWindow
             "restore" => "Восстанавливаем файлы…",
             _ => "Резервная копия…"
         });
-        job.Report(stage+"  "+Counts(progress.Files,progress.Bytes,progress.Parts),
+        job.Report(stage+"\n"+Counts(progress.Files,progress.Bytes,progress.Parts),
             total>0 && progress.Stage=="pack" ? 100d*progress.Bytes/total : null);
     }
 
@@ -419,7 +419,7 @@ public sealed partial class MainWindow
                 throw new InvalidOperationException("Папка или лимит изменились. Проверьте состав копии заново.");
             plan=captured with {PreSkipped=omitted.Count,Skipped=captured.Skipped+omitted.Count,
                 Exclusions=[..plan.Exclusions??[],..captured.Exclusions??[]]};
-            description+="  "+T(ShadowTitle);
+            description+="\n"+T(ShadowTitle);
         }
         if(!App.Preview && (_session.Limit!=plan.Limit || _session.Premium!=plan.Premium))
         {
@@ -432,7 +432,7 @@ public sealed partial class MainWindow
         panel.Children.Add(Note(description,true));
         panel.Children.Add(PathText(database?.Label??source));
         ShowSecrets(panel,selection);
-        panel.Children.Add(Note(T("Файлов в копии — {0} ({1})",plan.Files, DriveFile.Bytes(plan.Bytes)),true));
+        panel.Children.Add(Note(T("Файлов в копии {0} ({1})",plan.Files, DriveFile.Bytes(plan.Bytes)),true));
         if(plan.Sqlite is {Length:>0} databases)
         {
             panel.Children.Add(new Expander {Header=Note(T("Снимки SQLite ({0})",databases.Length)),
@@ -517,7 +517,7 @@ public sealed partial class MainWindow
             return;
         }
         var selectedRoot=review?.Choice.Scope.Identity??throw new InvalidOperationException(ReviewSchedule);
-        Schedule(target,WithName("Резервная копия",DriveClient.Display(Path.GetFileName(source))),async job=>
+        Schedule(target,T("Резервная копия «{0}»",DriveClient.Display(Path.GetFileName(source))),async job=>
         {
             try
             {
@@ -551,13 +551,31 @@ public sealed partial class MainWindow
                 throw new InvalidOperationException("Выберите место вне синхронизируемой папки.");
         }
 
+        var session=_session;
+        var owner=Client;
+        string? checkedParent=null;
+        static string? ParentIdentity(string path)
+        {
+            try
+            {
+                if(Path.Exists(path)) return null;
+                using var root=CloudNative.LockRoot(Path.GetDirectoryName(path)!);
+                return CloudNative.RootIdentity(root);
+            }
+            catch(Exception) { return null; } // An optional historical hint must not hide a restore error.
+        }
+
         async Task<RestorePreview> Check(KeyInput key, string dest, CancellationToken cancel)
         {
             if (App.Preview) throw new InvalidOperationException(AccessChanged);
             await VerifySelection(target,file,cancel);
             cancel.ThrowIfCancellationRequested();
             CheckPath(dest);
-            return await Client.CheckBackupAsync(file.Id,key.Path,dest,chat,_=>{},key.Mode,key.Password,cancel);
+            checkedParent=null;
+            string? parent=ParentIdentity(dest);
+            var verified=await owner.CheckBackupAsync(file.Id,key.Path,dest,chat,_=>{},key.Mode,key.Password,cancel);
+            if(verified.Retained.Parts>0 && parent==ParentIdentity(dest)) checkedParent=parent;
+            return verified;
         }
 
         var editor = new RestoreDialog(this,file,PickKey,()=>PickNewPath(),Check);
@@ -571,6 +589,7 @@ public sealed partial class MainWindow
         {
             try
             {
+                if(owner!=_client || !ReferenceEquals(session,_session)) throw new OperationCanceledException();
                 await VerifySelection(target,file);
                 CheckPath(dest);
                 var result=await Client.RestoreBackupAsync(file.Id,key,dest,chat,p=>ShowBackupProgress(job,p),mode,password,async paths=>
@@ -588,7 +607,9 @@ public sealed partial class MainWindow
             }
             catch(Exception ex) when(job.Receipt==null)
             {
-                var report=RestoreReport.Stopped(file,dest,plan,ex);
+                bool same=ex is TemporaryDriveException && owner==_client && ReferenceEquals(session,_session)
+                    && checkedParent!=null && checkedParent==ParentIdentity(dest);
+                var report=RestoreReport.Stopped(file,dest,plan,ex,same);
                 job.Receipt=report;
                 if(report.Saved is {} saved)
                     Notify(T("Для продолжения выберите ту же копию и папку."),InfoBarSeverity.Warning,

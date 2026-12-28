@@ -234,7 +234,7 @@ public sealed partial class MainWindow
             _pausedBackups.Clear();
             Check(TrayLines().Count()==2,"cleared warnings leave no stale tray status");
             AppWindow.Hide();
-            _unmounted.Add(new WaitingFile(target.Id,path,identity,"locked.txt",BusyAction.Ask,false,null,0,DateTimeOffset.UtcNow));
+            StageWaits([new WaitingFile(target.Id,path,identity,"locked.txt",BusyAction.Ask,false,null,0,DateTimeOffset.UtcNow)]);
             await ResumeWaits();
             Check(_resumeWaitPrompt && !OpenDialog && !Connected(target.Id) && TrayLines().Last()==T("Требуется решение"),
                 "hidden launch defers consent without reconnecting the folder");

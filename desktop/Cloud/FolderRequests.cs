@@ -50,7 +50,7 @@ internal sealed partial class DriveClient
 
     internal async Task<Target> CheckWriteTargetAsync(Target selected)
     {
-        if(!selected.CanWrite || selected.Id>=0) throw new InvalidDataException();
+        if(!selected.CanWrite) throw new InvalidDataException();
         var reply=await RequestAsync(new {op="checktarget",chat=selected.Id});
         var current=reply.Deserialize<Target>(Json);
         if(current is not {CanWrite:true} || !current.SameDestination(selected))

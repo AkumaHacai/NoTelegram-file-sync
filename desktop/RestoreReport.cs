@@ -12,7 +12,7 @@ internal abstract record RestoreReport(string Name,string Folder)
     }
 
     internal sealed record Interrupted(string Name,string Folder,string Reason,long? Part,long Parts,
-        RestoreProgress? Saved,RestoreDisk[] Shortages,bool CleanupPending) : RestoreReport(Name,Folder);
+        RestoreProgress? Saved,RestoreDisk[] Shortages,bool CleanupPending,long? LastChecked=null) : RestoreReport(Name,Folder);
 
     internal static string CopyName(DriveFile file)
     {
@@ -26,14 +26,15 @@ internal abstract record RestoreReport(string Name,string Folder)
             result.DeclinedPaths?.Select(p=>DriveClient.Display(p.Replace('/','\\'),p.Length)).ToArray() ?? [],
             result.Reused?.Bytes ?? 0,result.Retained is {Parts:>0});
 
-    internal static Interrupted Stopped(DriveFile file,string dest,RestorePreview plan,Exception error)
+    internal static Interrupted Stopped(DriveFile file,string dest,RestorePreview plan,Exception error,bool sameSelection=false)
     {
         var problem=RestoreProblem.From(error);
         string reason=error switch
         {
             OperationCanceledException => "cancel",
+            TemporaryDriveException {Message:ProxyProfile.NoRoute} => "route",
             _ when problem?.RestoreFailure is "missing" or "changed" or "corrupt" or "access"
-                or "network" or "throttled" or "space" => problem.RestoreFailure,
+                or "network" or "throttled" or "space" or "diskRead" => problem.RestoreFailure,
             TemporaryDriveException => "network",
             RejectedDriveException {Throttled:true} => "throttled",
             UnauthorizedAccessException or RejectedDriveException => "access",
@@ -44,8 +45,13 @@ internal abstract record RestoreReport(string Name,string Folder)
             && progress.Parts<=plan.Parts && progress.Bytes<=plan.TemporaryBytes ? progress : null;
         RestoreDisk[] shortages=reason=="space" && problem?.Space is {Valid:true,Ready:false} space
             ? space.Disks.Where(d=>d.Shortfall>0).ToArray() : [];
+        // A failed metadata lookup predates the new cache inspection. Never
+        // substitute yesterday's count for a fresh zero, a new part or a stale plan.
+        long? previous=sameSelection && error is TemporaryDriveException && reason is "network" or "route" &&
+            (problem==null || problem is {RestoreStage:"key" or "catalog",Part:null,Status:null,Retained:null}) &&
+            plan.Valid && plan.Retained.Parts>0 ? plan.Retained.Parts : null;
         // A staged restore is never published under dest on interruption.
         return new(CopyName(file),Path.GetDirectoryName(dest)!,reason,part,plan.Parts,saved,
-            shortages,problem?.CleanupPending==true);
+            shortages,problem?.CleanupPending==true,previous);
     }
 }

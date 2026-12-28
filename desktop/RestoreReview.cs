@@ -60,8 +60,7 @@ public sealed partial class MainWindow
         {
             var name=SingleLine(Note(RestoreReport.CopyName(file),true));
             if (file.Date is <=0 or >253402300799) return name;
-            var date=DateTimeOffset.FromUnixTimeSeconds(file.Date).LocalDateTime;
-            string stamp=date.ToString(date.Year==DateTime.Now.Year ? "M" : "d");
+            string stamp=DisplayTime.Date(DateTimeOffset.FromUnixTimeSeconds(file.Date));
             var caption=Columns(12,Star,GridLength.Auto);
             caption.Children.Add(name);
             Add(caption,Muted(stamp),1);
@@ -87,6 +86,7 @@ public sealed partial class MainWindow
 
         private static string Availability(RestorePreview plan)
         {
+            if(plan.CacheReadPart is {} part) return T("Часть №{0} не читается на диске. Скачаем её повторно.",part);
             if (plan.Parts==0) return T("Копия доступна");
             if (plan.Parts==1) return T(plan.Retained.Parts>0 ? "Проверена 1 часть" : "Доступна 1 часть");
             bool resume=plan.Retained.Parts>0;
@@ -106,7 +106,7 @@ public sealed partial class MainWindow
             cap.Children.Add(FolderLabel(muted:true));
             body.Children.Add(cap);
             var status=Columns(8,GridLength.Auto,Star);
-            status.Children.Add(new FontIcon { Style=(Style)Application.Current.Resources["RestoreAvailable"] });
+            status.Children.Add(new FontIcon { Style=(Style)Application.Current.Resources[plan.CacheReadPart!=null ? "RestoreWarning" : "RestoreAvailable"] });
             var available=Note(Availability(plan),true);
             AutomationProperties.SetAutomationId(available,"RestoreAvailability");
             AutomationProperties.SetLiveSetting(available,AutomationLiveSetting.Polite);
@@ -144,7 +144,7 @@ public sealed partial class MainWindow
             foreach(var disk in space.Disks)
             {
                 string role=T(disk.Role switch { "cache"=>"Кэш","output"=>"Папка",_=>"Кэш и папка" });
-                var drive=Note(disk.Disk+"  "+role);
+                var drive=Note(disk.Disk+" "+role);
                 var (need,free)=SpaceValues(disk);
                 if (space.Ready)
                 {

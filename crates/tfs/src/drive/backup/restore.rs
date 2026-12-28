@@ -79,7 +79,10 @@ mod space;
 
 use crate::drive::{Decision, cloud::restricted_path};
 use cache::Cache;
+#[cfg(test)]
+pub(super) use cache::TEST_CACHE_READ;
 pub(in crate::drive) use cache::cleanup_cache;
+pub(super) use failure::metadata_failure;
 pub(in crate::drive) use failure::report_failure;
 use failure::{Interrupted, PartFailure, Progress};
 use space::{Destination, Need};
@@ -324,6 +327,9 @@ impl Job<'_> {
                 "skipped":catalog.skipped, "transferBytes":need[0].transfer,
                 "temporaryBytes":initial.bytes + need[0].cache, "retained":initial, "space":space,
             });
+            if let Some(part) = cache.read_failure {
+                preview["cacheReadPart"] = json!(part);
+            }
             if prompt {
                 preview["restricted"] = json!(restricted);
                 preview["token"] = json!(scope);
@@ -397,7 +403,7 @@ impl Job<'_> {
         } else {
             transport.download(root, &path)
         }
-        .context(INVALID)?;
+        .map_err(|error| metadata_failure(error, "catalog", "Не удалось скачать каталог копии."))?;
         ensure!(fs::metadata(&path)?.len() == root.size, "{INVALID}");
         let raw = codec.open_catalog(&fs::read(&path)?).context(WRONG_KEY)?;
         fs::remove_file(path)?;
@@ -440,7 +446,6 @@ impl Job<'_> {
                 "{PLAN_CHANGED}"
             );
             out.dest.check(self.profile)?;
-            out.cache.discard_invalid()?;
             out.dest.space(self.profile, out.need[0])?.require()?;
             Some(Restore::tracked(&out.dest.path, self.profile)?)
         } else {
@@ -492,7 +497,7 @@ impl Job<'_> {
                 let current = volume.as_mut().context(INVALID)?;
                 let n = entry.block_size(record);
                 read_block(&mut current.input, &snapshot.codec, block, n, &mut buf)
-                    .context(PartFailure::corrupt(index))?;
+                    .map_err(|error| PartFailure::read(index, error))?;
                 if verify && record == 0 && buf.starts_with(b"SQLite format 3\0") {
                     tfs_agent::check_space(self.profile, entry.size).context(SPACE)?;
                     sqlite_copy = Some(tempfile::NamedTempFile::new_in(tmp)?);

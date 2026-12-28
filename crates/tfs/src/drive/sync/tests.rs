@@ -14,6 +14,7 @@ struct Fake {
     pages: usize,
     lost: bool,
     timeout_after_send: bool,
+    write_forbidden: bool,
     throttle_at: Option<usize>,
     throttle_verification: bool,
     verifications: usize,
@@ -25,10 +26,7 @@ struct Fake {
 
 impl Fake {
     fn throttled() -> tfs_telegram::SyncStop {
-        let mut stop = tfs_telegram::SyncStop::timeout();
-        stop.transient = false;
-        stop.throttled = true;
-        stop
+        tfs_telegram::SyncStop::retry_after(60)
     }
 
     fn add(&mut self, relative: &str, data: &[u8]) {
@@ -107,6 +105,9 @@ impl Drive for Fake {
             anyhow::bail!("staging failed");
         }
         checkpoint()?;
+        if std::mem::take(&mut self.write_forbidden) {
+            anyhow::bail!(tfs_telegram::SyncStop::write_forbidden());
+        }
         if self.throttle_at == Some(self.messages.len()) {
             self.throttle_at = None;
             anyhow::bail!(Self::throttled());
@@ -1357,6 +1358,30 @@ fn a_full_warning_sample_still_requests_reconciliation() {
 }
 
 #[test]
+fn restored_write_access_allows_exactly_one_retry() -> Result<()> {
+    for chat in [-7, 0] {
+        let (_temp, profile, root) = folder()?;
+        let mut drive = Fake {
+            chat,
+            write_forbidden: true,
+            ..Default::default()
+        };
+        fs::write(root.join("plan.txt"), b"ABC")?;
+        let refusal = run(&mut drive, &profile, 41, chat, &root, 100).unwrap_err();
+        assert!(tfs_telegram::SyncStop::refused_submission(&refusal));
+        assert!(drive.messages.is_empty());
+        for uploaded in [1, 0] {
+            assert_eq!(
+                run(&mut drive, &profile, 41, chat, &root, 100)?["uploaded"],
+                uploaded
+            );
+            assert_eq!(drive.messages.len(), 1);
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn refusing_a_send_rolls_back_only_the_last_intent() -> Result<()> {
     let (_temp, profile, root) = folder()?;
     let mut drive = Fake {
@@ -1687,7 +1712,7 @@ impl super::super::cloud::Drive for SavedVersions<'_> {
     fn fetch(&mut self, _: &DriveFile, _: &Path, _: bool) -> Result<blake3::Hash> {
         unreachable!("history downloaded a file")
     }
-    fn send(&mut self, _: &Path, _: &str) -> Result<DriveFile> {
+    fn send(&mut self, _: &Path, _: &str, _: &mut dyn FnMut() -> Result<()>) -> Result<DriveFile> {
         unreachable!("history sent a file")
     }
 }
@@ -2926,4 +2951,154 @@ fn removal_retires_only_one_topic_and_requires_explicit_reconnection() -> Result
     );
     assert_eq!(drive.messages.len(), 2);
     Ok(())
+}
+
+// Review: a file that can never be sent must not turn the daily byte audit and
+// the full history walk into work repeated by every one-minute sweep.
+#[test]
+fn review_permanent_issue_does_not_repeat_the_full_audit() -> Result<()> {
+    let (_temp, profile, root) = folder()?;
+    let mut drive = Fake {
+        chat: -7,
+        ..Default::default()
+    };
+    fs::write(root.join("plan.txt"), b"ABC")?;
+    fs::write(root.join("data.bin"), b"SQLite format 3\0payload")?;
+    let first = run(&mut drive, &profile, 41, -7, &root, 100)?;
+    assert_eq!(first["uploaded"], 1);
+    assert_eq!(first["issues"][0]["reason"], "databaseType");
+    let path = index_path(&profile, 41, -7, &paths::resolve(&root)?)?;
+    assert!(
+        Index::load(&path)?.last_audit > 0,
+        "audit repeats every pass"
+    );
+    drive.group_pages = 0;
+    let second = run(&mut drive, &profile, 41, -7, &root, 100)?;
+    assert_eq!(second["uploaded"], 0);
+    assert_eq!(second["issues"][0]["reason"], "databaseType");
+    assert_eq!(drive.group_pages, 0, "the whole chat is read every pass");
+    Ok(())
+}
+
+#[test]
+fn a_policy_skip_is_rechecked_without_revisiting_the_whole_chat() -> Result<()> {
+    for case in ["sqlite", "limit"] {
+        let (_temp, profile, root) = folder()?;
+        let mut drive = Fake {
+            chat: -7,
+            ..Default::default()
+        };
+        for i in 0..11 {
+            drive.add(&format!("other-{i}.txt"), b"unrelated");
+        }
+        fs::write(root.join("plan.txt"), b"ABC")?;
+        let path = root.join("data.bin");
+        let body = b"SQLite format 3\0payload";
+        let normal = vec![b'x'; body.len()];
+        let limit = if case == "sqlite" { 100 } else { 10 };
+        fs::write(
+            &path,
+            if case == "sqlite" {
+                body.as_slice()
+            } else {
+                normal.as_slice()
+            },
+        )?;
+        let modified = path.metadata()?.modified()?;
+        let first = run(&mut drive, &profile, 41, -7, &root, limit)?;
+        assert_eq!(first["uploaded"], 1);
+        let index = index_path(&profile, 41, -7, &paths::resolve(&root)?)?;
+        let audit = Index::load(&index)?.last_audit;
+        assert!(audit > 0);
+        let mut messages = drive.messages.len();
+        for _ in 0..100 {
+            drive.group_pages = 0;
+            let result = run(&mut drive, &profile, 41, -7, &root, limit)?;
+            assert_eq!(
+                result["issues"][0]["reason"],
+                if case == "sqlite" {
+                    "databaseType"
+                } else {
+                    "size"
+                }
+            );
+            assert_eq!(result["uploaded"], 0);
+            assert_eq!(drive.group_pages, 0);
+            assert_eq!(Index::load(&index)?.last_audit, audit);
+        }
+        // A same-size replacement preserving the timestamp must be noticed.
+        if case == "sqlite" {
+            fs::remove_file(&path)?;
+            fs::write(&path, &normal)?;
+            File::options()
+                .write(true)
+                .open(&path)?
+                .set_modified(modified)?;
+        }
+        let allowed = run(&mut drive, &profile, 41, -7, &root, 100)?;
+        assert_eq!(allowed["uploaded"], 1);
+        assert!(drive.group_pages > 0);
+        messages += 1;
+        assert_eq!(drive.messages.len(), messages);
+        assert_eq!(drive.messages.last().unwrap().1, normal);
+        assert_eq!(
+            run(&mut drive, &profile, 41, -7, &root, 100)?["uploaded"],
+            0
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn one_history_walk_per_batch_and_none_for_unchanged_files() -> Result<()> {
+    for new_count in [1, 4] {
+        let (_temp, profile, root) = folder()?;
+        let mut drive = Fake {
+            chat: -7,
+            ..Default::default()
+        };
+        for i in 0..11 {
+            drive.add(&format!("other-{i}.txt"), b"unrelated");
+        }
+        fs::write(root.join("plan.txt"), b"ABC")?;
+        run(&mut drive, &profile, 41, -7, &root, 100)?;
+        drive.group_pages = 0;
+        for i in 0..new_count {
+            fs::write(root.join(format!("more-{i}.txt")), b"test")?;
+        }
+        let result = run(&mut drive, &profile, 41, -7, &root, 100)?;
+        assert_eq!(result["uploaded"], new_count);
+        assert_eq!(drive.group_pages, 6);
+        drive.group_pages = 0;
+        assert_eq!(
+            run(&mut drive, &profile, 41, -7, &root, 100)?["uploaded"],
+            0
+        );
+        assert_eq!(drive.group_pages, 0);
+    }
+    Ok(())
+}
+
+#[test]
+fn warning_fingerprint_covers_omitted_paths_reasons_and_conflicts() {
+    fn sample(reverse: bool, last: &str, reason: &str, conflict: &str) -> String {
+        let mut stats = Stats::default();
+        for n in 0..65 {
+            let item = if reverse { 64 - n } else { n };
+            if item == 64 {
+                stats.issue(last, reason);
+            } else {
+                stats.issue(&format!("item-{item}"), "read");
+            }
+        }
+        stats.conflict(conflict);
+        assert_eq!(stats.issues.len(), 64);
+        stats.warning_key().unwrap()
+    }
+    assert!(Stats::default().warning_key().is_none());
+    let key = sample(false, "last", "size", "id");
+    assert_eq!(key, sample(true, "last", "size", "id"));
+    assert_ne!(key, sample(false, "other", "size", "id"));
+    assert_ne!(key, sample(false, "last", "path", "id"));
+    assert_ne!(key, sample(false, "last", "size", "other"));
 }

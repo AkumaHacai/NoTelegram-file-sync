@@ -8,7 +8,7 @@ public sealed partial class MainWindow
     private const string ReviewSchedule="Проверьте папку и чат в разделе «Мои папки».";
     private readonly Dictionary<long,SyncRule> _syncRules=[];
     private readonly Dictionary<long,JobReason> _pausedSyncReasons=[];
-    private const string SkippedRules="Из-за ошибок или повторов пропущено подключений — {0}. Подключите эти папки заново.";
+    private const string SkippedRules="Пропущено подключений из-за ошибок или повторов {0}. Подключите эти папки заново.";
     private SyncRuleStore? _syncStore;
     // Only failed login bindings qualify. A later manual disconnect, mass edit
     // or failed upload must never be treated as a cold chat directory.

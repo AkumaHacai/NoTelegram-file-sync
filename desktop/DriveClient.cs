@@ -6,6 +6,29 @@ using System.Text.Json.Serialization;
 
 namespace TfsDesktop;
 
+internal static class DisplayTime
+{
+    // Use the selected language's calendar (including the Persian new year),
+    // after conversion to local time. File names and stored timestamps stay invariant.
+    private static bool SameYear(DateTimeOffset date,DateTimeOffset reference)
+    {
+        var calendar=CultureInfo.CurrentCulture.DateTimeFormat.Calendar;
+        return calendar.GetYear(date.LocalDateTime)==calendar.GetYear(reference.LocalDateTime);
+    }
+
+    internal static string Date(DateTimeOffset date,DateTimeOffset? reference=null)=>
+        date.LocalDateTime.ToString(SameYear(date,reference??DateTimeOffset.Now)?"M":"d");
+    internal static string Full(DateTimeOffset date)=>date.LocalDateTime.ToString("g");
+    internal static string Clock(DateTimeOffset date)=>date.LocalDateTime.ToString("t");
+    internal static string Short(DateTimeOffset date,DateTimeOffset? reference=null)
+    {
+        var today=reference??DateTimeOffset.Now;
+        if(!SameYear(date,today)) return Full(date);
+        string separator=CultureInfo.CurrentCulture.TwoLetterISOLanguageName switch {"fa"=>"، ","zh"=>" ",_=>", "};
+        return Date(date,today)+separator+Clock(date);
+    }
+}
+
 internal sealed record Credentials(string Id, string Hash)
 {
     internal static Credentials? EnvironmentPair()
@@ -79,10 +102,13 @@ public sealed record DriveFile(long Id, string Name, long Size, long Date, bool 
             return $"{label} ({DriveClient.Display(id,8)})";
         }
     }
-    public override string ToString() => $"{DisplayName}, {DateLabel}, {SizeLabel}";
-    public string SizeLabel => IsBackup ? "—" : Bytes(Size);
-    public string DateLabel => Date is >= 0 and <= 253402300799
-        ? DateTimeOffset.FromUnixTimeSeconds(Date).LocalDateTime.ToString("dd.MM.yyyy  HH:mm") : "—";
+    public override string ToString() => string.Join(", ",new[]{DisplayName,FullDate,SizeLabel}.Where(s=>s.Length>0));
+    public string SizeLabel => IsBackup ? "" : Bytes(Size);
+    public string DateLabel => Date is >0 and <=253402300799
+        ? DisplayTime.Short(DateTimeOffset.FromUnixTimeSeconds(Date)) : "";
+    [JsonIgnore] public string FileTooltip => FullDate.Length==0 ? DisplayPath : DisplayPath+"\n"+FullDate;
+    [JsonIgnore] public string FullDate => Date is >0 and <=253402300799
+        ? DisplayTime.Full(DateTimeOffset.FromUnixTimeSeconds(Date)) : "";
 
     public static string Bytes(long bytes)
     {
@@ -122,13 +148,14 @@ internal sealed record RestoreSpace(bool Ready,RestoreDisk[] Disks)
 }
 internal sealed record RestorePreview(string Status,string Plan,long Files,long Bytes,long Parts,long Skipped,
     long TransferBytes,long TemporaryBytes,RestoreProgress Retained,RestoreSpace Space,
-    string[]? Restricted=null,string? Token=null)
+    string[]? Restricted=null,string? Token=null,long? CacheReadPart=null)
 {
     internal static bool ValidToken(string? value) => value is {Length:64} && value.All(char.IsAsciiHexDigit);
     internal bool Valid => Status=="partsAvailable" && ValidToken(Plan) &&
         Files>=0 && Bytes>=0 && Parts>=0 && Skipped>=0 && TransferBytes>=0 && TemporaryBytes>=0 &&
         Retained is {Parts:>=0,Bytes:>=0} && (Retained.Parts==0)==(Retained.Bytes==0) &&
         Retained.Parts<=Parts && Retained.Bytes<=TemporaryBytes &&
+        (CacheReadPart==null || CacheReadPart>0 && CacheReadPart<=Parts && Retained.Parts<Parts) &&
         (Retained.Parts==Parts)==(TransferBytes==0) && Space is {Valid:true} &&
         (Restricted==null ? Token==null : Restricted.Length>0 && ValidToken(Token) &&
             Restricted.All(p=>!string.IsNullOrEmpty(p) && p.Split('/').All(TreePlan.BackupSegment)));
@@ -151,7 +178,7 @@ internal sealed record RestorePreview(string Status,string Plan,long Files,long 
     }
 }
 internal sealed record RestoreProblem(string? RestoreFailure,long? Part,string? Status,RestoreProgress? Retained,
-    string? Retry,RestoreSpace? Space,bool CleanupPending=false)
+    string? Retry,RestoreSpace? Space,bool CleanupPending=false,string? RestoreStage=null)
 {
     internal static RestoreProblem? From(Exception error) => error.Data[typeof(RestoreProblem)] as RestoreProblem;
 }
@@ -161,21 +188,31 @@ internal sealed record BackupResult(long Files, long Bytes, long Parts, long Ski
 internal sealed record RecentFiles(long Chat, List<DriveFile> Files);
 internal sealed record UsedChats(List<Target> Targets, long[] Checked, bool Partial, List<RecentFiles> Recent);
 internal sealed record Target(long Id, string Title, string Kind, bool Forum=false, long GroupId=0,
-    int TopicId=0, bool Closed=false)
+    int TopicId=0, bool Closed=false,string? TopicName=null)
 {
     // Only the adapter resolves a local topic key to a Telegram destination.
     // Reject partial descriptors, especially when reloading an old schedule.
     private const long TopicRange=-(1L<<62);
     internal bool Allowed => TopicId>0 ?
         Forum && Kind=="group" && Id<=TopicRange && Id!=long.MinValue &&
-            GroupId is <0 and >TopicRange && !string.IsNullOrWhiteSpace(Title) :
-        TopicId==0 && GroupId==0 && !Closed &&
+            GroupId is <0 and >TopicRange && !string.IsNullOrWhiteSpace(Title) &&
+            (TopicName==null || !string.IsNullOrWhiteSpace(TopicName)) :
+        TopicId==0 && GroupId==0 && TopicName==null && !Closed &&
             (Id==0 && Kind=="saved" && !Forum ||
              Id is <0 and >TopicRange && (Kind=="group" || Kind=="private_channel" && !Forum) &&
              !string.IsNullOrWhiteSpace(Title));
     internal static bool IsTopicKey(long id)=>id<=TopicRange;
-    internal string DisplayName(int limit)=>TopicId>0 ?
-        $"#{TopicId} {DriveClient.Display(Title,limit)}" : DriveClient.Display(Title,limit);
+    internal string DisplayName(int limit)=>TopicName!=null ?
+        $"{DriveClient.Display(Title,limit/2)} ({DriveClient.Display(TopicName,limit/2)})" : DriveClient.Display(Title,limit);
+
+    internal string TopicFor(Target group)
+    {
+        if(TopicName!=null) return TopicName;
+        // Only old records have a joined title. Strip exactly the known
+        // prefix, never split a user's topic name at an arbitrary character.
+        var prefix=group.Title+" › ";
+        return Title.StartsWith(prefix,StringComparison.Ordinal) ? Title[prefix.Length..] : Title;
+    }
     internal bool WholeForum=>Forum && TopicId==0;
     internal bool CanWrite=>Allowed && !WholeForum && !Closed;
     internal long PhysicalId=>TopicId>0?GroupId:Id;
@@ -252,7 +289,7 @@ internal sealed record SyncIssue(string Relative,string Reason)
 {
     internal bool Valid=>Relative is {Length:>0 and <=32767} && Reason is "read" or "send" or "pending" or "verify" or "download" or "space" or "missing" or "rules" or "denied" or "databaseType" or "server" or "size" or "path";
 }
-internal sealed record SyncResult(int Uploaded, int Downloaded, int Conflicts, int Skipped,string[]? Restricted=null,string? Token=null,string[]? Busy=null,SyncIssue[]? Issues=null,string[]? Revisit=null,string[]? Deferred=null,BackupExclusion[]? Exclusions=null,int ExcludedCount=0,bool RetryConnection=false,bool Unconfirmed=false);
+internal sealed record SyncResult(int Uploaded, int Downloaded, int Conflicts, int Skipped,string[]? Restricted=null,string? Token=null,string[]? Busy=null,SyncIssue[]? Issues=null,string[]? Revisit=null,string[]? Deferred=null,BackupExclusion[]? Exclusions=null,int ExcludedCount=0,bool RetryConnection=false,bool Unconfirmed=false,string? WarningKey=null);
 internal sealed record Listing(List<DriveFile> Files, long? Next)
 {
     internal static string CountLabel(int shown,int loaded,bool more) =>
@@ -360,7 +397,7 @@ internal sealed partial class DriveClient : IDisposable
 
     internal static string Display(string? text, int limit = 380)
     {
-        if (string.IsNullOrEmpty(text)) return "—";
+        if (string.IsNullOrEmpty(text)) return "";
         var cleaned = new string(text.Select(c => char.IsControl(c) || c is (>= '\u202a' and <= '\u202e')
             or (>= '\u2066' and <= '\u2069') or '\u200e' or '\u200f' ? ' ' : c).ToArray());
         return cleaned.Length <= limit ? cleaned : cleaned[..limit] + "…";
@@ -725,6 +762,8 @@ internal sealed partial class DriveClient : IDisposable
         var result=response.Deserialize<SyncResult>(Json) ?? throw new InvalidDataException();
         if(result is {Uploaded:<0} or {Downloaded:<0} or {Conflicts:<0} || result.ExcludedCount<0 || result.ExcludedCount>result.Skipped || result.Exclusions?.Length>200 ||
             result.Exclusions?.Any(e=>e is not {Path.Length:>0,Reason.Length:>0})==true) throw new InvalidDataException();
+        if(result.WarningKey is {} key && (key.Length!=64 || !key.All(char.IsAsciiHexDigit)))
+            throw new InvalidDataException();
         if(result.Issues is {} issues && (issues.Length>64 || issues.Length>result.Skipped || issues.Any(i=>i is not {Valid:true})))
             throw new InvalidDataException();
         foreach(var list in new[]{result.Revisit,result.Deferred})

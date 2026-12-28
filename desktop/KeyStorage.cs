@@ -32,7 +32,7 @@ public sealed partial class MainWindow
     private static string ModeDescription(string mode) => T(mode switch {
         "saved" => "Защищённый паролем ключ попадёт в ваше «Избранное».",
         "chat" => "Ключ будет в чате с копией. Участники увидят зашифрованный файл.",
-        _ => "Сохраните файл ключа отдельно от исходной папки. Без него восстановление невозможно."
+        _ => "Храните ключ отдельно от исходной папки. Без него восстановить копию не получится."
     });
 
     private void KeySettings(object sender, RoutedEventArgs e)
@@ -42,81 +42,175 @@ public sealed partial class MainWindow
 
     private Flyout SettingsFlyout()
     {
-        var panel = new StackPanel { Spacing=8,Width=416,FlowDirection=Manager.FlowDirection };
-        var popup=new Flyout{Content=panel};
-        var title=new TextBlock{Text=T("Настройки"),FontSize=20,FontWeight=Microsoft.UI.Text.FontWeights.SemiBold,
-            TextWrapping=TextWrapping.Wrap,VerticalAlignment=VerticalAlignment.Center};
-        var language=new ComboBox { ItemsSource=LanguagePicker.ItemsSource,SelectedIndex=Locale.Current,
-            HorizontalAlignment=HorizontalAlignment.Stretch,HorizontalContentAlignment=HorizontalAlignment.Stretch };
+        var host=PageRoot.XamlRoot.Size;
+        double width=Math.Clamp(host.Width-44,270,440);
+        var panel=new StackPanel{Width=width,FlowDirection=Manager.FlowDirection,Language=PageRoot.Language};
+        var popup=new Flyout{Content=panel,FlyoutPresenterStyle=(Style)Application.Current.Resources["SettingsPresenter"]};
+        var title=Note(T("Настройки"),true);
+        title.Margin=new Thickness(22,18,22,4);
+        title.FontSize=20;
+        panel.Children.Add(title);
+        var tabs=new SelectorBar{Margin=new Thickness(10,0,10,8)};
+        var mainTab=new SelectorBarItem{Text=T("Общие")};
+        var otherTab=new SelectorBarItem{Text=T("Другие настройки")};
+        AutomationProperties.SetAutomationId(tabs,"SettingsTabs");
+        AutomationProperties.SetAutomationId(mainTab,"SettingsGeneral");
+        AutomationProperties.SetAutomationId(otherTab,"SettingsOther");
+        AutomationProperties.SetName(tabs,title.Text);
+        tabs.Items.Add(mainTab);
+        tabs.Items.Add(otherTab);
+        tabs.SelectedItem=mainTab;
+        panel.Children.Add(tabs);
+        var pages=new Grid{Margin=new Thickness(22,4,22,14)};
+        var general=new StackPanel{Spacing=12};
+        var other=new StackPanel{Visibility=Visibility.Collapsed};
+        pages.Children.Add(general);
+        pages.Children.Add(other);
+        var scroll=new ScrollViewer{Content=pages,MaxHeight=Math.Clamp(host.Height-228,116,318),
+            HorizontalContentAlignment=HorizontalAlignment.Stretch,HorizontalScrollMode=ScrollMode.Disabled,
+            HorizontalScrollBarVisibility=ScrollBarVisibility.Disabled};
+        panel.Children.Add(scroll);
+        var language=new ComboBox {ItemsSource=LanguagePicker.ItemsSource,SelectedIndex=Locale.Current,
+            HorizontalAlignment=HorizontalAlignment.Stretch,HorizontalContentAlignment=HorizontalAlignment.Stretch};
         AutomationProperties.SetAutomationId(language,"SettingsLanguage");
         AutomationProperties.SetName(language,T("Язык"));
-        ToolTipService.SetToolTip(language,T("Язык"));
-        var tips=new CheckBox { Content=T("Показывать подсказки"),IsChecked=_showTips };
-        var mode=new ComboBox {Header=T("Где хранить ключи новых копий?"),ItemsSource=Modes.Select(ModeText).ToArray(),
+        var tips=new CheckBox{Content=Note(T("Показывать подсказки")),IsChecked=_showTips};
+        var mode=new ComboBox{Header=T("Ключи новых резервных копий"),ItemsSource=Modes.Select(ModeText).ToArray(),
             SelectedIndex=Array.IndexOf(Modes,_keyMode),HorizontalAlignment=HorizontalAlignment.Stretch};
-
         AutomationProperties.SetAutomationId(tips,"SettingsTips");
+        AutomationProperties.SetName(tips,T("Показывать подсказки"));
         AutomationProperties.SetAutomationId(mode,"SettingsKeyStorage");
+        if(width>=398) general.Children.Add(ControlPair(language,tips));
+        else { general.Children.Add(language); general.Children.Add(tips); }
+        general.Children.Add(mode);
 
-        var signIn=new CheckBox{Content=T("Запускать при входе в Windows"),IsChecked=_signIn};
-        var background=new CheckBox{Content=T("Оставлять в фоне после закрытия окна"),IsChecked=_background};
+        string Help(int i)=>ModeDescription(Modes[i])+(i==0?"":" "+T("Для ключей в Telegram нужен отдельный пароль."));
+        var detail=SecondaryText(Help(mode.SelectedIndex));
+        general.Children.Add(detail);
+        // Keep Apply in place when changing storage, even if a translation
+        // or larger system text needs more than two lines.
+        void ReserveHint(double available)
+        {
+            double required=0;
+            for(int i=0;i<Modes.Length;i++)
+            {
+                var sample=SecondaryText(Help(i));
+                sample.Measure(new Windows.Foundation.Size(available,double.PositiveInfinity));
+                required=Math.Max(required,sample.DesiredSize.Height);
+            }
+            detail.MinHeight=required;
+        }
+        ReserveHint(width-44);
+        detail.SizeChanged+=(_,args)=>
+        {
+            if(args.NewSize.Width>0 && Math.Abs(args.NewSize.Width-args.PreviousSize.Width)>.5)
+                ReserveHint(args.NewSize.Width);
+        };
+        AutomationProperties.SetHelpText(mode,detail.Text);
+
+        var signIn=new CheckBox{Content=Note(T("Запускать при входе в Windows")),IsChecked=_signIn};
+        var background=new CheckBox{Content=Note(T("Работать в фоне после закрытия окна")),IsChecked=_background};
         AutomationProperties.SetAutomationId(signIn,"SettingsStartup");
         AutomationProperties.SetAutomationId(background,"SettingsBackground");
+        AutomationProperties.SetName(signIn,T("Запускать при входе в Windows"));
+        AutomationProperties.SetName(background,T("Работать в фоне после закрытия окна"));
+        general.Children.Add(DialogDivider());
+        general.Children.Add(signIn);
+        general.Children.Add(background);
 
-        Button Section(string id,string name,Func<Task> open)
+        bool Edited()=>signIn.IsChecked!=_signIn || background.IsChecked!=_background ||
+            language.SelectedIndex!=Locale.Current || tips.IsChecked!=_showTips ||
+            mode.SelectedIndex!=Array.IndexOf(Modes,_keyMode);
+
+        Grid SectionLabel(string glyph,string name,string? subtitle=null)
         {
-            var button=new Button{Content=T(name),HorizontalAlignment=HorizontalAlignment.Stretch,IsEnabled=!_busy};
+            var row=DialogRow(glyph,name,bold:false);
+            if(subtitle!=null)
+            {
+                var text=(TextBlock)row.Children[1];
+                row.Children.Remove(text);
+                var labels=new StackPanel{Spacing=1};
+                labels.Children.Add(text);
+                labels.Children.Add(SecondaryText(subtitle));
+                Grid.SetColumn(labels,1);
+                row.Children.Add(labels);
+            }
+            var next=new FontIcon{Glyph=panel.FlowDirection==FlowDirection.RightToLeft?"\uE76B":"\uE76C",FontSize=11};
+            Grid.SetColumn(next,2);
+            row.Children.Add(next);
+            return row;
+        }
+        void Section(string id,string glyph,string name,Func<Task> open)
+        {
+            var button=new Button{Content=SectionLabel(glyph,T(name)),
+                Style=(Style)Application.Current.Resources["SubtleButtonStyle"],Padding=new Thickness(12,6,12,6),
+                HorizontalAlignment=HorizontalAlignment.Stretch,HorizontalContentAlignment=HorizontalAlignment.Stretch,
+                MinHeight=42,IsEnabled=!_busy};
+            AutomationProperties.SetName(button,T(name));
             AutomationProperties.SetAutomationId(button,id);
             button.Click+=async (_,_)=>
             {
-                // A child dialog temporarily takes the flyout's place. Only Apply commits its draft.
                 var anchor=popup.Target;
-                bool edited=signIn.IsChecked!=_signIn || background.IsChecked!=_background || language.SelectedIndex!=Locale.Current || tips.IsChecked!=_showTips ||
-                    mode.SelectedIndex!=Array.IndexOf(Modes,_keyMode);
                 popup.Hide();
                 await open();
-                if(edited && !_stopping && !_updateLifetime.IsCancellationRequested &&
-                    anchor is { IsLoaded:true, Visibility:Visibility.Visible })
+                if(Edited() && !_stopping && !_updateLifetime.IsCancellationRequested &&
+                    anchor is {IsLoaded:true,Visibility:Visibility.Visible})
+                {
                     popup.ShowAt(anchor);
+                    DispatcherQueue.TryEnqueue(()=>button.Focus(FocusState.Programmatic));
+                }
             };
-            return button;
+            other.Children.Add(button);
+            other.Children.Add(DialogDivider());
         }
+        Section("SettingsFiles","\uE8A5","Файлы",OpenFileSettings);
+        Section("SettingsFolders","\uE8B7",FoldersTitle,ManageSchedules);
+        Section("SettingsExplorer","\uE838","Проводник",OpenExplorerSettings);
+        Section("SettingsProxy","\uE774","Прокси",ManageConnection);
+        Section("SettingsUpdates","\uE895",CheckUpdatesTitle,()=>CheckUpdates(manual:true));
+        var feedback=FeedbackLink();
+        feedback.Style=(Style)Application.Current.Resources["SettingsLink"];
+        feedback.ContentTemplate=null;
+        feedback.Padding=new Thickness(12,5,12,5);
+        feedback.HorizontalAlignment=HorizontalAlignment.Stretch;
+        feedback.Content=SectionLabel("\uE8BD",T("Обратная связь"),T("Telegram-бот"));
+        AutomationProperties.SetAutomationId(feedback,"SettingsFeedback");
+        other.Children.Add(feedback);
 
-        panel.Children.Add(ControlPair(title,Section("SettingsUpdates",CheckUpdatesTitle,()=>CheckUpdates(manual:true))));
-        panel.Children.Add(ControlPair(language,tips));
-        panel.Children.Add(mode);
-        var detail=Note("");
-        detail.FontSize=13;
-        detail.MinHeight=36; // Reserve two lines so the commands stay put when the key mode changes.
-        panel.Children.Add(detail);
-        void ExplainKey()
-        {
-            if(mode.SelectedIndex<0) return;
-            detail.Text=ModeDescription(Modes[mode.SelectedIndex])+(mode.SelectedIndex==0 ? "" :
-                " "+T("Для ключей в Telegram нужен отдельный пароль."));
-        }
-        mode.SelectionChanged+=(_,_)=>ExplainKey();
-        ExplainKey();
-        panel.Children.Add(ControlPair(Section("SettingsFiles","Работа с файлами…",OpenFileSettings),
-            Section("SettingsFolders",FoldersTitle,ManageSchedules)));
-        panel.Children.Add(ControlPair(Section("SettingsExplorer","Проводник…",OpenExplorerSettings),
-            Section("SettingsProxy","Прокси",ManageConnection)));
-        panel.Children.Add(signIn);
-        panel.Children.Add(background);
         var apply=new Button{Content=T("Применить"),Style=(Style)Application.Current.Resources["Primary"],
             HorizontalAlignment=HorizontalAlignment.Stretch,Height=38,Padding=new Thickness(11,0,11,0)};
         var cancel=new Button{Content=T("Отмена"),Style=(Style)Application.Current.Resources["ManagerCommand"]};
         AutomationProperties.SetAutomationId(apply,"SettingsApply");
         AutomationProperties.SetAutomationId(cancel,"SettingsCancel");
-        ToolTipService.SetToolTip(apply,T("Сохранить язык, подсказки и способ хранения новых ключей"));
-        ToolTipService.SetToolTip(cancel,T("Закрыть без сохранения изменений"));
         var actions=ControlPair(apply,cancel);
-        actions.Margin=new Thickness(0,4,0,0);
-        panel.Children.Add(actions);
-        var feedback=FeedbackLink();
-        AutomationProperties.SetAutomationId(feedback,"SettingsFeedback");
-        feedback.HorizontalAlignment=HorizontalAlignment.Center;
-        panel.Children.Add(feedback);
+        panel.Children.Add(new Border{Style=(Style)Application.Current.Resources["SettingsFooter"],Child=actions});
+        void Footer()
+        {
+            bool close=tabs.SelectedItem==otherTab && !Edited();
+            apply.Visibility=VisibleIf(!close);
+            cancel.Content=T(close?"Закрыть":"Отмена");
+            AutomationProperties.SetHelpText(cancel,close?"":T("Закрыть без сохранения изменений"));
+        }
+        tabs.SelectionChanged+=(_,_)=>
+        {
+            bool main=tabs.SelectedItem==mainTab;
+            general.Visibility=VisibleIf(main);
+            other.Visibility=VisibleIf(!main);
+            scroll.ChangeView(null,0,null,true);
+            Footer();
+        };
+        language.SelectionChanged+=(_,_)=>Footer();
+        tips.Click+=(_,_)=>Footer();
+        signIn.Click+=(_,_)=>Footer();
+        background.Click+=(_,_)=>Footer();
+        mode.SelectionChanged+=(_,_)=>
+        {
+            if(mode.SelectedIndex<0) return;
+            detail.Text=Help(mode.SelectedIndex);
+            AutomationProperties.SetHelpText(mode,detail.Text);
+            Footer();
+        };
+        Footer();
         cancel.Click+=(_,_)=>popup.Hide();
         apply.Click+=(_,_)=>
         {

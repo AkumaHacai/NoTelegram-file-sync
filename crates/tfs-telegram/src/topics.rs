@@ -60,7 +60,8 @@ impl Route {
             || info["is_hidden"].as_bool().context(INVALID)?;
         Ok(DriveTarget {
             id: self.key(user),
-            title: format!("{} › {name}", group.title),
+            title: group.title.clone(),
+            topic_name: Some(name.into()),
             kind: "group".into(),
             forum: true,
             group_id: self.chat,

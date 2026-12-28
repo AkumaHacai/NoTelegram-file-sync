@@ -56,10 +56,7 @@ impl Transport for Store {
         mark(blake3::hash(&data))?;
         if self.throttle_at == Some(self.files.len()) {
             self.throttle_at = None;
-            let mut stop = tfs_telegram::SyncStop::timeout();
-            stop.transient = false;
-            stop.throttled = true;
-            anyhow::bail!(stop);
+            anyhow::bail!(tfs_telegram::SyncStop::retry_after(60));
         }
         let file = DriveFile {
             id: self.files.len() as i64 + 1,

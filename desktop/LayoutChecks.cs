@@ -317,6 +317,8 @@ public sealed partial class MainWindow
                     throw new InvalidDataException("Active transfer summary is clipped");
                 running = QueueCount.Text == "2" && QueueAccent.Visibility==Visibility.Visible &&
                     TransferSummary.Visibility==Visibility.Visible && TransferProgress.Value==50 && !TransferProgress.IsIndeterminate &&
+                    TransferPercent.Text=="50%" && TransferLabel.Text=="label" &&
+                    AutomationProperties.GetItemStatus(TransferSummary).Contains("example.txt") &&
                     ReferenceEquals(first, _queueRows[0]) &&
                     first.Title == "example.txt" && first.Chat == "Test" && first.Detail == "label" &&
                     first.Value == 50 && !first.Indeterminate && first.ShowCancel == Visibility.Visible &&
@@ -346,7 +348,7 @@ public sealed partial class MainWindow
             _transfers.ClearFinished();
             var failure=_transfers.Enqueue(0,"Test","failed.txt",_=>Task.FromException(new IOException("test")));
             if(failure.State!=TransferState.Failed || QueueAlert.Visibility!=Visibility.Visible ||
-               QueueBadge.Visibility!=Visibility.Collapsed || IdleCount.Visibility!=Visibility.Collapsed)
+               QueueBadge.Visibility!=Visibility.Collapsed)
                 throw new InvalidDataException("Failure looks like an idle queue");
             var warning=_transfers.Enqueue(0,"Test","warning.txt",job=>
             {
@@ -360,7 +362,7 @@ public sealed partial class MainWindow
                !(ToolTipService.GetToolTip(QueueButton) as string ?? "").Contains(T("Требуют внимания ({0})",2)))
                 throw new InvalidDataException("Missing warning or issue count");
             _transfers.ClearFinished();
-            if(QueueAlert.Visibility!=Visibility.Collapsed || IdleCount.Visibility!=Visibility.Visible || QueueBadge.Visibility!=Visibility.Visible)
+            if(QueueAlert.Visibility!=Visibility.Collapsed || QueueBadge.Visibility!=Visibility.Collapsed)
                 throw new InvalidDataException("Attention indicator outlived queue history");
             RestoreDialog.CheckReports(this);
             PageRoot.UpdateLayout();
@@ -407,6 +409,7 @@ public sealed partial class MainWindow
         CheckScheduleControls();
         CheckFolderControls();
         CheckHistoryControls();
+        CheckCloudConsent();
         CheckProxyControls();
         var download=RestrictedFilesDialog(-5,8,["setup.exe"],true);
         if(download.DefaultButton!=ContentDialogButton.Close || download.PrimaryButtonText!=T("Скачать без запуска") ||
@@ -532,6 +535,51 @@ public sealed partial class MainWindow
         PageRoot.UpdateLayout();
     }
 
+    private void CheckCloudConsent()
+    {
+        const string path=@"D:\Документы";
+        var chat=new Target(-58,"Projects","group");
+        var topic=new Target(-6_000_000_000_000_000_009,"Projects","group",true,chat.Id,9,TopicName:"Contracts");
+        static StackPanel Body(ContentDialog dialog)
+        {
+            if(dialog.DefaultButton!=ContentDialogButton.Close ||
+                dialog.Content is not ScrollViewer {Content:StackPanel stack} scroll)
+                throw new InvalidDataException("Unsafe default action or missing scroll");
+            scroll.Measure(new Size(412,double.PositiveInfinity));
+            if(scroll.DesiredSize.Width>412 || scroll.DesiredSize.Height>396)
+                throw new InvalidDataException("Unbounded confirmation panel");
+            return stack;
+        }
+        var upload=SpaceConsent(topic,path,false,(128,9L<<30));
+        var body=Body(upload);
+        var lines=body.Children.OfType<TextBlock>().Select(t=>t.Text).ToArray();
+        var header=body.Children.OfType<Grid>().SelectMany(g=>g.Children.OfType<TextBlock>()).Select(t=>t.Text).ToArray();
+        if(upload.PrimaryButtonText!=T("Отправить и освободить") || !header.Contains(path) ||
+            !header.Contains(TargetOption.Caption(topic)) || !header.Contains(SourceTotal(128,9L<<30)) ||
+            !lines.Contains(T("Для скачивания нужны интернет и запущенный NoTFS.")) ||
+            !lines.Contains(T("Когда NoTFS проверит копии, Windows освободит место. Исключённые файлы останутся на ПК.")) ||
+            !lines.Contains(T("Участники увидят файлы и пути к ним. Пока NoTFS работает, он отправляет новые файлы и правки.")))
+            throw new InvalidDataException("Cloud folder confirmation lost its scope, total or consequences");
+        var extra=body.Children.OfType<Expander>().Single();
+        if(extra.IsExpanded || extra.Content is not StackPanel details ||
+            !details.Children.OfType<TextBlock>().Any(label=>label.Text==T(HistoryHint)))
+            throw new InvalidDataException("Cloud folder details");
+        extra.IsExpanded=true;
+        Body(upload);
+        var reconnect=SpaceConsent(topic,path,false);
+        if(Body(reconnect).Children.OfType<Expander>().Any() || reconnect.PrimaryButtonText!=T("Подключить папку"))
+            throw new InvalidDataException("Reconnect advertised eviction");
+        var all=SpaceConsent(chat,path,true);
+        var single=SpaceConsent(topic,path,true);
+        if(all.PrimaryButtonText!=T("Подключить чат") || single.PrimaryButtonText!=T("Подключить тему") ||
+            !Body(all).Children.OfType<TextBlock>().Any(label=>label.Text==T("Участники видят все правки. NoTFS отправляет их автоматически. Новые файлы добавляйте вручную.")) ||
+            !Body(single).Children.OfType<TextBlock>().Any(label=>label.Text==T("В Проводнике появятся документы этой темы. Исходная папка не изменится.")))
+            throw new InvalidDataException("Chat and topic connection scope");
+        var restore=RestrictedFilesDialog(chat.Id,42001,["Home/setup.ps1","Home/options.reg"]);
+        if(Body(restore).Children.OfType<ListView>().Single().Items.Count!=2 || restore.CloseButtonText!=T("Пропустить"))
+            throw new InvalidDataException("Restricted restore skip");
+    }
+
     private void CheckForumAndRemoval()
     {
         var group=new Target(-908,"Work","group",Forum:true);
@@ -603,6 +651,27 @@ public sealed partial class MainWindow
         search.Text="#3";
         if(picker.Items.Count!=1 || dialog.IsPrimaryButtonEnabled)
             throw new InvalidDataException($"Forum search kept old selection {picker.Items.Count} {picker.SelectedIndex} {dialog.IsPrimaryButtonEnabled}");
+        picker=new ListView();
+        var separate=first with {Title="Work",TopicName="Work › Design"};
+        var rtl=second with {Title="Work",TopicName="هماهنگی"};
+        dialog=TopicDialog(group,[separate,rtl,general],picker,false,false,false);
+        if(separate.TopicFor(group)!="Work › Design" || general.TopicFor(group)!="General" ||
+            first.TopicFor(group)!="Design" || !separate.SameDestination(first) ||
+            TargetOption.Caption(rtl).Contains('#') || !TargetOption.Caption(rtl).Contains(rtl.TopicName) ||
+            picker.Items[0] is not ListViewItem {Content:Grid unique} ||
+            unique.Children.OfType<StackPanel>().Single().Children.Count!=0)
+            throw new InvalidDataException("A literal separator or legacy topic lost its real name");
+        search=((StackPanel)((ScrollViewer)dialog.Content).Content).Children.OfType<TextBox>().Single();
+        search.Text="هماهنگی";
+        if(picker.Items.Count!=1 || picker.Items[0] is not ListViewItem {IsEnabled:false,Tag:Target {TopicId:3}})
+            throw new InvalidDataException("RTL topic search");
+        picker=new ListView();
+        dialog=TopicDialog(group,[general,first,second],picker,false,false,false);
+        search=((StackPanel)((ScrollViewer)dialog.Content).Content).Children.OfType<TextBox>().Single();
+        search.Text="№ 2";
+        if(picker.Items.Count!=1 || picker.Items[0] is not ListViewItem {Content:Grid matched,Tag:Target {TopicId:2}} ||
+            matched.Children.OfType<StackPanel>().Single().Children.OfType<TextBlock>().Single().Text!=T("№ {0}","2"))
+            throw new InvalidDataException("Search discarded distinguishing topic number");
         picker=new ListView();
         dialog=TopicDialog(group,[general,second],picker,true,false,false);
         if(picker.Items[0] is not ListViewItem {Tag:Target{WholeForum:true}} ||
@@ -1004,7 +1073,7 @@ public sealed partial class MainWindow
             get.Items.OfType<MenuFlyoutItem>().Any(item=>item.Text==T(RemoveTitle)))
             throw new InvalidDataException("The plus menu must only offer connect and download");
         foreach(var label in new[]{AddFolderTitle,DownloadFolderTitle,FolderSettingsTitle,ResumeFolder,SetBackup,DisableBackup,
-            "Версии при изменениях","Полная копия — {0}","Сохранять версии при изменениях","Дополнительная сверка папок"})
+            "Версии при изменениях","Полная копия ({0})","Сохранять версии при изменениях","Дополнительная сверка папок"})
             if(!Locale.Known(label)) throw new InvalidDataException("Missing label "+label);
         const string root=@"D:\Documents";
         const string identity="documents";
@@ -1254,6 +1323,64 @@ public sealed partial class MainWindow
         App.Record($"File settings navigation ready {Locale.Codes[Locale.Current]}");
     }
 
+    private async Task CheckHistoryNavigation()
+    {
+        if(!App.Smoke || _history!=null) throw new InvalidDataException("Expected synthetic history");
+        var dir=Directory.CreateTempSubdirectory("NoTFS-history-check-");
+        ContentDialog? modal=null;
+        using var limit=new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        try
+        {
+            _history=new JobHistory(dir.FullName,"offline");
+            await _history.Load();
+            var binding=JobBinding.Sync(new(-11,"Studio","group"),@"D:\Documents","folder",FileRules.Sync);
+            var attempt=await _history.Begin(binding,JobStart.Manual,null,false);
+            await _history.Save(attempt.Run.End(JobStatus.Warning,JobReason.Busy,DateTimeOffset.UtcNow));
+            var show=ShowJobHistory(null);
+            while((modal=VisualTreeHelper.GetOpenPopupsForXamlRoot(PageRoot.XamlRoot)
+                .Select(p=>p.Child).OfType<ContentDialog>().FirstOrDefault()) is not {IsLoaded:true})
+            {
+                if(show.IsCompleted) { await show; throw new InvalidDataException("History did not open"); }
+                await Task.Delay(10,limit.Token);
+            }
+            modal.UpdateLayout();
+            var list=((StackPanel)((ScrollViewer)modal.Content).Content).Children.OfType<ListView>().Single();
+            var entry=(ListViewItem)list.Items.Single();
+            if(modal.PrimaryButtonText!="" || modal.CloseButtonText!=T("Закрыть") ||
+                !AutomationProperties.GetName(entry).Contains(T("Файл занят")) ||
+                FrameworkElementAutomationPeer.CreatePeerForElement(entry)?.GetPattern(PatternInterface.Invoke)
+                    is not IInvokeProvider open) throw new InvalidDataException("History row inaccessible");
+            open.Invoke();
+            while(list.Visibility==Visibility.Visible) await Task.Delay(10,limit.Token);
+            if(modal.CloseButtonText!=T("Назад") || modal.PrimaryButtonText!="")
+                throw new InvalidDataException("Unexpected retry for detached job");
+            static Button? Back(DependencyObject node)
+            {
+                if(node is Button b && Equals(b.Content,T("Назад"))) return b;
+                for(int i=0;i<VisualTreeHelper.GetChildrenCount(node);i++)
+                    if(Back(VisualTreeHelper.GetChild(node,i)) is {} command) return command;
+                return null;
+            }
+            modal.UpdateLayout();
+            if(Back(modal) is not {} back ||
+                FrameworkElementAutomationPeer.CreatePeerForElement(back)?.GetPattern(PatternInterface.Invoke)
+                    is not IInvokeProvider previous) throw new InvalidDataException("History back inaccessible");
+            previous.Invoke();
+            while(list.Visibility!=Visibility.Visible) await Task.Delay(10,limit.Token);
+            modal.Hide();
+            await show.WaitAsync(limit.Token);
+            if(_history.Items.Count!=1 || _history.Items[0].Status!=JobStatus.Warning)
+                throw new InvalidDataException("Viewing a history row changed the job");
+            App.Record("Offline history list, time, status, details, retry guard and back passed");
+        }
+        finally
+        {
+            _history=null;
+            modal?.Hide();
+            dir.Delete(true);
+        }
+    }
+
     private void CheckHistoryControls()
     {
         var target=new Target(-11,"Studio","group");
@@ -1348,8 +1475,9 @@ public sealed partial class MainWindow
         _syncRules[-9]=new(choices[2],path,"test",FileRules.Sync,new(540,127),DateTimeOffset.UtcNow,"new");
         picker=new ComboBox();
         storage=StorageDialog(path,choices,picker,new TextBox(),new CheckBox());
-        if(picker.Items[4] is not ComboBoxItem {IsEnabled:false,Content:string reason} ||
-            !reason.Contains(T("По расписанию"),StringComparison.Ordinal))
+        if(picker.Items[4] is not ComboBoxItem {IsEnabled:false,Content:StackPanel reason} disabled ||
+            !reason.Children.OfType<TextBlock>().Any(label=>label.Text==T("По расписанию")) ||
+            !AutomationProperties.GetName(disabled).Contains(T("По расписанию"),StringComparison.Ordinal))
             throw new InvalidDataException("A scheduled chat needs a visible reason");
         _syncRules.Remove(-9);
         UpdateAccount();
@@ -1388,7 +1516,7 @@ public sealed partial class MainWindow
         _comparison=new([],0,1797959842);
         UpdateAccount();
         if(ToolTipService.GetToolTip(StatusBadge) is not string status ||
-            !status.Contains(T("Полная проверка — {0}",_comparison.AuditTime!.Value.ToString("g")),StringComparison.Ordinal))
+            !status.Contains(T("Последняя полная проверка в {0}",_comparison.AuditTime!.Value.ToString("g")),StringComparison.Ordinal))
             throw new InvalidDataException("Full content check time missing");
         if(LocalFolderLabel.Text!=T("Синхронизация") || AddFolderButton.Visibility!=Visibility.Visible)
             throw new InvalidDataException("Cannot connect another folder during sync");
@@ -1399,9 +1527,10 @@ public sealed partial class MainWindow
         picker=new ComboBox();
         storage=StorageDialog(null,[],picker,new TextBox(),new CheckBox());
         if(picker.Items.Count!=2 || storage.IsPrimaryButtonEnabled) throw new InvalidDataException("Create from picker");
-        if(SettingsFlyout().Content is not StackPanel settings || settings.Children[^2] is not Grid {Children.Count:2})
+        if(SettingsFlyout().Content is not StackPanel settings || settings.Children[^1] is not Border {Child:Grid {Children.Count:2}})
             throw new InvalidDataException("Settings need visible actions without scrolling");
         // WinUI resolves native button templates only in a visual tree.
+        settings.VerticalAlignment=VerticalAlignment.Top;
         Grid.SetRow(settings,1);
         PageRoot.Children.Add(settings);
         try
@@ -1412,47 +1541,92 @@ public sealed partial class MainWindow
         finally { PageRoot.Children.Remove(settings); }
     }
 
+    private static Dictionary<string,Control> SettingsControls(FrameworkElement root)
+    {
+        static IEnumerable<Control> Read(FrameworkElement node)
+        {
+            if(node is Control control && AutomationProperties.GetAutomationId(control).Length>0) yield return control;
+            IEnumerable<FrameworkElement> children=node switch
+            {
+                Panel p=>p.Children.OfType<FrameworkElement>(),
+                ScrollViewer {Content:FrameworkElement inner}=>[inner],
+                Border {Child:FrameworkElement inner}=>[inner],
+                SelectorBar bar=>bar.Items,
+                _=>[]
+            };
+            foreach(var child in children)
+                foreach(var command in Read(child)) yield return command;
+        }
+        return Read(root).ToDictionary(c=>AutomationProperties.GetAutomationId(c));
+    }
+
     private static void CheckSettingsLayout(StackPanel settings)
     {
-        var link=CheckFeedback(settings.Children.Last());
-        var rows=settings.Children.OfType<Grid>().ToArray();
-        var buttons=rows.SelectMany(row=>row.Children.OfType<Button>()).ToArray();
-        string[] labels=[CheckUpdatesTitle,"Работа с файлами…",FoldersTitle,"Проводник…","Прокси","Применить","Отмена"];
-        if(rows.Length!=5 || !buttons.Select(b=>b.Content).SequenceEqual(labels.Select(label=>T(label))))
-            throw new InvalidDataException("Missing or misplaced settings commands");
-        string[] ids=["SettingsUpdates","SettingsLanguage","SettingsTips","SettingsKeyStorage","SettingsFiles",
-            "SettingsFolders","SettingsExplorer","SettingsProxy","SettingsStartup","SettingsBackground","SettingsApply","SettingsCancel","SettingsFeedback"];
-        var commands=rows.SelectMany(row=>row.Children.OfType<Control>()).Concat(settings.Children.OfType<Control>());
-        if(!commands.Select(c=>AutomationProperties.GetAutomationId(c)).Order().SequenceEqual(ids.Order()))
-            throw new InvalidDataException("Missing, duplicate or localized settings automation ID");
+        var controls=SettingsControls(settings);
+        string[] ids=["SettingsTabs","SettingsGeneral","SettingsOther","SettingsLanguage","SettingsTips","SettingsKeyStorage",
+            "SettingsFiles","SettingsFolders","SettingsExplorer","SettingsProxy","SettingsUpdates","SettingsFeedback",
+            "SettingsStartup","SettingsBackground","SettingsApply","SettingsCancel"];
+        if(!controls.Keys.Order().SequenceEqual(ids.Order()))
+            throw new InvalidDataException("Missing or duplicate settings automation ID");
+        var tabs=(SelectorBar)controls["SettingsTabs"];
+        var mode=(ComboBox)controls["SettingsKeyStorage"];
+        var apply=(Button)controls["SettingsApply"];
+        var cancel=(Button)controls["SettingsCancel"];
+        var link=(HyperlinkButton)controls["SettingsFeedback"];
+        if(tabs.SelectedItem!=controls["SettingsGeneral"] || apply.Visibility!=Visibility.Visible ||
+            ToolTipService.GetToolTip(apply)!=null || link.NavigateUri?.AbsoluteUri!="https://t.me/ReplyForMe_app" ||
+            AutomationProperties.GetName(link)!=T("Telegram-бот обратной связи") ||
+            AutomationProperties.GetHelpText(link)!="@ReplyForMe_app" || !link.IsTabStop)
+            throw new InvalidDataException("Settings tab, tooltip or bot link");
         Rect Bounds(FrameworkElement element)=>element.TransformToVisual(settings).TransformBounds(
             new Rect(0,0,element.ActualWidth,element.ActualHeight));
-        var width=(settings.ActualWidth-8)/2;
-        foreach(var row in rows)
+        var actionsTop=Bounds(apply).Top;
+        var startup=(CheckBox)controls["SettingsStartup"];
+        var background=(CheckBox)controls["SettingsBackground"];
+        if(AutomationProperties.GetName(startup)!=T("Запускать при входе в Windows") ||
+            AutomationProperties.GetName(background)!=T("Работать в фоне после закрытия окна") ||
+            Bounds(startup).Bottom>Bounds(background).Top || Bounds(background).Bottom>actionsTop+1)
+            throw new InvalidDataException("Overlapping or unnamed startup settings");
+        startup.IsChecked=true;
+        tabs.SelectedItem=(SelectorBarItem)controls["SettingsOther"];
+        settings.UpdateLayout();
+        if(apply.Visibility!=Visibility.Visible || !Equals(cancel.Content,T("Отмена")))
+            throw new InvalidDataException("Startup-only edit lost Apply");
+        tabs.SelectedItem=(SelectorBarItem)controls["SettingsGeneral"];
+        startup.IsChecked=false;
+        int original=mode.SelectedIndex;
+        foreach(int i in Enumerable.Range(0,Modes.Length))
         {
-            var cells=row.Children.Cast<FrameworkElement>().Select(Bounds).OrderBy(r=>r.Left).ToArray();
-            if(cells.Length!=2 || Math.Abs(cells[0].Left)>1 || Math.Abs(cells[1].Left-width-8)>1 ||
-                cells.Any(r=>r.Width<1 || r.Width>width+1) || row.ActualHeight>48 ||
-                row.Children.OfType<Button>().Any(b=>Math.Abs(b.ActualWidth-width)>1))
-                throw new InvalidDataException($"Uneven settings columns in {Locale.Codes[Locale.Current]}");
-        }
-        var footer=Bounds(link);
-        link.Measure(new Size(double.PositiveInfinity,double.PositiveInfinity));
-        if(Math.Abs(footer.Left+footer.Right-settings.ActualWidth)>2 || footer.Width+1<link.DesiredSize.Width ||
-            footer.Top<Bounds(rows[^1]).Bottom)
-            throw new InvalidDataException($"Feedback must be centered below the buttons in {Locale.Codes[Locale.Current]}");
-        var mode=settings.Children.OfType<ComboBox>().Last();
-        var actionsTop=Bounds(rows[^1]).Top;
-        foreach(var index in Enumerable.Range(0,Modes.Length))
-        {
-            mode.SelectedIndex=index;
+            mode.SelectedIndex=i;
             settings.UpdateLayout();
-            settings.Measure(new Size(settings.Width,double.PositiveInfinity));
-            if(Math.Abs(Bounds(rows[^1]).Top-actionsTop)>1 || settings.DesiredSize.Height>460 ||
-                !settings.Children.OfType<TextBlock>().Any(t=>t.Text.Contains(ModeDescription(Modes[index]))))
-                throw new InvalidDataException($"Settings overflow or missing description {settings.DesiredSize}");
+            if(Math.Abs(Bounds(apply).Top-actionsTop)>1 || Math.Abs(apply.ActualWidth-cancel.ActualWidth)>1 ||
+                !AutomationProperties.GetHelpText(mode).Contains(ModeDescription(Modes[i])))
+                throw new InvalidDataException($"Settings hint or actions moved {Locale.Codes[Locale.Current]} {i}");
         }
-        App.Record($"Folder commands and settings ready {Locale.Codes[Locale.Current]} {settings.DesiredSize.Height}");
+        mode.SelectedIndex=original;
+        tabs.SelectedItem=(SelectorBarItem)controls["SettingsOther"];
+        settings.UpdateLayout();
+        if(apply.Visibility!=Visibility.Collapsed || !Equals(cancel.Content,T("Закрыть")))
+            throw new InvalidDataException("Section list has no pending changes");
+        string[] commands=["SettingsFiles","SettingsFolders","SettingsExplorer","SettingsProxy","SettingsUpdates","SettingsFeedback"];
+        double last=0;
+        foreach(string id in commands)
+        {
+            var bounds=Bounds(controls[id]);
+            if(bounds.Top<last-.5 || bounds.Width<300 || bounds.Right>settings.ActualWidth+1 || bounds.Height<32)
+                throw new InvalidDataException($"Settings section overlap {id} {bounds}");
+            last=bounds.Bottom;
+        }
+        if(last>Bounds(cancel).Top+1) throw new InvalidDataException("Settings list overlaps footer");
+        tabs.SelectedItem=(SelectorBarItem)controls["SettingsGeneral"];
+        mode.SelectedIndex=(original+1)%Modes.Length;
+        tabs.SelectedItem=(SelectorBarItem)controls["SettingsOther"];
+        settings.UpdateLayout();
+        if(apply.Visibility!=Visibility.Visible || !Equals(cancel.Content,T("Отмена")))
+            throw new InvalidDataException("Unsaved settings lost Apply on the second tab");
+        if(settings.ActualHeight>500 || settings.ActualHeight<280)
+            throw new InvalidDataException($"Settings height {settings.ActualHeight}");
+        App.Record($"Folder commands and settings ready {Locale.Codes[Locale.Current]} {settings.ActualHeight}");
     }
 
     private async Task CheckSettingsDraft()
@@ -1462,8 +1636,8 @@ public sealed partial class MainWindow
         var saved=(_keyMode,_showTips,Locale.Current);
         var popup=SettingsFlyout();
         var panel=(StackPanel)popup.Content;
-        var controls=panel.Children.OfType<Grid>().SelectMany(row=>row.Children.OfType<Control>())
-            .Concat(panel.Children.OfType<Control>()).ToDictionary(c=>AutomationProperties.GetAutomationId(c));
+        var controls=SettingsControls(panel);
+        var tabs=(SelectorBar)controls["SettingsTabs"];
         var language=(ComboBox)controls["SettingsLanguage"];
         var tips=(CheckBox)controls["SettingsTips"];
         var startup=(CheckBox)controls["SettingsStartup"];
@@ -1494,6 +1668,9 @@ public sealed partial class MainWindow
                 mode.SelectedIndex!=2 || tips.IsChecked!=nextTips || (_keyMode,_showTips,Locale.Current)!=saved)
                 throw new InvalidDataException($"Settings draft lost or committed after {source}");
         }
+        tabs.SelectedItem=(SelectorBarItem)controls["SettingsOther"];
+        panel.UpdateLayout();
+        CheckDraft("switching tabs");
         Invoke("SettingsFiles");
         ContentDialog? Child()=>VisualTreeHelper.GetOpenPopupsForXamlRoot(PageRoot.XamlRoot)
             .Select(p=>p.Child).OfType<ContentDialog>().FirstOrDefault();
@@ -1511,6 +1688,10 @@ public sealed partial class MainWindow
         checking.SetResult();
         while(opened<3) await Task.Delay(10,limit.Token);
         CheckDraft("update check");
+        if(tabs.SelectedItem!=controls["SettingsOther"]) throw new InvalidDataException("Wrong tab on return");
+        tabs.SelectedItem=(SelectorBarItem)controls["SettingsGeneral"];
+        panel.UpdateLayout();
+        CheckDraft("back to General");
         Invoke("SettingsCancel");
         while(closed<3) await Task.Delay(10,limit.Token);
         if((_keyMode,_showTips,Locale.Current)!=saved)
@@ -1576,9 +1757,9 @@ public sealed partial class MainWindow
         }
         Match("square refresh", BoundsOf(RefreshButton).Width, BoundsOf(RefreshButton).Height);
         Match("queue at toolbar edge", BoundsOf(QueueButton).Right, BoundsOf(RefreshButton).Right);
-        Match("queue centered on tabs", CenterY(QueueButton), CenterY(BackupsTab));
-        if (BoundsOf(QueueButton).Left < BoundsOf(BackupsTab).Right + 5 || QueueButton.ActualWidth < 1)
-            throw new InvalidOperationException("Queue overlaps file tabs");
+        Match("queue centered on folder command", CenterY(QueueButton), CenterY(LocalFolderButton));
+        if (BoundsOf(QueueButton).Left < BoundsOf(LocalFolderButton).Right + 3 || QueueButton.ActualWidth < 1)
+            throw new InvalidOperationException("Queue overlaps folder command");
         CheckQueuePanel();
         Match("toolbar start", BoundsOf(UploadButton).Left, BoundsOf(FileCard).Left + 17);
         Match("toolbar end", BoundsOf(RefreshButton).Right, BoundsOf(FileCard).Right - 17);

@@ -92,7 +92,7 @@ public sealed partial class MainWindow
         return WithName(target.Kind=="private_channel"?"Канал":"Группа", target.DisplayName(110));
     }
     private string ChatIdentity(Target target)=>target.TopicId>0 ?
-        WithName("Группа",DriveClient.Display(target.Title,256))+target.Identity : TargetLabel(target)+target.Identity;
+        WithName("Группа",TargetOption.Caption(target))+target.Identity : TargetLabel(target)+target.Identity;
     private string Destination(Target target) => (Test ? Network+"\n" : "")+$"ID {_session?.Account}\n{ChatIdentity(target)}";
 
     private void UpdateAccount()
@@ -112,7 +112,7 @@ public sealed partial class MainWindow
         else if(SyncStatus.Text.Length==0) SyncStatus.Text=IsLive(_destination.Id)?SyncFrequency():T("По расписанию");
         StatusBadge.Visibility=VisibleIf(_space!=null || _folder!=null);
         ToolTipService.SetToolTip(StatusBadge,_space==null && _folder!=null && _comparisonBase==_folder && _comparison?.AuditTime is {} audit
-            ? folder+"\n"+T("Полная проверка — {0}",audit.ToString("g")) : folder);
+            ? folder+"\n"+T("Последняя полная проверка в {0}",DisplayTime.Full(audit)) : folder);
         StatusIcon.Glyph=_space!=null ? "\uE753" : "\uE895";
         if (_session==null) return;
         _=RefreshExplorerFolders();
@@ -163,6 +163,7 @@ public sealed partial class MainWindow
             foreach(var group in available) UpdateTarget(group);
             RebuildSidebar();
             if(TargetPopup.IsOpen) UpdateTargetRows();
+            TryResumeWaits();
             _=WarmPages(owner);
             if(_awaitingDirectory.Count!=0) await RestoreAvailableRules(owner,available);
         }
@@ -210,6 +211,7 @@ public sealed partial class MainWindow
     private async Task ChangeTargetAsync(Target target)
     {
         if (!target.Allowed || !_targets.Contains(target)) return;
+        CloseChats();
         if (target.WholeForum) {await BrowseTopics(target);return;}
         if (target.Id==_destination.Id) return;
         if (App.Preview) { ShowPreview(target); return; }
@@ -626,6 +628,7 @@ public sealed partial class MainWindow
                 if(scheduled!=null || previous!=null) await CheckScheduledAccess(target,scheduled!=null);
                 if(scheduled!=null)
                 {
+                    job.Token.ThrowIfCancellationRequested();
                     if(_syncRules.GetValueOrDefault(id)!=scheduled) throw new OperationCanceledException();
                     await SaveSyncRule(id,scheduled.Next(DateTimeOffset.UtcNow));
                 }
@@ -718,7 +721,8 @@ public sealed partial class MainWindow
             }
             if(result.RetryConnection) KeepInterruptedBatch();
             else if(retry==null) pending?.Reconciled();
-            if(result.Issues is {Length:>0} issues)
+            bool notify=trace?.RepeatedWarning!=true;
+            if(notify && result.Issues is {Length:>0} issues)
             {
                 job.Warning=DriveClient.Display(issues[0].Relative,120)+"\n"+SyncReason(issues[0].Reason)+"\n"+T("Подробности в журнале синхронизации.");
                 await RecordSyncIssues(profile,target,path,issues);
@@ -731,14 +735,14 @@ public sealed partial class MainWindow
             if(_destination.Id==id)
             {
                 _rowStages.Clear();
-                SyncStatus.Text=T("Проверено в {0}",DateTime.Now.ToString("HH:mm"));
+                SyncStatus.Text=T("Проверено в {0}",DisplayTime.Clock(DateTimeOffset.Now));
                 if(manual || result.Uploaded>0 || result.Downloaded>0) RequestReload(id,retry);
                 else await UpdateComparison(retry);
             }
-            if(manual || result.Conflicts+result.Skipped>0 || changes==null && result.Uploaded+result.Downloaded>0)
+            if(notify && (manual || result.Conflicts+result.Skipped>0 || changes==null && result.Uploaded+result.Downloaded>0))
                 Notify(T("Отправлено {0}, скачано {1}, конфликтов {2}, пропущено {3}.",result.Uploaded,result.Downloaded,result.Conflicts,result.Skipped),
                     result.Conflicts+result.Skipped>0 ? InfoBarSeverity.Warning : InfoBarSeverity.Success,TargetLabel(target));
-            if(result.Exclusions is {Length:>0} excluded)
+            if(notify && result.Exclusions is {Length:>0} excluded)
                 Status.ActionButton=SkippedFiles(excluded,result.Busy??[],result.ExcludedCount);
         }
     }

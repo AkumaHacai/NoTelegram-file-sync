@@ -48,6 +48,7 @@ impl std::error::Error for PasswordRejected {}
 #[derive(Debug)]
 pub(crate) enum Unavailable {
     Chat,
+    ColdChat,
     Document,
     SenderFilter,
     Request {
@@ -63,6 +64,7 @@ impl std::fmt::Display for Unavailable {
             Self::Chat => {
                 out.write_str("Чат недоступен для документов. Проверьте права и автоудаление")
             }
+            Self::ColdChat => out.write_str("Telegram ещё не загрузил чат."),
             Self::Document => out.write_str("Документ недоступен в выбранном чате"),
             Self::SenderFilter => {
                 out.write_str("Telegram отклонил фильтр отправителя (TDLib 400).")
@@ -81,6 +83,7 @@ impl std::error::Error for Unavailable {}
 // Only static labels are allowed. The request can contain paths, account IDs,
 // captions and search terms. The server error may echo any of them.
 const SENDER_SEARCH: &str = "Не удалось найти свои сообщения";
+const OPEN_CHAT: &str = "Не удалось проверить доступ к чату";
 const OPEN_MESSAGE: &str = "Не удалось открыть сообщение";
 
 /// A failed access check for a chat or topic is not a missing backup part.
@@ -107,7 +110,7 @@ fn operation(request: &Value) -> &'static str {
         "getMessageProperties" | "deleteMessages" => {
             "Не удалось подтвердить удаление. Проверьте права и обновите список."
         }
-        "getChat" | "getSupergroup" | "getBasicGroup" => "Не удалось проверить доступ к чату",
+        "getChat" | "getSupergroup" | "getBasicGroup" => OPEN_CHAT,
         "getMessage" => OPEN_MESSAGE,
         "downloadFile" => "Не удалось загрузить документ",
         _ => "Telegram отклонил запрос",
@@ -149,6 +152,7 @@ pub struct SyncStop {
     message: String,
     pub transient: bool,
     pub throttled: bool,
+    refused: bool,
 }
 impl std::fmt::Display for SyncStop {
     fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -171,22 +175,56 @@ fn send_error(event: &Value) -> anyhow::Error {
     if event["code"] == 400 && event["message"] == "FILE_PART_INVALID" {
         return failure.context(InvalidPart);
     }
+    if matches!(event["code"].as_i64(), Some(400 | 403))
+        && event["message"] == "CHAT_WRITE_FORBIDDEN"
+    {
+        return failure.context(SyncStop::write_forbidden());
+    }
+    let mut failure = failure;
+    if let Some(stop) = failure.downcast_mut::<SyncStop>() {
+        stop.refused = stop.throttled;
+    }
     failure
 }
 
 impl SyncStop {
+    pub fn write_forbidden() -> Self {
+        Self {
+            refused: true,
+            ..Self::destination("Нет прав на отправку файлов в этот чат.")
+        }
+    }
+
+    pub fn retry_after(seconds: u64) -> Self {
+        Self {
+            message: format!("TDLib отклонила отправку. Повторите через {seconds} с"),
+            transient: false,
+            throttled: true,
+            refused: true,
+        }
+    }
+
     pub(crate) fn destination(message: &str) -> Self {
         Self {
             message: message.into(),
             transient: false,
             throttled: false,
+            refused: false,
         }
     }
+    pub(crate) fn cold_chat() -> Self {
+        Self {
+            transient: true,
+            ..Self::destination("Telegram ещё не загрузил чат.")
+        }
+    }
+
     pub fn timeout() -> Self {
         Self {
             message: "истекло время ожидания TDLib".into(),
             transient: true,
             throttled: false,
+            refused: false,
         }
     }
 
@@ -202,7 +240,7 @@ impl SyncStop {
         error.is::<InvalidPart>()
             || error
                 .downcast_ref::<Self>()
-                .is_some_and(|stop| stop.throttled && !stop.transient)
+                .is_some_and(|stop| stop.refused && !stop.transient)
     }
 }
 
@@ -237,6 +275,7 @@ fn error(event: &Value, operation: &'static str) -> anyhow::Error {
             message,
             transient: matches!(code, 500..=599),
             throttled: matches!(code, 420 | 429),
+            refused: false,
         });
     }
     if operation == OPEN_MESSAGE
@@ -273,6 +312,7 @@ fn sanitized_error(event: &Value, operation: &'static str) -> anyhow::Error {
             anyhow::Error::new(Unavailable::Chat)
                 .context(SyncStop::destination(crate::topics::INVALID))
         }
+        (400, "Chat not found") if operation == OPEN_CHAT => Unavailable::ColdChat.into(),
         (400, "PASSWORD_HASH_INVALID") => PasswordRejected.into(),
         (400, "API_ID_INVALID" | "API_ID_PUBLISHED_FLOOD") => {
             anyhow::anyhow!("Telegram отклонил параметры приложения. Проверьте API ID и API Hash.")
@@ -347,6 +387,7 @@ impl Client {
                 message: "сессия TDLib закрыта".into(),
                 transient: false,
                 throttled: false,
+                refused: false,
             }
         );
         let left = end.saturating_duration_since(Instant::now());
@@ -402,6 +443,7 @@ impl Client {
                 message: "сессия TDLib закрыта".into(),
                 transient: false,
                 throttled: false,
+                refused: false,
             }
         );
         self.seq += 1;
@@ -490,14 +532,7 @@ impl Client {
                     .as_f64()
                     .unwrap_or(0.);
                 if retry > 0. {
-                    bail!(SyncStop {
-                        message: format!(
-                            "TDLib отклонила отправку. Повторите через {} с",
-                            retry.ceil()
-                        ),
-                        transient: false,
-                        throttled: true,
-                    });
+                    bail!(SyncStop::retry_after(retry.ceil() as u64));
                 }
                 return Err(send_error(&event["error"]));
             }
@@ -582,6 +617,25 @@ mod sync_tests {
             }
         }
     }
+    #[test]
+    fn only_a_rejected_send_releases_the_journal() {
+        for (code, message) in [
+            (400, "CHAT_WRITE_FORBIDDEN"),
+            (403, "CHAT_WRITE_FORBIDDEN"),
+            (429, "FLOOD_WAIT_60"),
+        ] {
+            let event = json!({"code":code,"message":message});
+            let send = send_error(&event);
+            assert!(stops_sync(&send));
+            assert!(SyncStop::refused_submission(&send));
+            for method in ["getChat", "getMessage", "getForumTopic"] {
+                let read = error(&event, operation(&json!({"@type":method})));
+                assert!(!SyncStop::refused_submission(&read));
+            }
+        }
+        assert!(!SyncStop::refused_submission(&SyncStop::timeout().into()));
+    }
+
     #[test]
     fn scope_of_sync_errors_does_not_depend_on_translated_text() {
         for (code, message, fatal, transient) in [

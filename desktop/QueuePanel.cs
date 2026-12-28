@@ -133,8 +133,7 @@ public sealed partial class MainWindow
             _queueLanguage = Locale.Current;
             QueueCount.Text = active.ToString();
             QueueCount.Visibility=QueueAccent.Visibility=TransferSummary.Visibility=VisibleIf(active>0);
-            IdleCount.Visibility=VisibleIf(active==0 && issues==0);
-            QueueBadge.Visibility=VisibleIf(active>0 || issues==0);
+            QueueBadge.Visibility=VisibleIf(active>0);
             QueueAlert.Visibility=VisibleIf(issues>0);
             SyncStatus.MaxWidth=active>0?212:302;
             var label = T("Активные передачи ({0})", active);
@@ -152,11 +151,14 @@ public sealed partial class MainWindow
                 TransferState.Queued=>T("В очереди"),
                 _=>current.Detail.Length>0?current.Detail:T("Выполняется")
             };
-            var percent=current.Percent is double p?$"{p:0}%  ":"";
-            string context=current.Chat!=_destination.Id?DriveClient.Display(current.ChatTitle,30)+" — ":"";
-            TransferLabel.Text=percent+context+DriveClient.Display(stage,100);
+            TransferPercent.Text=current.Percent is double p?$"{p:0}%":"";
+            TransferPercent.Visibility=VisibleIf(current.Percent!=null);
+            TransferContext.Text=DriveClient.Display(current.ChatTitle,80);
+            TransferContext.Visibility=VisibleIf(current.Chat!=_destination.Id);
+            TransferLabel.Text=DriveClient.Display(stage,100);
             TransferProgress.Value=current.Percent??0;
-            var description=DriveClient.Display(current.ChatTitle,80)+" — "+DriveClient.Display(current.Title,120)+"\n"+TransferLabel.Text;
+            var description=string.Join("\n",new[]{TransferContext.Text,DriveClient.Display(current.Title,120),
+                TransferPercent.Text,TransferLabel.Text}.Where(value=>value.Length>0));
             AutomationProperties.SetItemStatus(TransferSummary,description);
             ToolTipService.SetToolTip(TransferSummary,description);
         }

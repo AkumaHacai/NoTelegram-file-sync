@@ -24,24 +24,33 @@ public sealed partial class MainWindow
                 RestoreReport.Completed {HasSkips:true} => T("Восстановлено с пропусками"),
                 _ => T("Восстановлено")
             };
-            var title=Columns(10,GridLength.Auto,Star);
-            title.Width=340;
-            title.Children.Add(new FontIcon
+            bool historical=report is RestoreReport.Interrupted {LastChecked:>0};
+            var title=Columns(10,historical ? Star : GridLength.Auto,Star);
+            title.Width=historical ? 354 : 340;
+            if(!historical) title.Children.Add(new FontIcon
             {
                 Style=(Style)Application.Current.Resources[complete ? "RestoreAvailable" : "RestoreWarning"],
                 FontSize=18
             });
             var heading=Note(caption,true);
             heading.FontSize=20;
-            Add(title,heading,1);
+            if(historical) Grid.SetColumnSpan(heading,2);
+            Add(title,heading,historical?0:1);
 
-            var body=new StackPanel { Width=title.Width,Spacing=14 };
-            var cap=new StackPanel { Spacing=3 };
-            cap.Children.Add(SingleLine(Note(report.Name,true)));
+            var body=new StackPanel { Width=title.Width,Spacing=historical?12:14 };
+            var name=SingleLine(Note(report.Name,true));
             var path=PathText(DriveClient.Display(report.Folder,report.Folder.Length));
             path.Opacity=.76;
-            cap.Children.Add(path);
-            body.Children.Add(cap);
+            if(historical)
+            {
+                var cap=Columns(12,GridLength.Auto,Star,GridLength.Auto);
+                cap.Children.Add(new FontIcon{Glyph="\uE8B7",FontSize=17});
+                Add(cap,name,1);
+                path.MaxWidth=162;
+                Add(cap,SingleLine(path),2);
+                body.Children.Add(cap);
+            }
+            else body.Children.Add(new StackPanel { Spacing=3,Children={ name,path } });
             var metrics=new StackPanel { Spacing=8 };
             void Row(string label,string value) => metrics.Children.Add(MeasureRow(label,value));
             if(report is RestoreReport.Completed result)
@@ -81,9 +90,17 @@ public sealed partial class MainWindow
                     Row("Сохранено частей",T("{0} из {1}",saved.Parts,stop.Parts));
                     Row("В кэше",DriveFile.Bytes(saved.Bytes));
                 }
+                if(stop.LastChecked is {} count)
+                {
+                    body.Children.Add(new Border {Height=1,Background=(Microsoft.UI.Xaml.Media.Brush)
+                        Application.Current.Resources["DividerStrokeColorDefaultBrush"]});
+                    Row("При последней проверке",T("{0} из {1} частей",count,stop.Parts));
+                    AutomationProperties.SetAutomationId(metrics,"RestoreLastChecked");
+                }
                 if(metrics.Children.Count>0) body.Children.Add(metrics);
                 if(stop.CleanupPending) body.Children.Add(Muted(T("Не удалось удалить временные файлы восстановления.")));
-                if(stop.Saved!=null) body.Children.Add(Muted(T("Чтобы продолжить, выберите эту же копию и папку.")));
+                if(stop.LastChecked!=null || stop.Saved!=null)
+                    body.Children.Add(Muted(T("Чтобы продолжить, выберите ту же копию и папку.")));
             }
             var dialog=new ContentDialog
             {
@@ -99,10 +116,12 @@ public sealed partial class MainWindow
         private static string StopReason(RestoreReport.Interrupted stop) => stop.Reason switch
         {
             "cancel" => T("Отменено"),
+            "diskRead" => T("Не удалось прочитать часть копии на диске. Проверьте диск и повторите попытку."),
             "space" => T("Недостаточно места на диске."),
             "network" when stop.Part!=null => T("Не удалось скачать часть №{0}.",stop.Part.Value),
             _ when stop.Part!=null => PartError(stop.Reason,stop.Part.Value),
-            "network" => T("Не удалось связаться с Telegram."),
+            "network" => T("Telegram не ответил. Проверьте подключение."),
+            "route" => T(ProxyProfile.NoRoute),
             "throttled" => T("Telegram ограничил запросы. Повторите позже."),
             "access" => T("Нет доступа к копии или папке."),
             _ => T("Проверьте копию и папку ещё раз.")
