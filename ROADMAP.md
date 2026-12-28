@@ -16,7 +16,9 @@ Windows 11 x64 and ARM64 / Updated 28 December 2026
 
 ## Next milestones
 
-[0.8](https://github.com/AkumaHacai/NoTelegram-file-sync/tree/codex/0.8-rc-checks) is in review. The [0.9 preview branch](https://github.com/AkumaHacai/NoTelegram-file-sync/tree/codex/0.9-background) builds on it and adds optional background operation. The stable channel stays on **0.7.6**.
+[0.8](https://github.com/AkumaHacai/NoTelegram-file-sync/tree/codex/0.8-rc-checks) includes the restore fixes from the code review. [Download 0.9.0-pre.1 for x64 or ARM64](https://github.com/AkumaHacai/NoTelegram-file-sync/releases/tag/v0.9.0-pre.1) to try the new restore workflow and optional background operation. The stable channel stays on **0.7.6**.
+
+**ARM64 preview.** Installation and upgrades passed. The [Windows test desktop](https://github.com/AkumaHacai/NoTelegram-file-sync/actions/runs/52278556227) rejected both the standard Windows icon and the NoTFS icon. NoTFS kept its window open. We still need to verify successful tray registration on another ARM64 desktop.
 
 | Version | What changes for users | What we still need to verify |
 | --- | --- | --- |
@@ -48,7 +50,9 @@ A mobile app, a separate drive letter and a media player are outside these Windo
 
 ### Ближайшие этапы
 
-[0.8](https://github.com/AkumaHacai/NoTelegram-file-sync/tree/codex/0.8-rc-checks) проходит ревью. В [предварительной ветке 0.9](https://github.com/AkumaHacai/NoTelegram-file-sync/tree/codex/0.9-background) к восстановлению добавили работу в фоне. Стабильная версия остаётся **0.7.6**.
+В [0.8](https://github.com/AkumaHacai/NoTelegram-file-sync/tree/codex/0.8-rc-checks) исправили ошибки восстановления, найденные при ревью. В [0.9.0-pre.1 для x64 и ARM64](https://github.com/AkumaHacai/NoTelegram-file-sync/releases/tag/v0.9.0-pre.1) можно попробовать новое восстановление и работу в фоне. Стабильная версия остаётся **0.7.6**.
+
+**Предварительная версия для ARM64.** Установка и обновление прошли проверку. На [тестовом рабочем столе Windows](https://github.com/AkumaHacai/NoTelegram-file-sync/actions/runs/52278556227) система отклонила и стандартный значок Windows, и значок NoTFS. Окно приложения осталось открытым. Успешную работу трея ещё нужно подтвердить на другом компьютере с ARM64.
 
 | Версия | Что получит пользователь | Что осталось проверить |
 | --- | --- | --- |
