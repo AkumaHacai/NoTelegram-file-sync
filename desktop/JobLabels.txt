@@ -62,9 +62,10 @@ NoTFS завершает работу. Повторите запуск чере�
 Нет подключения к Telegram|No connection to Telegram|اتصال به تلگرام برقرار نیست|未连接到 Telegram
 Продолжить задания|Resume jobs|ادامهٔ کارها|继续任务
 Приостановить задания|Pause jobs|توقف موقت کارها|暂停任务
-Полностью выйти|Quit NoTFS|خروج کامل|完全退出
-Выйти из NoTFS?|Quit NoTFS?|از NoTFS خارج می‌شوید؟|退出 NoTFS？
+Завершить работу NoTFS|Quit NoTFS|خروج از NoTFS|退出 NoTFS
+Завершить работу NoTFS?|Quit NoTFS?|از NoTFS خارج می‌شوید؟|退出 NoTFS？
+Завершить работу|Quit|خروج|退出
 Передачи остановятся. Разовые операции придётся запустить заново.|Transfers will stop. You’ll need to restart one-time operations.|انتقال‌ها متوقف می‌شوند. عملیات یک‌باره را باید دوباره اجرا کنید.|传输将停止。一次性操作需要重新启动。
-Файлы из облака можно будет открыть после запуска NoTFS.|Cloud-only files will be available when you start NoTFS again.|پس از اجرای دوبارهٔ NoTFS می‌توانید فایل‌های ابری را باز کنید.|重新启动 NoTFS 后才能打开仅云端文件。
+Файлы, доступные только в облаке, откроются после запуска NoTFS.|Cloud-only files will be available when you start NoTFS again.|پس از اجرای دوبارهٔ NoTFS می‌توانید فایل‌های ابری را باز کنید.|重新启动 NoTFS 后才能打开仅云端文件。
 Начало в {0}|Started at {0}|شروع در {0}|开始于 {0}
 Файл занят|File in use|فایل در حال استفاده است|文件被占用

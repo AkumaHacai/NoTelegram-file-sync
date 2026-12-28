@@ -194,8 +194,30 @@ public sealed partial class MainWindow
         App.Record($"API help ready {Locale.Codes[Locale.Current]} {PageRoot.RequestedTheme}");
     }
 
+    private void CheckQuitWarnings()
+    {
+        if(QuitDialog(false,false)!=null || !Locale.Known("Завершить работу NoTFS"))
+            throw new InvalidDataException("Idle quit must not ask, or missing tray command");
+        foreach(var (transfers,cloud) in new[]{(true,false),(false,true),(true,true)})
+        {
+            var dialog=QuitDialog(transfers,cloud);
+            if(dialog==null || dialog.DefaultButton!=ContentDialogButton.Close ||
+                dialog.PrimaryButtonText!=T("Завершить работу") || dialog.CloseButtonText!=T("Отмена") ||
+                !Equals(dialog.Title,T("Завершить работу NoTFS?")) || dialog.FlowDirection!=Manager.FlowDirection ||
+                dialog.Content is not ScrollViewer { Content: StackPanel panel } ||
+                panel.Children.Count!=(transfers && cloud ? 2 : 1))
+                throw new InvalidDataException("Wrong quit action, scope or dialog default");
+            var texts=panel.Children.Cast<Grid>().Select(x=>x.Children.OfType<TextBlock>().Single().Text).ToArray();
+            if(texts.Contains(T(QuitTransferWarning))!=transfers || texts.Contains(T(QuitCloudWarning))!=cloud ||
+                panel.Children.Cast<Grid>().Any(x=>x.Children.OfType<FontIcon>().Count()!=1))
+                throw new InvalidDataException("Quit dialog risk rows are incomplete");
+        }
+        App.Record($"Quit warnings, button and safe defaults ready {PageRoot.Language} {PageRoot.ActualTheme}");
+    }
+
     private void CheckLoadingGeometry()
     {
+        CheckQuitWarnings();
         if (!App.Smoke || _client != null) throw new InvalidOperationException("Expected offline smoke mode");
         if (Title != "NoTFS" || WelcomeTitle.Text != Title || BrandTitle.Text != Title ||
             BrandVersion.Text!=$"v{Updates.DisplayVersion}" || BrandVersion.FontSize>=BrandTitle.FontSize)

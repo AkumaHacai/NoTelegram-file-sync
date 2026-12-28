@@ -124,7 +124,7 @@ internal sealed class TrayHost : IDisposable
             AppendMenu(menu,0x800,0,"");
             AppendMenu(menu,0,1,Locale.T("Открыть NoTFS"));
             AppendMenu(menu,0,2,Locale.T(paused?"Продолжить задания":"Приостановить задания"));
-            AppendMenu(menu,0,3,Locale.T("Полностью выйти"));
+            AppendMenu(menu,0,3,Locale.T("Завершить работу NoTFS"));
             GetCursorPos(out var point);
             SetForegroundWindow(icon.Window);
             int choice=TrackPopupMenu(menu,0x102,point.X,point.Y,0,icon.Window,0);

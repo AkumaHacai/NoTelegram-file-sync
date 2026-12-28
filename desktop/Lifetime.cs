@@ -273,6 +273,22 @@ public sealed partial class MainWindow
         });
     }
 
+    private const string QuitTransferWarning="Передачи остановятся. Разовые операции придётся запустить заново.";
+    private const string QuitCloudWarning="Файлы, доступные только в облаке, откроются после запуска NoTFS.";
+
+    private ContentDialog? QuitDialog(bool transfers,bool cloud)
+    {
+        if(!transfers && !cloud) return null;
+        var panel=new StackPanel{Spacing=12,Width=Math.Clamp(PageRoot.ActualWidth-110,250,370)};
+        if(transfers) panel.Children.Add(DialogRow("\uE895",T(QuitTransferWarning),bold:false));
+        if(cloud) panel.Children.Add(DialogRow("\uE753",T(QuitCloudWarning),bold:false));
+        var dialog=FolderDialog("Завершить работу NoTFS?",panel,"Завершить работу");
+        ((ScrollViewer)dialog.Content).Padding=new Thickness(0);
+        dialog.RequestedTheme=PageRoot.RequestedTheme;
+        dialog.DefaultButton=ContentDialogButton.Close;
+        return dialog;
+    }
+
     private async Task QuitFromTray()
     {
         if(_confirming || _quitting) return;
@@ -284,17 +300,10 @@ public sealed partial class MainWindow
             bool cloud=await CloudOnly();
             if(OpenDialog) { ReceivePath(ExplorerRequest.Show); return; }
             transfers|=_transfers.Active || WaitingCount>0;
-            if(transfers || cloud)
+            if(QuitDialog(transfers,cloud) is {} dialog)
             {
                 bool hidden=!AppWindow.IsVisible;
                 ReceivePath(ExplorerRequest.Show);
-                var panel=new StackPanel{Spacing=12};
-                if(transfers) panel.Children.Add(Note(T("Передачи остановятся. Разовые операции придётся запустить заново.")));
-                if(cloud) panel.Children.Add(Note(T("Файлы из облака можно будет открыть после запуска NoTFS.")));
-                var dialog=FolderDialog("Выйти из NoTFS?",panel,"Выйти");
-                dialog.RequestedTheme=PageRoot.RequestedTheme;
-                if(Locale.Current!=0) dialog.PrimaryButtonText=T("Полностью выйти");
-                dialog.DefaultButton=ContentDialogButton.Close;
                 if(await dialog.ShowAsync()!=ContentDialogResult.Primary)
                 {
                     if(hidden && _background && _tray?.Visible==true) AppWindow.Hide();
