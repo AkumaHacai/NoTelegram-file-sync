@@ -177,6 +177,7 @@ impl Shadow {
             chat,
             &self.root,
             Policy {
+                resend: None,
                 receive: false,
                 rules: &self.rules,
                 snapshot: Some(self.dir.path()),

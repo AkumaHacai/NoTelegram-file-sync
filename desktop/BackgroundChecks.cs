@@ -112,6 +112,45 @@ public sealed partial class MainWindow
             // These fixtures answer directory requests only. Keep the first
             // page cached so speculative listing cannot consume a reply.
             _recentPages[target.Id]=new([],null);
+            // Exercise the real deferred-directory path with a fake mount. No
+            // provider registration or Telegram account in the smoke process.
+            var cloudBinding=new CloudBindings.Binding(Profile,target.Id,path,true,Identity:identity);
+            var openChat=_destination;
+            var mounts=0;
+            Task AttachCloud(CloudBindings.Binding b,Target live)
+            {
+                if(b!=cloudBinding || !target.SameDestination(live)) throw new InvalidDataException();
+                _pendingSpaces.Remove(b.Chat);
+                mounts++;
+                return Task.CompletedTask;
+            }
+            const string cloudAccess="""{"ok":true,"id":-55,"title":"fixture","kind":"group"}""";
+            using var cloudWire=new StringWriter();
+            _client=new DriveClient(new StringReader(string.Join("\n",
+                """{"ok":true,"targets":[]}""","""{"ok":false,"error":"network","transient":true}""",response,cloudAccess)),cloudWire);
+            _pendingSpaces[target.Id]=cloudBinding;
+            PlanRecovery();
+            Check(_recoveryTimer!.IsRunning && TrayLines().Contains(T("Требуется внимание")),
+                "offline cloud permission arms recovery and tray attention");
+            await Recheck(()=>{},AttachCloud);
+            Check(_recoveryTimer.IsRunning && _pendingSpaces.ContainsKey(target.Id) && mounts==0,
+                "incomplete cloud directory retains the saved permission");
+            await Recheck(()=>{},AttachCloud);
+            Check(!_recoveryTimer.IsRunning && mounts==1 && _destination==openChat &&
+                !_pendingSpaces.ContainsKey(target.Id) && !cloudWire.ToString().Contains("\"op\":\"select\""),
+                "cloud folder reconnects once without changing the open chat");
+            _client.Dispose();
+            var cloudReply=new DelayedDirectory();
+            _client=new DriveClient(cloudReply,TextWriter.Null);
+            _pendingSpaces[target.Id]=cloudBinding;
+            var checking=RetrySpaces(_client,AttachCloud);
+            Check(!checking.IsCompleted,"cloud chat check is in flight");
+            _pendingSpaces.Remove(target.Id);
+            cloudReply.Reply.SetResult(cloudAccess);
+            await checking;
+            Check(mounts==1,"disconnect wins over cloud retry");
+            _client.Dispose();
+            _targets.RemoveAll(t=>t.Id==target.Id);
             _client=new DriveClient(new StringReader(response+"\n"+response),output);
             _syncRules[target.Id]=rule;
             Check(!await TryRestoreRule(rule),"unavailable directory defers saved rule");

@@ -17,6 +17,7 @@ internal sealed class CloudConnection : IDisposable
     internal Task Drained => drained.Task;
     private long connection;
     private readonly Microsoft.Win32.SafeHandles.SafeFileHandle directory;
+    internal string RootId {get;}
 
     internal CloudConnection(string path,string scope,Download download,Action<Exception> error,bool selected=false,bool reconnect=false)
     {
@@ -27,6 +28,7 @@ internal sealed class CloudConnection : IDisposable
         directory=LockRoot(path);
         try
         {
+            RootId=CloudNative.RootIdentity(directory);
             if(selected) FolderSafety.Require(path);
             Register(path,scope,selected,reconnect);
             CallbackEntry[] callbacks=[

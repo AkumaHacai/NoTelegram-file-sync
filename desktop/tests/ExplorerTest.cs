@@ -269,7 +269,9 @@ internal static class ExplorerTest
         string app=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"Programs","NoTFS");
         string exe=Path.Combine(app,"TfsDesktop.exe");
         bool upgrade=stage.StartsWith("upgrade-",StringComparison.Ordinal);
-        string temp=Path.Combine(Environment.GetEnvironmentVariable("RUNNER_TEMP")!,upgrade?"NoTFS-Explorer-upgrade":"NoTFS-Explorer-smoke");
+        string fixture=upgrade ? Environment.GetEnvironmentVariable("NOTFS_UPGRADE_SOURCE")??"stable" : "smoke";
+        Check(fixture is "stable" or "preview" or "restorePreview" or "smoke","unexpected Explorer upgrade fixture");
+        string temp=Path.Combine(Environment.GetEnvironmentVariable("RUNNER_TEMP")!,"NoTFS-Explorer-"+fixture);
         string root=ExplorerIntegration.Root,source=Path.Combine(temp,"Фото");
         string entry=Path.Combine(root,"Фото"),link=Path.Combine(entry,"target.lnk");
         var editor=new ExplorerRegistration(Registry.CurrentUser,exe,Path.Combine(app,"Brand","NoTFS.ico"),root,app,x=>x);
@@ -279,7 +281,7 @@ internal static class ExplorerTest
         {
             var before=editor.ReadOptions();
             Check(!Path.Exists(temp) && !editor.Pinned && (!Directory.Exists(root) || !Directory.EnumerateFileSystemEntries(root).Any()) &&
-                (before==null || !upgrade && before==default(ExplorerOptions) && !editor.IsOtherCopy()),"expected clean Explorer profile");
+                (before==null || fixture!="stable" && before==default(ExplorerOptions) && !editor.IsOtherCopy()),"expected clean Explorer profile");
             Directory.CreateDirectory(source);
             File.WriteAllText(Path.Combine(source,"original.txt"),"keep");
             Check(editor.Apply(ExplorerOptions.Legacy),"register installed copy");
@@ -356,6 +358,57 @@ internal static class ExplorerTest
         Check(replaced && ExplorerFolders.Resolve(root,destination,entries)==source,
             "published a shortcut from a different staging directory");
         Console.WriteLine("Passed: shortcut publication after a temporary NTFS lock and destination collision.");
+    }
+
+    private static void DelayedPublication(string temp)
+    {
+        string root=Directory.CreateDirectory(Path.Combine(temp,"DelayedLinks")).FullName;
+        string original=Directory.CreateDirectory(Path.Combine(temp,"Connected")).FullName;
+        File.WriteAllText(Path.Combine(original,"mine.txt"),"keep");
+        string identity;
+        using(var pin=CloudNative.LockRoot(original)) identity=CloudNative.RootIdentity(pin);
+        ExplorerSource source=new(original,identity);
+        Check(ExplorerFolders.Update(root,[source]),"initial connected folder alias");
+        string published=Path.Combine(root,"Connected");
+        string staging=Path.Combine(root,".NoTFS-"+Guid.NewGuid().ToString("N"));
+        Directory.Move(published,staging);
+        string owner;
+        using(var pin=CloudNative.LockRoot(staging)) owner=CloudNative.RootIdentity(pin);
+        using(var reader=File.OpenRead(Path.Combine(staging,"target.lnk")))
+        {
+            bool refused=false;
+            try { ExplorerFolders.Publish(staging,published,owner); }
+            catch(Exception e) when(e is IOException or UnauthorizedAccessException) { refused=true; }
+            Check(refused && Directory.Exists(staging),"reader did not outlast all publication attempts");
+            try { File.Delete(Path.Combine(staging,"target.lnk")); throw new Exception("reader permitted shortcut cleanup"); }
+            catch(IOException) {}
+        }
+        Check(ExplorerFolders.Update(root,[source]) && !Directory.Exists(staging) && Directory.GetDirectories(root).Length==1 &&
+            ExplorerFolders.Resolve(root,published,[source])==original,"staging folder was accepted as a published shortcut");
+        string link=Path.Combine(published,"target.lnk");
+        byte[] content=File.ReadAllBytes(link);
+        var offline=Path.Combine(temp,"TemporarilyOffline");
+        Directory.Move(original,offline);
+        Check(!ExplorerFolders.Update(root,[source]) && File.ReadAllBytes(link).SequenceEqual(content),
+            "offline source lost the owned shortcut");
+        Directory.Move(offline,original);
+        Check(!ExplorerFolders.Update(root,[source]) && ExplorerFolders.Resolve(root,published,[source])==original,
+            "returning disk recreated stable alias");
+        Directory.Move(original,offline);
+        Directory.CreateDirectory(original);
+        Check(ExplorerFolders.Update(root,[source]) && !Directory.Exists(published) &&
+            File.ReadAllText(Path.Combine(offline,"mine.txt"))=="keep","replacement folder took over old shortcut");
+
+        // A real source can itself have a staging-shaped name. A matching
+        // directory without exact ownership metadata must never be touched.
+        string user=Directory.CreateDirectory(staging).FullName;
+        File.WriteAllText(Path.Combine(user,"mine.txt"),"user");
+        string odd=Directory.CreateDirectory(Path.Combine(temp,".NoTFS-"+Guid.NewGuid().ToString("N"))).FullName;
+        ExplorerSource named=new(odd);
+        Check(ExplorerFolders.Update(root,[named]) && !ExplorerFolders.Update(root,[named]) &&
+            ExplorerFolders.Resolve(root,Path.Combine(root,Path.GetFileName(odd)),[named])==odd,"legitimate source mistaken for staging");
+        Check(ExplorerFolders.Update(root,[]) && File.ReadAllText(Path.Combine(user,"mine.txt"))=="user","unowned staging directory changed");
+        Console.WriteLine("Passed: delayed NTFS publication, offline source, drive replacement and unowned staging name.");
     }
 
     private static void InterruptedShortcuts(string temp)
@@ -490,6 +543,7 @@ internal static class ExplorerTest
         {
             Registration(temp.FullName);
             BusyShortcut(temp.FullName);
+            DelayedPublication(temp.FullName);
             InterruptedShortcuts(temp.FullName);
             Folders(temp.FullName);
         }

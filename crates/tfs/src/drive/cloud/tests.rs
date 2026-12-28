@@ -582,14 +582,22 @@ fn lost_cloud_reply_is_reconciled_without_reposting_after_restart() -> Result<()
         if case == "edited" {
             fs::write(&staged, b"later edit!")?;
         }
-        let result = ws.put(&mut drive, root, 1, "remote-one", &staged);
+        let result = ws.submit(&mut drive, root, 1, "remote-one", &staged, None);
         ws.release(&staged)?;
         assert_eq!(drive.sends, 1, "{case}");
-        if matches!(case, "immediate" | "indexed") {
-            assert_eq!(result?.1, drive.files[1].0);
+        if matches!(case, "immediate" | "indexed" | "edited") {
+            let (reply, file) = result?;
+            assert_eq!(file, Some(drive.files[1].0.clone()));
+            assert_eq!(reply["earlier"], case == "edited");
             assert_eq!(drive.last_fresh, Some(true));
         } else {
-            assert!(result.is_err(), "{case}");
+            if case == "delayed" {
+                let (reply, file) = result?;
+                assert!(file.is_none());
+                assert!(reply["unconfirmed"].is_string());
+            } else {
+                assert!(result.is_err(), "{case}");
+            }
         }
         if case == "delayed" {
             drive.recent = true;
@@ -599,6 +607,76 @@ fn lost_cloud_reply_is_reconciled_without_reposting_after_restart() -> Result<()
             assert_eq!(drive.sends, 1);
         }
     }
+    Ok(())
+}
+
+#[test]
+#[cfg(windows)]
+fn abandoned_writer_marker_does_not_stop_later_cloud_edits() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path();
+    let mut drive = fake();
+    let mut ws = Workspace::default();
+    let path = stage(&mut ws, &mut drive, root)?;
+    let lock = root.join("cloud-write.lock");
+    File::create(&lock)?;
+    let sent = ws.put(&mut drive, root, 1, "remote-one", &path)?.1;
+    assert_eq!(sent.id, 2);
+    assert_eq!(drive.sends, 1);
+    Ok(())
+}
+
+#[test]
+fn second_edit_after_lost_reply_uses_the_verified_first_edit_as_parent() -> Result<()> {
+    replay_after_interruption(true)
+}
+
+#[test]
+fn second_edit_after_confirmed_send_before_desktop_checkpoint_keeps_both_versions() -> Result<()> {
+    replay_after_interruption(false)
+}
+
+fn replay_after_interruption(lost_reply: bool) -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path();
+    let mut drive = fake();
+    drive.lose_reply = lost_reply;
+    let mut ws = Workspace::default();
+    let path = stage(&mut ws, &mut drive, root)?;
+    let result = ws.put(&mut drive, root, 1, "remote-one", &path);
+    if lost_reply {
+        assert!(result.is_err());
+    } else {
+        assert_eq!(result?.1.id, 2);
+    }
+    ws.release(&path)?;
+    drop(ws);
+    drive.lose_reply = false;
+    let mut ws = Workspace::default();
+    let path = stage(&mut ws, &mut drive, root)?;
+    fs::write(&path, b"my new revision")?;
+    let (response, base) = ws.submit(&mut drive, root, 1, "remote-one", &path, None)?;
+    assert_eq!(response["earlier"], true);
+    let base = base.unwrap();
+    assert_eq!(base.id, 2);
+    assert!(pending(&drive, root, 1, 1)?);
+    assert!(!pending(&drive, root, 42, 42)?);
+    assert_eq!(drive.sends, 1);
+    ws.release(&path)?;
+    // Restart at the boundary between the recovered document and the new write.
+    drop(ws);
+    let mut ws = Workspace::default();
+    let value = ws.stage(&mut drive, root, base.id, &base.unique_id)?;
+    let path = PathBuf::from(value["path"].as_str().unwrap());
+    fs::write(&path, b"my new revision")?;
+    let sent = ws.put(&mut drive, root, base.id, &base.unique_id, &path)?.1;
+    assert_eq!(sent.id, 3);
+    assert_eq!(revision(&sent, drive.chat()).unwrap().parent, 2);
+    assert_eq!(drive.sends, 2);
+    assert_eq!(drive.files[1].1, b"new content");
+    assert_eq!(drive.files[2].1, b"my new revision");
+    assert!(!pending(&drive, root, 1, sent.id)?);
+    assert!(pending(&drive, root, 1, base.id)?);
     Ok(())
 }
 
@@ -617,6 +695,72 @@ fn timeout_without_visible_delivery_never_resends_on_a_new_lease() -> Result<()>
         ws.release(&stage)?;
         drive.fail = false;
         assert_eq!(drive.sends, 1);
+    }
+    Ok(())
+}
+
+#[test]
+fn explicit_cloud_resend_is_bound_to_attempt_and_new_bytes_and_rechecks_delivery() -> Result<()> {
+    for case in ["retry", "edit", "stale", "late", "refused"] {
+        let dir = tempfile::tempdir()?;
+        let root = dir.path();
+        let mut drive = fake();
+        drive.fail = case != "late";
+        drive.lose_reply = case == "late";
+        drive.recent = false;
+        let mut ws = Workspace::default();
+        let path = stage(&mut ws, &mut drive, root)?;
+        assert!(ws.put(&mut drive, root, 1, "remote-one", &path).is_err());
+        ws.release(&path)?;
+        drive.fail = false;
+        drive.lose_reply = false;
+        let path = stage(&mut ws, &mut drive, root)?;
+        fs::write(&path, b"next revision")?;
+        let (reply, file) = ws.submit(&mut drive, root, 1, "remote-one", &path, None)?;
+        assert!(file.is_none());
+        let ticket = reply["unconfirmed"].as_str().unwrap();
+        ws.release(&path)?;
+        assert_eq!(drive.sends, 1);
+        let path = stage(&mut ws, &mut drive, root)?;
+        fs::write(
+            &path,
+            if case == "edit" {
+                b"more revision"
+            } else {
+                b"next revision"
+            },
+        )?;
+        drive.recent = true;
+        drive.refused = case == "refused";
+        let result = ws.submit(
+            &mut drive,
+            root,
+            1,
+            "remote-one",
+            &path,
+            Some(if case == "stale" { "invalid" } else { ticket }),
+        );
+        ws.release(&path)?;
+        match case {
+            "retry" => {
+                assert_eq!(result?.1.unwrap().id, 2);
+                assert_eq!(drive.sends, 2);
+                assert_eq!(drive.files[1].1, b"next revision");
+            }
+            "late" => {
+                let (reply, file) = result?;
+                assert_eq!(reply["earlier"], true);
+                assert_eq!(file.unwrap().id, 2);
+                assert_eq!(drive.sends, 1);
+            }
+            _ => {
+                assert!(result.is_err());
+                let path = stage(&mut ws, &mut drive, root)?;
+                let (reply, file) = ws.submit(&mut drive, root, 1, "remote-one", &path, None)?;
+                assert!(file.is_none() && reply["unconfirmed"].is_string());
+                assert_eq!(drive.sends, if case == "refused" { 2 } else { 1 });
+            }
+        }
     }
     Ok(())
 }

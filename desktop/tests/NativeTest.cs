@@ -23,6 +23,9 @@ internal static class NativeTest
         var offlineData=RandomNumberGenerator.GetBytes(4119);
         File.WriteAllBytes(offlineSource,offlineData);
         int reads=0,pinnedReads=0;
+        var queue=new TransferQueue();
+        queue.SetAvailability(false,true);
+        int offlineReads=0;
         Task Download(string id,long size,Func<string,Task> consume,CancellationToken token)
         {
             if(id==pinnedKey && size==offlineData.Length)
@@ -31,6 +34,11 @@ internal static class NativeTest
                 return consume(offlineSource);
             }
             if(id!=key || size!=data.Length) throw new InvalidDataException();
+            if(queue.Offline)
+            {
+                Interlocked.Increment(ref offlineReads);
+                return queue.AdmitProvider(1,"group","read",token,reading:true);
+            }
             Interlocked.Increment(ref reads);
             return consume(original);
         }
@@ -44,6 +52,19 @@ internal static class NativeTest
                 var state=CloudNative.Inspect(file);
                 Console.WriteLine(state);
                 if(!state.Offline || state.Size!=data.Length || reads!=0 || state.Identity!=key) throw new Exception("placeholder");
+                // Use the real Windows placeholder and a synthetic offline
+                // queue. Do not disconnect the runner or access Telegram.
+                var elapsed=System.Diagnostics.Stopwatch.StartNew();
+                try
+                {
+                    await Task.Run(()=>File.ReadAllBytes(file)).WaitAsync(TimeSpan.FromSeconds(8));
+                    throw new Exception("Unavailable file was read while offline");
+                }
+                catch(IOException) {}
+                if(offlineReads==0 || queue.Waiting!=0 || reads!=0 || !CloudNative.Inspect(file).Offline)
+                    throw new Exception("Offline read bypassed provider or left an active transfer");
+                Console.WriteLine($"Passed: offline Windows read failed in {elapsed.ElapsedMilliseconds} ms without hydration.");
+                queue.SetAvailability(false,false);
                 var start=new System.Diagnostics.ProcessStartInfo(Environment.ProcessPath!)
                 {
                     UseShellExecute=false,CreateNoWindow=true,RedirectStandardOutput=true

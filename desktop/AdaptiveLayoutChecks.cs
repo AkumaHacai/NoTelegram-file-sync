@@ -142,13 +142,14 @@ public sealed partial class MainWindow
                     AutomationProperties.GetHelpText(SelectedFileName).Contains(ActionHint.Text),"compact preview warning lost");
                 Require(BoundsOf(ClearSelectionButton).Right<=BoundsOf(SelectedFileName).Left &&
                     BoundsOf(SaveButton).Right<=BoundsOf(OpenButton).Left &&
-                    SelectedFileName.Text==T("Выбран 1 файл") && Equals(SaveButton.Content,T("Сохранить")),"compact selection");
+                    SelectedFileName.Text==T("Выбран 1 файл") && Equals(SaveButton.Content,T("Скачать")),"compact selection");
                 Require(TabCount.Text=="(1+)" && !TabCount.IsTextTrimmed,"incomplete list shown as complete");
             }
             else
             {
                 Require(BoundsOf(TargetTitle).Right<=BoundsOf(LocalFolderButton).Left &&
                     BoundsOf(LocalFolderButton).Right<=BoundsOf(QueueButton).Left,"title actions collided");
+                Require(Equals(SaveButton.Content,T("Скачать")),"inconsistent download label");
                 Require(ActionHint.Visibility==Visibility.Visible && !ActionHint.IsTextTrimmed &&
                     ActionHint.Text.Length!=0 && SelectedFileName.Text==selected.DisplayName,"preview warning cut off");
             }

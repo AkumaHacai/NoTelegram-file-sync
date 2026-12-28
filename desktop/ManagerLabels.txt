@@ -218,7 +218,12 @@ NoTFS следит за сохранениями. Сверка находит п
 После проверки Windows освободит место.|Windows frees up space after verification.|پس از بررسی، ویندوز فضا را آزاد می‌کند.|验证后 Windows 将释放空间。
 Для открытия нужны интернет и запущенный NoTFS.|To open files, stay online and keep NoTFS running.|برای باز کردن فایل‌ها به اینترنت و اجرای NoTFS نیاز دارید.|打开文件需联网并运行 NoTFS。
 Папка подключится при следующем запуске. Чтобы остановить отправку, отключите режим облака.|The folder reconnects on startup. Turn off cloud mode to stop uploads.|پوشه در اجرای بعدی دوباره وصل می‌شود. برای توقف ارسال، حالت ابری را خاموش کنید.|下次启动时将重新连接文件夹。关闭云模式即可停止上传。
-«История версий» доступна по правому клику на файле.|Right-click a file to see its version history.|برای دیدن تاریخچهٔ نسخه‌ها روی فایل راست‌کلیک کنید.|右键单击文件即可查看版本历史记录。
+В NoTFS нажмите файл правой кнопкой и выберите «История версий».|In NoTFS, right-click the file and select Version history.|در NoTFS روی فایل راست‌کلیک کنید و «تاریخچهٔ نسخه‌ها» را انتخاب کنید.|在 NoTFS 中右键单击文件，选择“版本历史记录”。
+Отправить файл ещё раз?|Send the file again?|فایل دوباره ارسال شود؟|重新发送文件？
+Telegram не подтвердил отправку. Если файл уже в чате, появится дубликат.|Telegram didn't confirm delivery. If the file is already in the chat, sending it again will create a duplicate.|تلگرام ارسال را تأیید نکرد. اگر فایل در گفتگو باشد، با ارسال دوباره یک نسخهٔ تکراری ایجاد می‌شود.|Telegram 未确认发送。如果文件已在聊天中，再次发送会产生重复文件。
+Отправить снова|Send again|ارسال دوباره|重新发送
+Файл переименован|File renamed|نام فایل تغییر کرد|文件已重命名
+Чтобы отправить правки, верните файлу «{0}» имя «{1}».|To send your edits, rename “{0}” back to “{1}”.|برای ارسال تغییرات، نام «{0}» را به «{1}» برگردانید.|要发送更改，请将“{0}”改回“{1}”。
 В Проводнике появятся все документы чата. Исходная папка не изменится.|All chat documents will appear in File Explorer. The original folder won’t change.|همهٔ اسناد گفتگو در File Explorer نمایش داده می‌شوند. پوشهٔ اصلی تغییر نمی‌کند.|文件资源管理器会显示此聊天中的所有文档。原文件夹不会更改。
 При чтении NoTFS скачает файл целиком. Нужны интернет и запущенный NoTFS.|Reading a file downloads it in full. Stay online and keep NoTFS running.|هنگام خواندن، کل فایل دانلود می‌شود. اتصال اینترنت و اجرای NoTFS لازم است.|读取时会下载整个文件。请保持联网并运行 NoTFS。
 Новые файлы добавляйте вручную.|Add new files manually.|فایل‌های جدید را دستی اضافه کنید.|请手动添加新文件。

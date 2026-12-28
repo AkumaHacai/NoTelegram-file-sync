@@ -51,10 +51,19 @@ internal sealed partial class DriveClient
     internal async Task<Target> CheckWriteTargetAsync(Target selected)
     {
         if(!selected.CanWrite) throw new InvalidDataException();
-        var reply=await RequestAsync(new {op="checktarget",chat=selected.Id});
+        var current=await CheckCloudTargetAsync(selected.Id);
+        if(!current.SameDestination(selected)) throw new InvalidDataException();
+        return current;
+    }
+
+    // Check an opaque saved chat or topic id without replacing the open
+    // chat, its pagination cursor or the document selection.
+    internal async Task<Target> CheckCloudTargetAsync(long chat)
+    {
+        if(chat>0) throw new InvalidDataException();
+        var reply=await RequestAsync(new {op="checktarget",chat});
         var current=reply.Deserialize<Target>(Json);
-        if(current is not {CanWrite:true} || !current.SameDestination(selected))
-            throw new InvalidDataException();
+        if(current is not {CanWrite:true} || current.Id!=chat) throw new InvalidDataException();
         return current;
     }
 

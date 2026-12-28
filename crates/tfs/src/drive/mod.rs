@@ -137,11 +137,7 @@ enum Request {
         path: PathBuf,
     },
     TreeCopy(recovery::CopyRequest),
-    CloudImport {
-        chat: i64,
-        folder: PathBuf,
-        paths: Vec<String>,
-    },
+    CloudImport(sync::ImportRequest),
     CloudList {
         chat: i64,
         before: Option<i64>,
@@ -168,6 +164,11 @@ enum Request {
         #[serde(default = "default_fresh")]
         fresh: bool,
     },
+    CloudPending {
+        chat: i64,
+        root: i64,
+        id: i64,
+    },
     CloudStage {
         chat: i64,
         id: i64,
@@ -178,6 +179,7 @@ enum Request {
         id: i64,
         version: String,
         path: PathBuf,
+        resend: Option<String>,
     },
     CloudRelease {
         chat: i64,
@@ -456,11 +458,12 @@ impl Request {
             | Self::ReconnectFolder { chat, .. }
             | Self::FolderStatus { chat, .. }
             | Self::ReviewFolder { chat, .. }
-            | Self::CloudImport { chat, .. }
+            | Self::CloudImport(sync::ImportRequest { chat, .. })
             | Self::CloudList { chat, .. }
             | Self::History { chat, .. }
             | Self::RestoreVersion { chat, .. }
             | Self::CloudGet { chat, .. }
+            | Self::CloudPending { chat, .. }
             | Self::CloudStage { chat, .. }
             | Self::CloudPut { chat, .. }
             | Self::CloudRelease { chat, .. }
@@ -496,7 +499,7 @@ impl Request {
                     | Self::RestoreVersion { .. }
                     | Self::CloudStage { .. }
                     | Self::CloudPut { .. }
-                    | Self::CloudImport { .. }
+                    | Self::CloudImport(_)
                     | Self::ShadowUpload { .. }
                     | Self::ShadowPlan { .. }
                     | Self::ReconnectFolder { .. }
@@ -579,16 +582,31 @@ impl Library {
             Request::CloudGet {
                 id, version, fresh, ..
             } => self.cloud.get(session, profile.path(), id, &version, fresh),
+            Request::CloudPending { root, id, .. } => {
+                let pending = cloud::pending(session, profile.path(), root, id)?;
+                Ok(json!({"ok":true,"pending":pending}))
+            }
             Request::CloudStage { id, version, .. } => {
                 self.cloud.stage(session, profile.path(), id, &version)
             }
             Request::CloudPut {
-                id, version, path, ..
+                id,
+                version,
+                path,
+                resend,
+                ..
             } => {
-                let (response, file) =
-                    self.cloud
-                        .put(session, profile.path(), id, &version, &path)?;
-                self.seen.insert(file.id, file);
+                let (response, file) = self.cloud.submit(
+                    session,
+                    profile.path(),
+                    id,
+                    &version,
+                    &path,
+                    resend.as_deref(),
+                )?;
+                if let Some(file) = file {
+                    self.seen.insert(file.id, file);
+                }
                 Ok(response)
             }
             Request::CloudRelease { path, .. } => self.cloud.release(&path),
@@ -825,19 +843,9 @@ impl Library {
                 self.seen.values(),
                 |f| session.drive_receipt(f),
             ),
-            Request::CloudImport {
-                chat,
-                folder,
-                paths,
-            } => sync::import(
-                session,
-                profile.path(),
-                chat,
-                &folder,
-                paths,
-                &mut self.seen,
-                report,
-            ),
+            Request::CloudImport(request) => {
+                sync::import(session, profile.path(), request, &mut self.seen, report)
+            }
             Request::ShadowPlan {
                 chat,
                 folder,

@@ -175,6 +175,11 @@ internal sealed record WaitingFile(long Chat,string Root,string Identity,string 
     internal bool ShouldOffer(DateTimeOffset now)=>CanSnapshot && !Offered && now-Since>=TimeSpan.FromMinutes(5);
     [System.Text.Json.Serialization.JsonIgnore] internal int Delay {get;init;}
 
+    // Probe scheduling may advance while a user is answering. Only the
+    // same wait, file, rules and requested action can inherit that answer.
+    internal bool SameQuestion(WaitingFile? current)=>current!=null &&
+        this==(current with {NextProbe=NextProbe,Delay=Delay});
+
     internal WaitingFile Later(DateTimeOffset now,int minimum=3)
     {
         int seconds=Math.Clamp(Delay*2,minimum,60);

@@ -9,9 +9,17 @@ internal sealed class ProviderTest(string temp) : ICloudStore
     private byte[] content="hello"u8.ToArray();
     private bool corrupt,unavailable;
     private int uploads,downloads,imports,lists;
-    public Task<CloudImports> Import(string folder,string[] paths,CancellationToken cancel,Action<SyncUpdate> progress)
+    private string? importTicket;
+    public Task<CloudImports> Import(string folder,string[] paths,CancellationToken cancel,Action<SyncUpdate> progress,bool repair=false,ResendChoice? resend=null)
     {
         if(paths.Length!=1 || paths[0]!=parent+"/"+head.Name) throw new Exception("unexpected import");
+        if(importTicket!=null)
+        {
+            if(resend==null) return Task.FromResult(new CloudImports([],0,Issues:[new(paths[0],"pending",repair?importTicket:null)]));
+            if(!repair || resend.Relative!=paths[0] || resend.Ticket!=importTicket)
+                throw new Exception("unexpected import approval");
+            importTicket=null;
+        }
         progress(new SyncUpdate(paths[0],"sending"));
         imports++;
         return Task.FromResult(new CloudImports([new(paths[0],head)],0));
@@ -39,9 +47,20 @@ internal sealed class ProviderTest(string temp) : ICloudStore
         finally { File.Delete(path); }
     }
 
-    public async Task<CloudDoc> Write(CloudDoc doc,Func<string,Task> produce,CancellationToken token)
+    public Task<bool> Pending(CloudDoc doc,CancellationToken token)=>Task.FromResult(doc!=head || pendingTicket!=null);
+    private string? pendingTicket;
+    private CloudDoc? recoveredBase;
+    public async Task<CloudWrite> Write(CloudDoc doc,Func<string,Task> produce,CancellationToken token,string? resend=null)
     {
+        if(doc==recoveredBase)
+        {
+            recoveredBase=null;
+            return new(head,true);
+        }
         if(head!=doc) throw new InvalidDataException();
+        if(pendingTicket!=null && resend==null) throw new UnconfirmedUpload(new(doc.Name,pendingTicket),doc);
+        if(resend!=pendingTicket) throw new InvalidDataException();
+        pendingTicket=null;
         string stage=Path.Combine(temp,"stage");
         await produce(stage);
         content=File.ReadAllBytes(stage);
@@ -50,7 +69,7 @@ internal sealed class ProviderTest(string temp) : ICloudStore
         uploads++;
         head=doc with { Id=doc.Id+1, Parent=doc.Id, Version="V"+uploads, Size=content.Length, Digest=new string('b',64) };
         if(afterSend!=null) await afterSend();
-        return head;
+        return new(head);
     }
 
 #if WINDOWS
@@ -492,6 +511,135 @@ internal sealed class ProviderTest(string temp) : ICloudStore
         finally { CloudNative.Check(CloudNative.CfUnregisterSyncRoot(root)); temp.Delete(true); }
     }
 
+    private static async Task ReceiptRecovery()
+    {
+        var temp=Directory.CreateTempSubdirectory("tfs-receipt-");
+        string root=temp.CreateSubdirectory("root").FullName;
+        var fake=new ProviderTest(temp.FullName);
+        var file=Path.Combine(root,fake.head.Name);
+        try
+        {
+            using var provider=new CloudFolder(root,temp.FullName,"receipt",fake,1000,Console.WriteLine);
+            await provider.Refresh();
+            if(await File.ReadAllTextAsync(file)!="hello") throw new Exception("missing initial cloud file");
+            var verified=new List<long>();
+            provider.VersionVerified+=entry=>verified.Add(entry.Doc.Id);
+            // The first upload survived, but its response did not. The
+            // placeholder still has the first id and contains a newer edit.
+            fake.recoveredBase=fake.head;
+            fake.content="first edit"u8.ToArray();
+            fake.head=fake.head with{Id=3,Parent=2,Version="V1",Size=fake.content.Length,Digest=new string('a',64)};
+            fake.uploads=1;
+            File.WriteAllText(file,"second edit");
+            await provider.Scan();
+            if(fake.uploads!=2 || fake.head.Parent!=3 || !verified.SequenceEqual([3L,4L]) ||
+                File.ReadAllText(file)!="second edit" || !fake.content.SequenceEqual("second edit"u8.ToArray()) ||
+                !CloudNative.Inspect(file).InSync) throw new Exception("late receipt failed to rebase the local edit");
+            // If the bytes were reverted, an outstanding send must still be
+            // checked. A manual choice, not a watcher, authorizes the retry.
+            fake.pendingTicket=new string('b',64);
+            File.WriteAllText(file,"temporary edit");
+            File.WriteAllText(file,"second edit");
+            UnconfirmedUpload pending;
+            try { await provider.Scan(); throw new Exception("lost pending edit on revert"); }
+            catch(UnconfirmedUpload e) { pending=e; }
+            if(pending.Doc!=fake.head || pending.Choice.Relative!=fake.head.Name || fake.uploads!=2 ||
+                CloudNative.Inspect(file).InSync) throw new Exception("pending upload marked clean");
+            if(await provider.Scan(automatic:true)!=0 || fake.uploads!=2) throw new Exception("automatic repost");
+            try { await provider.Scan(automatic:true,resend:pending); throw new Exception("background consent accepted"); }
+            catch(InvalidDataException) {}
+            await provider.Scan(resend:pending);
+            await provider.Scan();
+            if(fake.uploads!=3 || !CloudNative.Inspect(file).InSync) throw new Exception("explicit retry did not settle once");
+            try { await provider.Scan(resend:pending); throw new Exception("stale consent reused"); }
+            catch(InvalidOperationException) {}
+            await provider.StopAsync();
+            Console.WriteLine("Passed: earlier cloud receipt, next edit, local revert, one explicit retry and replay rejection.");
+        }
+        finally
+        {
+            if(CloudNative.Owns(root,"receipt")==true) CloudNative.Check(CloudNative.CfUnregisterSyncRoot(root));
+            temp.Delete(true);
+        }
+    }
+
+    private static async Task ImportRecovery()
+    {
+        var temp=Directory.CreateTempSubdirectory("tfs-import-retry-");
+        var root=temp.CreateSubdirectory("root").FullName;
+        var fake=new ProviderTest(temp.FullName){importTicket=new string('d',64)};
+        var file=Path.Combine(Directory.CreateDirectory(Path.Combine(root,fake.parent)).FullName,fake.head.Name);
+        File.WriteAllBytes(file,fake.content);
+        try
+        {
+            using var provider=new CloudFolder(root,temp.FullName,"import-retry",fake,1000,_=>{},true);
+            if(await provider.Scan(automatic:true)!=0 || fake.imports!=0) throw new Exception("unexpected automatic resend");
+            UnconfirmedUpload pending;
+            try { await provider.Scan(); throw new Exception("no approval offered for import"); }
+            catch(UnconfirmedUpload e) { pending=e; }
+            if(pending.Doc!=null || pending.Choice.Relative!=fake.parent+"/"+fake.head.Name || pending.OtherFailures)
+                throw new Exception("incorrect choice for import");
+            using(var held=File.Open(file,FileMode.Open,FileAccess.ReadWrite,FileShare.None))
+            {
+                try { await provider.Scan(resend:pending); throw new Exception("busy import reported success"); }
+                catch(InvalidOperationException) {}
+            }
+            if(fake.imports!=0 || await provider.Scan(resend:pending)!=1 || fake.imports!=1 ||
+                !CloudNative.Inspect(file).InSync || await File.ReadAllTextAsync(file)!="hello")
+                throw new Exception("approved cloud import was not verified");
+            try { await provider.Scan(resend:pending); throw new Exception("import consent reused"); }
+            catch(InvalidOperationException) {}
+            await provider.StopAsync();
+            Console.WriteLine("Passed: unconfirmed import, busy file, explicit retry, verified read and no replay.");
+        }
+        finally
+        {
+            if(CloudNative.Owns(root,"import-retry")==true) CloudNative.Check(CloudNative.CfUnregisterSyncRoot(root));
+            temp.Delete(true);
+        }
+    }
+
+    private static async Task RenamedEdit()
+    {
+        var temp=Directory.CreateTempSubdirectory("tfs-rename-edit-");
+        var root=temp.CreateSubdirectory("root").FullName;
+        var fake=new ProviderTest(temp.FullName);
+        string file=Path.Combine(Directory.CreateDirectory(Path.Combine(root,fake.parent)).FullName,fake.head.Name);
+        string moved=Path.Combine(root,"changed.txt");
+        File.WriteAllBytes(file,fake.content);
+        try
+        {
+            using var folder=new CloudFolder(root,temp.FullName,"rename-edit",fake,1000,Console.WriteLine,true);
+            await folder.Scan();
+            if(await File.ReadAllTextAsync(file)!="hello") throw new Exception("missing selected file");
+            var notifications=new List<CloudFolder.Rename>();
+            folder.RenameFound+=notifications.Add;
+            File.Move(file,moved);
+            // FileMode.Create can replace a placeholder with an ordinary
+            // file. The regression is the in-place editor retaining its id.
+            var identity=CloudNative.Inspect(moved).Identity;
+            using(var edit=File.Open(moved,FileMode.Open,FileAccess.Write,FileShare.None)) edit.Write("updated"u8);
+            if(identity==null || CloudNative.Inspect(moved).Identity!=identity)
+                throw new Exception("in-place edit lost its Windows placeholder");
+            await folder.Scan();
+            await folder.Scan();
+            if(notifications.Single()!=new CloudFolder.Rename("changed.txt","nested/"+fake.head.Name) ||
+                folder.Renamed==null || fake.uploads!=0 || fake.imports!=1 || File.ReadAllText(moved)!="updated")
+                throw new Exception("edited placeholder silently ignored or imported under new name");
+            File.Move(moved,file);
+            await folder.Scan();
+            if(folder.Renamed!=null || fake.uploads!=1 || File.ReadAllText(file)!="updated" ||
+                !CloudNative.Inspect(file).InSync) throw new Exception("edit did not resume under its approved path");
+            await folder.StopAsync();
+            Console.WriteLine("Passed: renamed hydrated edit warns once, preserves local bytes and resumes under the approved name.");
+        }
+        finally
+        {
+            if(CloudNative.Owns(root,"rename-edit")==true) CloudNative.Check(CloudNative.CfUnregisterSyncRoot(root));
+            temp.Delete(true);
+        }
+    }
+
     private static async Task RenameAndDetach()
     {
         foreach(bool undo in new[]{false,true})
@@ -626,13 +774,24 @@ internal sealed class ProviderTest(string temp) : ICloudStore
         }
     }
 
-    public static async Task Run()
+    // Always drain the parallel timer fixture, including when a different
+    // case fails. Its temporary sync root must be unregistered before exit.
+    public static Task Run()=>
+#if WINDOWS
+        Task.WhenAll(AutomaticEviction(),RunCases());
+#else
+        RunCases();
+#endif
+
+    private static async Task RunCases()
     {
 #if WINDOWS
-        var timerTest=AutomaticEviction();
         await RestoreHistory();
         await LockedIndex();
         await RenameAndDetach();
+        await RenamedEdit();
+        await ReceiptRecovery();
+        await ImportRecovery();
         await BulkPause();
         await Catalog();
         await CatalogUpgrade();
@@ -788,9 +947,6 @@ internal sealed class ProviderTest(string temp) : ICloudStore
                 if(!fake.content.SequenceEqual("automatic"u8.ToArray())) throw new Exception("watcher mismatch");
                 Console.WriteLine("Passed: editor change auto-upload via filesystem notifications.");
                 Console.WriteLine("Passed: cloud folder roundtrip, duplicate names, concurrent edits, corrupt download, restart, no duplicate upload.");
-#if WINDOWS
-                await timerTest;
-#endif
             }
         }
         finally

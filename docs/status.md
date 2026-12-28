@@ -1,8 +1,14 @@
 # NoTFS test results
 
-**28 December 2026 UTC / Windows 11** / [NoTFS 0.9.0](https://github.com/AkumaHacai/NoTelegram-file-sync/releases/tag/v0.9.0) / [Regular channel](https://github.com/AkumaHacai/NoTelegram-file-sync/releases/latest) / [Changes](../CHANGELOG.md). Use disposable files for a first test. Keep an independent backup and recovery keys outside the source folder.
+**28 December 2026 UTC / Windows 11** / [NoTFS 0.9.1](https://github.com/AkumaHacai/NoTelegram-file-sync/releases/tag/v0.9.1) / [Regular channel](https://github.com/AkumaHacai/NoTelegram-file-sync/releases/latest) / [Changes](../CHANGELOG.md). Use disposable files for a first test. Keep an independent backup and recovery keys outside the source folder.
 
 [Getting started](../README.md) / [Руководство для Windows](desktop.md) / [Проверки на русском](#что-проверяли) / [Release checklist](release.md)
+
+## 0.9.1 Windows checks
+
+The x64 release suite passed 369 Rust tests. Fake Telegram histories cover a delivered upload with a lost response, an interrupted local checkpoint, a later edit, missing or conflicting receipts and explicit consent for one retry. These tests use no private chats.
+
+Windows 11 x64 tests used disposable Cloud Files roots on NTFS. They covered reading an online-only file while the provider reports an outage, reading again after reconnect, renaming a file and editing it in place, a locked import and an explicit retry. The Shell tests covered slow shortcut publication, disconnected drives and a replacement directory at the same path. The earlier ARM64 tray limitation still needs a successful check on an interactive ARM64 desktop.
 
 ## 0.9.0 Windows checks
 
@@ -225,6 +231,8 @@ dotnet run --project desktop/tests/AdapterSmoke.csproj -c Release -- --database-
 ```
 
 ## Что проверяли
+
+**[Версия 0.9.1](#091-windows-checks).** На Windows 11 x64 прошли 369 тестов Rust. Отправки с потерей ответа и повторную правку проверяли на имитации Telegram. На временных папках NTFS проверили чтение через Проводник после отключения сети в тестовом провайдере, повторное подключение, переименование и повтор для занятого файла. В тестах ярлыков проверили блокировку, отключение диска и замену папки.
 
 **[Версия 0.7.6](https://github.com/AkumaHacai/NoTelegram-file-sync/releases/tag/v0.7.6).** На [проверенном кандидате](#076-candidate-checks) прошли 316 обычных и 5 дополнительных тестов Rust. Исправлен сбой создания ярлыка при краткой блокировке файла. На x64 и ARM64 проверены установка, обновления с 0.7.5 и pre.4, сверка с ZIP и удаление. В 16 тестах тем ответы Telegram имитировали. [Проверка доставки, восстановления и границ удаления в тестовой группе](technical-plan.md#076) отложена. Её результат в число пройденных проверок не входит.
 

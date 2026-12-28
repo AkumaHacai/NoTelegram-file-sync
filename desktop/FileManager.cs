@@ -63,8 +63,9 @@ public sealed partial class MainWindow
 
     private void ShowFolderHint()
     {
-        SectionHint.Visibility=VisibleIf(_showTips && !_compact);
-        ToolTipService.SetToolTip(FileCount,_showTips && _compact ? SectionHint.Text : null);
+        bool visible=_showTips && !string.IsNullOrEmpty(SectionHint.Text);
+        SectionHint.Visibility=VisibleIf(visible && !_compact);
+        ToolTipService.SetToolTip(FileCount,visible && _compact ? SectionHint.Text : null);
     }
 
     private void UpdateFolderHint()
@@ -74,9 +75,9 @@ public sealed partial class MainWindow
             var item=new ScheduleItem(_destination,path,_syncRules.GetValueOrDefault(_destination.Id));
             SectionHint.Text=AttachedBackup(item) is {} full ? BackupStatus(full) : DriveClient.Display(path);
         }
-        else SectionHint.Text=T(_backupsOnly ? "Выберите копию и нажмите «Восстановить»." :
-            _comparisonFolder!=null && _folder==null ? "Сравнение с открытым чатом. Файлы не отправляются." :
-            _space!=null ? "Файлы скачиваются при открытии." : "Синхронизация оставляет файлы на ПК.");
+        else SectionHint.Text=_backupsOnly ? T("Выберите копию и нажмите «Восстановить».") :
+            _comparisonFolder!=null ? T("Сравнение с открытым чатом. Файлы не отправляются.") :
+            _space!=null ? T("Файлы скачиваются при открытии.") : "";
         ShowFolderHint();
     }
 

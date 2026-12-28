@@ -131,13 +131,20 @@ jobs:
             if (!$older) { throw 'No previous stable release found' }
             . ./tools/msi-version.ps1
             $candidate = [version](Get-NoTFSMsiVersion $version $project.VersionSuffix)
-            $pattern = '^v' + [regex]::Escape($version) + '-(pre\.[1-9][0-9]?)$'
-            $preview = $releases | Where-Object {
-              $_.isPrerelease -and $_.tagName -cmatch $pattern -and
-              [version](Get-NoTFSMsiVersion $version $Matches[1]) -lt $candidate
-            } | Sort-Object { [int]$_.tagName.Split('.')[-1] } -Descending | Select-Object -First 1
+            # Stable patch releases may not have their own preview.
+            # Exercise the last public preview of the preceding stable, too.
+            $bases = @($version)
+            if (!$project.VersionSuffix) { $bases += $older.Substring(1) }
+            foreach ($base in $bases) {
+              $pattern = '^v' + [regex]::Escape($base) + '-(pre\.[1-9][0-9]?)$'
+              $preview = $releases | Where-Object {
+                $_.isPrerelease -and $_.tagName -cmatch $pattern -and
+                [version](Get-NoTFSMsiVersion $base $Matches[1]) -lt $candidate
+              } | Sort-Object { [int]$_.tagName.Split('.')[-1] } -Descending | Select-Object -First 1
+              if ($preview) { break }
+            }
             if ($preview) {
-              Save-NoTFSRelease $preview.tagName preview $version
+              Save-NoTFSRelease $preview.tagName preview $base
               "EXPECTED_PREVIEW=$($preview.tagName)" >> $env:GITHUB_ENV
             } elseif ($project.VersionSuffix -and $project.VersionSuffix -ne 'pre.1' -and
                       !($version -eq '0.8.0' -and $env:RESTORE_PREVIEW -eq 'true')) {
@@ -268,12 +275,17 @@ jobs:
             $store = Join-Path $env:RUNNER_TEMP "NoTFS-$kind-settings"
             dotnet run --project tools/upgrade/Upgrade.csproj -c Release -- seed $app $store $previewVersion
             if ($LASTEXITCODE) { throw 'Could not seed the preview profile' }
+            $env:NOTFS_UPGRADE_SOURCE = $kind
+            dotnet run --project desktop/tests/AdapterSmoke.csproj -c Release --no-build -- --explorer-installed upgrade-start
+            if ($LASTEXITCODE) { throw "Could not prepare Explorer for $source" }
             Invoke-NoTFSInstaller i $msi
             try {
               Confirm-NoTFSApp $app
               if ((Get-NoTFSProductCode) -eq $previewCode) { throw 'Preview registration was not replaced' }
               dotnet run --project tools/upgrade/Upgrade.csproj -c Release --no-build -- check $app $store $newVersion $previewVersion
               if ($LASTEXITCODE) { throw 'Upgrade changed the preview profile' }
+              dotnet run --project desktop/tests/AdapterSmoke.csproj -c Release --no-build -- --explorer-installed upgrade-check
+              if ($LASTEXITCODE) { throw "Explorer integration failed after $source" }
               Write-Host "PASS $source upgrade on $env:ARCH"
             } finally { Invoke-NoTFSInstaller x }
             if (Test-Path "$app\TfsDesktop.exe") { throw 'Preview upgrade uninstall failed' }

@@ -23,7 +23,7 @@ public sealed partial class MainWindow
         ShowFileSummary();
         SelectedFileName.Text = file==null ? "" : _compact ? T("Выбран 1 файл") : file.DisplayName;
         bool restricted=file is {LocalOnly:false,Restricted:true} && !backup;
-        SaveButton.Content=T(_compact ? "Сохранить" : "Скачать");
+        SaveButton.Content=T("Скачать");
         SaveButton.Visibility = VisibleIf(!backup && !restricted && file?.LocalOnly!=true);
         SaveButton.IsEnabled = !_busy && !backup && file != null;
         OpenButton.IsEnabled = !_busy && file != null;

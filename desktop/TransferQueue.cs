@@ -94,11 +94,11 @@ internal sealed class TransferQueue
         Paused=paused;
         Offline=offline;
         Update();
-        if(!Blocked)
-        {
+        // A paused Explorer read can resume into an offline session.
+        // Wake it to report failure to Windows. Uploads stay queued.
+        if(!Paused)
             foreach(var ready in providers.Values.ToArray()) ready.TrySetResult();
-            if(!pumping) _=Pump();
-        }
+        if(!Blocked && !pumping) _=Pump();
     }
 
     internal void Stop()
@@ -126,10 +126,12 @@ internal sealed class TransferQueue
     // action. They join the same pipe semaphore without waiting on the UI pump.
     private readonly Dictionary<TransferJob,TaskCompletionSource> providers=[];
 
-    internal async Task<TransferJob> AdmitProvider(long chat,string label,string title,CancellationToken cancel)
+    internal async Task<TransferJob> AdmitProvider(long chat,string label,string title,CancellationToken cancel,bool reading=false)
     {
         cancel.ThrowIfCancellationRequested();
         if(Stopping) throw new OperationCanceledException();
+        const string noNetwork="Нет подключения к Telegram";
+        if(reading && Offline && !Paused) throw new InvalidOperationException(noNetwork);
         if(!Blocked) return Observe(chat,label,title);
         var job=new TransferJob(chat,label,title,Update);
         jobs.Add(job);
@@ -139,6 +141,11 @@ internal sealed class TransferQueue
         {
             while(Blocked && !Stopping)
             {
+                if(reading && Offline && !Paused)
+                {
+                    job.Finish(TransferState.Failed,noNetwork);
+                    throw new InvalidOperationException(noNetwork);
+                }
                 var ready=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
                 providers[job]=ready;
                 await ready.Task.WaitAsync(linked.Token);

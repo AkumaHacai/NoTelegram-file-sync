@@ -24,23 +24,36 @@ internal sealed record CloudDoc(long Id,string Name,long Size,long Date,string V
 internal record CloudPage(List<CloudDoc> Files,long? Next);
 internal sealed record CloudAddition(string Relative,CloudDoc Doc);
 internal sealed record CloudImports(List<CloudAddition> Files,int Conflicts,string[]? Busy=null,SyncIssue[]? Issues=null);
+internal sealed record CloudWrite(CloudDoc Doc,bool Earlier=false);
+internal sealed class UnconfirmedUpload(ResendChoice choice,CloudDoc? doc=null)
+    : InvalidOperationException("Telegram не подтвердил отправку. При повторе NoTFS сначала сверит сообщения.")
+{
+    internal ResendChoice Choice {get;}=choice;
+    internal CloudDoc? Doc {get;}=doc;
+    internal bool OtherFailures {get;set;}
+}
 internal interface ICloudStore
 {
-    Task<CloudImports> Import(string folder,string[] paths,CancellationToken cancel,Action<SyncUpdate> progress);
+    Task<CloudImports> Import(string folder,string[] paths,CancellationToken cancel,Action<SyncUpdate> progress,bool repair=false,ResendChoice? resend=null);
     Task<CloudPage> List(long? before);
     Task Read(CloudDoc doc,Func<string,Task> consume,CancellationToken cancel,bool fresh=true);
-    Task<CloudDoc> Write(CloudDoc doc,Func<string,Task> produce,CancellationToken cancel);
+    Task<bool> Pending(CloudDoc doc,CancellationToken cancel);
+    Task<CloudWrite> Write(CloudDoc doc,Func<string,Task> produce,CancellationToken cancel,string? resend=null);
 }
 
 internal sealed partial class DriveClient
 {
     internal sealed class CloudStore(DriveClient owner,long chat,bool test) : ICloudStore
     {
-        public Task<CloudImports> Import(string folder,string[] paths,CancellationToken cancel,Action<SyncUpdate> progress) =>
+        public Task<CloudImports> Import(string folder,string[] paths,CancellationToken cancel,Action<SyncUpdate> progress,bool repair=false,ResendChoice? resend=null) =>
             owner.Provider(chat,paths.FirstOrDefault()??"",true,cancel,async ()=>
         {
-            var result=await owner.RequestAsync(new {op="cloudimport",folder,chat,paths},cancel,progress);
-            return result.Deserialize<CloudImports>(Json) ?? throw new InvalidDataException();
+            if(resend!=null && (!resend.Valid || !repair || paths.Length!=1 || paths[0]!=resend.Relative)) throw new InvalidDataException();
+            var result=await owner.RequestAsync(new {op="cloudimport",folder,chat,paths,repair,resend},cancel,progress);
+            var batch=result.Deserialize<CloudImports>(Json) ?? throw new InvalidDataException();
+            if(batch.Issues?.Any(i=>i is not {Valid:true} || !paths.Contains(i.Relative,StringComparer.Ordinal))==true)
+                throw new InvalidDataException();
+            return batch;
         });
 
         public async Task<CloudPage> List(long? before)
@@ -88,7 +101,10 @@ internal sealed partial class DriveClient
             finally { await owner.RequestAsync(new {op="cloudrelease",chat,path},cleanup:true); }
         });
 
-        public Task<CloudDoc> Write(CloudDoc doc,Func<string,Task> produce,CancellationToken cancel) =>
+        public async Task<bool> Pending(CloudDoc doc,CancellationToken cancel) =>
+            (await owner.RequestAsync(new {op="cloudpending",chat,root=doc.Root,id=doc.Id},cancel)).GetProperty("pending").GetBoolean();
+
+        public Task<CloudWrite> Write(CloudDoc doc,Func<string,Task> produce,CancellationToken cancel,string? resend=null) =>
             owner.Provider(chat,doc.Name,true,cancel,async ()=>
         {
             var result=await owner.RequestAsync(new {op="cloudstage",chat,id=doc.Id,version=doc.Version},cancel);
@@ -98,10 +114,18 @@ internal sealed partial class DriveClient
                 CheckLease(path,doc);
                 cancel.ThrowIfCancellationRequested();
                 await produce(path);
-                var sent=Document(await owner.RequestAsync(new {op="cloudput",chat,id=doc.Id,version=doc.Version,path},cancel));
-                if(sent.Name!=doc.Name || sent.Root!=doc.Root || sent.Parent!=doc.Id || sent.Size!=new FileInfo(path).Length)
+                var response=await owner.RequestAsync(new {op="cloudput",chat,id=doc.Id,version=doc.Version,path,resend},cancel);
+                if(response.TryGetProperty("unconfirmed",out var token))
+                {
+                    var choice=new ResendChoice(doc.Name,token.GetString()??"");
+                    if(!choice.Valid || resend!=null || response.TryGetProperty("file",out _)) throw new InvalidDataException();
+                    throw new UnconfirmedUpload(choice,doc);
+                }
+                var sent=Document(response);
+                bool earlier=response.TryGetProperty("earlier",out var prior) && prior.GetBoolean();
+                if(sent.Name!=doc.Name || sent.Root!=doc.Root || sent.Parent!=doc.Id || !earlier && sent.Size!=new FileInfo(path).Length)
                     throw new InvalidDataException();
-                return sent;
+                return new CloudWrite(sent,earlier);
             }
             finally { await owner.RequestAsync(new {op="cloudrelease",chat,path},cleanup:true); }
         });

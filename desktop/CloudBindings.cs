@@ -8,7 +8,7 @@ namespace TfsDesktop;
 // its encrypted permission separately, discoverable only after authentication.
 internal sealed class CloudBindings(string directory,bool test)
 {
-    internal sealed record Binding(string Profile,long Chat,string Root,bool Selected,Binding[]? Others=null,int FreeMinutes=0)
+    internal sealed record Binding(string Profile,long Chat,string Root,bool Selected,Binding[]? Others=null,int FreeMinutes=0,string? Identity=null)
     {
         internal IEnumerable<Binding> All()
         {
@@ -51,7 +51,8 @@ internal sealed class CloudBindings(string directory,bool test)
         var value=JsonSerializer.Deserialize<Binding>(decoded.ToArray()) ?? throw new InvalidDataException();
         if(value.Profile is not {Length:16} || !value.Profile.All(char.IsAsciiHexDigit) ||
             value.All().Any(b=>b==null || b.Others!=null || b.Profile!=value.Profile ||
-                b.Chat>0 || !FileAutomation.ValidInterval(b.FreeMinutes) || string.IsNullOrEmpty(b.Root) || !Path.IsPathFullyQualified(b.Root)) ||
+                b.Chat>0 || !FileAutomation.ValidInterval(b.FreeMinutes) || string.IsNullOrEmpty(b.Root) || !Path.IsPathFullyQualified(b.Root) ||
+                b.Identity is {} identity && (identity.Length!=40 || !identity.All(char.IsAsciiHexDigit))) ||
             value.All().DistinctBy(b=>b.Chat).Count()!=value.All().Count())
             throw new InvalidDataException();
         return value;

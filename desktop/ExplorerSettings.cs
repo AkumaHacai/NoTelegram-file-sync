@@ -115,7 +115,9 @@ public sealed partial class MainWindow
             if(!_folders.ContainsKey(rule.Target.Id)) yield return new(rule.Source,rule.Identity);
         foreach(var rule in _rules)
             if(rule.Recurring && rule.Database==null) yield return new(rule.Source,rule.Identity);
-        foreach(var folder in _spaces.Values) yield return new(folder.Root);
+        foreach(var folder in _spaces.Values) yield return new(folder.Root,folder.RootId);
+        foreach(var b in _pendingSpaces.Values)
+            if(b.Selected && b.Identity!=null) yield return new(b.Root,b.Identity);
         foreach(var tree in _trees.Values) yield return new(tree.Root);
     }
 

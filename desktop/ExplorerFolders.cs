@@ -181,6 +181,9 @@ internal static class ExplorerFolders
         throw new InvalidDataException(Stale);
     }
 
+    private static bool StagingName(string name)=>name.Length==39 &&
+        name.StartsWith(".NoTFS-",StringComparison.OrdinalIgnoreCase) && Guid.TryParseExact(name.AsSpan(7),"N",out _);
+
     internal static bool Update(string root,IEnumerable<ExplorerSource> sources,Action<string>? notify=null)
     {
         root=Path.TrimEndingDirectorySeparator(Path.GetFullPath(root));
@@ -191,6 +194,8 @@ internal static class ExplorerFolders
         if(File.GetAttributes(root).HasFlag(FileAttributes.ReparsePoint) || !Same.Equals(CloudNative.FinalPath(pin),root))
             throw new IOException(Problem);
         var pending=new Dictionary<string,(string Path,string Identity)>();
+        var offline=new HashSet<string>();
+        var staged=new Dictionary<string,(string Path,string Owner)>();
         bool changed=false,failed=false;
         foreach(var entry in entries)
         {
@@ -206,22 +211,38 @@ internal static class ExplorerFolders
                    entry.Identity!=null && entry.Identity!=identity) continue;
                 pending.TryAdd(Id(path,identity),(path,identity));
             }
-            catch(Exception e) when(e is IOException or UnauthorizedAccessException) { failed=true; }
+            catch(IOException e) when(e is DirectoryNotFoundException || (e.HResult&0xffff) is 2 or 3 or 15 or 21 or 55 or 1167)
+            {
+                // A disconnected drive is not a detach. Only keep an existing
+                // alias with this exact path and saved volume/file identity.
+                if(entry.Identity!=null) offline.Add(Id(path,entry.Identity));
+            }
+            catch(Exception e) when(e is IOException or UnauthorizedAccessException)
+            {
+                if(entry.Identity!=null) offline.Add(Id(path,entry.Identity));
+                failed=true;
+            }
         }
 
         // Real chat catalogs, TFS Cloud and Recovery are already physical
         // children. Never walk into them or read their placeholders.
         var unreadable=new HashSet<string>(Same);
-        foreach(var item in new DirectoryInfo(root).EnumerateDirectories())
+        // Process final names before remnants from an interrupted publish.
+        foreach(var item in new DirectoryInfo(root).EnumerateDirectories().OrderBy(i=>StagingName(i.Name)))
         {
             try
             {
                 if(!CanBeShortcut(item) || !File.Exists(Path.Combine(item.FullName,Meta))) continue;
                 using(var child=CloudNative.LockRoot(item.FullName))
                 {
+                    string owner=CloudNative.RootIdentity(child);
                     if(!Same.Equals(CloudNative.FinalPath(child),item.FullName) ||
-                        ReadOwner(item.FullName,CloudNative.RootIdentity(child)) is not {} shortcut) continue;
-                    if(shortcut.HasLink && pending.Remove(shortcut.Id))
+                        ReadOwner(item.FullName,owner) is not {} shortcut) continue;
+                    if(offline.Contains(shortcut.Id)) continue;
+                    if(shortcut.HasLink && StagingName(item.Name) && pending.TryGetValue(shortcut.Id,out var source) &&
+                        !Same.Equals(item.Name,Path.GetFileName(source.Path)) && staged.TryAdd(shortcut.Id,(item.FullName,owner)))
+                        continue;
+                    if(shortcut.HasLink && !staged.ContainsKey(shortcut.Id) && pending.Remove(shortcut.Id))
                     {
                         if(!item.Attributes.HasFlag(FileAttributes.ReadOnly))
                         {
@@ -265,7 +286,8 @@ internal static class ExplorerFolders
                     if(n>128) throw new IOException();
                     label=n==1 ? $"{leaf} (NoTFS)" : $"{leaf} (NoTFS {n})";
                 }
-                Create(root,label,entry.Path,id);
+                if(staged.TryGetValue(id,out var prior)) Publish(prior.Path,Path.Combine(root,label),prior.Owner);
+                else Create(root,label,entry.Path,id);
                 changed=true;
             }
             catch(Exception e) when(e is IOException or UnauthorizedAccessException or COMException or InvalidDataException)

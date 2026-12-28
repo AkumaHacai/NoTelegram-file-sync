@@ -385,7 +385,7 @@ public sealed partial class MainWindow : Window
                 {
                     var target=_targets.FirstOrDefault(t=>t.Id==chat);
                     ready.SetResult(_transfers.AdmitProvider(chat,target==null?CurrentChatLabel(chat):TargetLabel(target),
-                        WithName(sending?"Отправляется":"Скачать",DriveClient.Display(name)),cancel));
+                        WithName(sending?"Отправляется":"Скачать",DriveClient.Display(name)),cancel,reading:!sending));
                 })) ready.SetCanceled();
                 return ready.Task.Unwrap();
             };
@@ -950,6 +950,7 @@ public sealed partial class MainWindow : Window
         await RefreshExplorerFolders(force:true,clear:true);
         StopSync(all:true);
         _pendingSpaces.Clear();
+        _spaceStoreUnavailable=false;
         bool confirmed=true;
         try { await Client.LogoutAsync(); }
         catch { confirmed=false; }

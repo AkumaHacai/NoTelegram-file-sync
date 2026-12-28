@@ -75,7 +75,7 @@ public sealed partial class MainWindow
         {
             if(_spaces.GetValueOrDefault(chat)!=folder) throw new InvalidOperationException(AccessChanged);
             int minutes=SelectedMinutes(free);
-            await SettingsStore.Folders(Test).Put(new(Profile,chat,folder.Root,folder.SelectedFolder,FreeMinutes:minutes));
+            await SettingsStore.Folders(Test).Put(new(Profile,chat,folder.Root,folder.SelectedFolder,FreeMinutes:minutes,Identity:folder.RootId));
             folder.SetFreeInterval(minutes);
             ForgetBusy(chat,freeOnly:true);
         }
@@ -160,7 +160,8 @@ public sealed partial class MainWindow
         var remember=new CheckBox();
         if(!_pendingFiles.TryGetValue(file,out var entry) || entry.Action!=BusyAction.Ask) return;
         var id=await Task.Run(entry.LockedIdentity);
-        if(id==null || !StillConnected(file) || _pendingFiles.GetValueOrDefault(file)!=entry || !CanAsk) return;
+        if(id==null || !StillConnected(file) || !entry.SameQuestion(_pendingFiles.GetValueOrDefault(file)) ||
+            !CanAsk || _askingAbout!=null) return;
         var owner=Note("");
         owner.Visibility=Visibility.Collapsed;
         var dialog=BusyDialog(file,remember,owner);
@@ -169,7 +170,7 @@ public sealed partial class MainWindow
             try
             {
                 var names=await Task.Run(()=>FileOwners.Names(entry));
-                if(names.Length==0 || _stopping || _pendingFiles.GetValueOrDefault(file)!=entry) return;
+                if(names.Length==0 || _stopping || !entry.SameQuestion(_pendingFiles.GetValueOrDefault(file))) return;
                 owner.Text=T("Файл используется в {0}",string.Join(", ",names));
                 owner.Visibility=Visibility.Visible;
             }
@@ -180,10 +181,14 @@ public sealed partial class MainWindow
         dialog.CloseButtonClick+=(_,_)=>skipped=true;
         _askingAbout=file;
         ContentDialogResult? answer;
-        try { answer=await AskInForeground(dialog); }
+        var client=_client;
+        try
+        {
+            answer=await AskInForeground(dialog);
+            if(answer==null || id!=await Task.Run(entry.LockedIdentity) || client!=_client || !StillConnected(file) ||
+                !entry.SameQuestion(_pendingFiles.GetValueOrDefault(file)) || _stopping) return;
+        }
         finally { _askingAbout=null; }
-        if(answer==null || id!=await Task.Run(entry.LockedIdentity) || !StillConnected(file) ||
-            _pendingFiles.GetValueOrDefault(file)!=entry || _stopping) return;
         var choice=answer switch {ContentDialogResult.Primary=>BusyAction.Retry,
             ContentDialogResult.Secondary=>BusyAction.Wait,_=>BusyAction.Skip};
         _pendingFiles[file]=entry with {Action=choice,Since=DateTimeOffset.UtcNow,QuestionPending=false,NextProbe=default};

@@ -288,11 +288,34 @@ internal sealed record BackupCheckpoint(string? State,Func<string,Task> Save)
     public override string ToString()=>"Backup checkpoint";
 }
 
-internal sealed record SyncIssue(string Relative,string Reason)
+internal sealed record ResendChoice([property:JsonPropertyName("relative")]string Relative,
+    [property:JsonPropertyName("ticket")]string Ticket)
 {
-    internal bool Valid=>Relative is {Length:>0 and <=32767} && Reason is "read" or "send" or "pending" or "verify" or "download" or "space" or "missing" or "rules" or "denied" or "databaseType" or "server" or "size" or "path";
+    internal bool Valid=>Relative is {Length:>0 and <=32767} && Ticket is {Length:64} && Ticket.All(char.IsAsciiHexDigit);
 }
-internal sealed record SyncResult(int Uploaded, int Downloaded, int Conflicts, int Skipped,string[]? Restricted=null,string? Token=null,string[]? Busy=null,SyncIssue[]? Issues=null,string[]? Revisit=null,string[]? Deferred=null,BackupExclusion[]? Exclusions=null,int ExcludedCount=0,bool RetryConnection=false,bool Unconfirmed=false,string? WarningKey=null);
+internal sealed record SyncIssue(string Relative,string Reason,string? Ticket=null)
+{
+    internal ResendChoice? Choice=>Reason=="pending" && Ticket!=null ? new(Relative,Ticket) : null;
+    internal bool Valid=>(Ticket==null || Choice is {Valid:true}) && Relative is {Length:>0 and <=32767} && Reason is "read" or "send" or "pending" or "verify" or "download" or "space" or "missing" or "rules" or "denied" or "databaseType" or "server" or "size" or "path";
+}
+internal sealed record SyncResult(int Uploaded, int Downloaded, int Conflicts, int Skipped,string[]? Restricted=null,string? Token=null,string[]? Busy=null,SyncIssue[]? Issues=null,string[]? Revisit=null,string[]? Deferred=null,BackupExclusion[]? Exclusions=null,int ExcludedCount=0,bool RetryConnection=false,bool Unconfirmed=false,string? WarningKey=null)
+{
+    // A one-file retry replaces just that issue. Preserve sibling warnings,
+    // busy files and accounting from the completed folder check.
+    internal SyncResult WithRetry(SyncIssue issue,SyncResult next)
+    {
+        if(issue.Choice is not {Valid:true} || Issues?.Contains(issue)!=true || Skipped<1) throw new InvalidDataException();
+        var remaining=Issues.Where(i=>i!=issue).Concat(next.Issues??[]).ToArray();
+        return this with {
+            Uploaded=Uploaded+next.Uploaded,Downloaded=Downloaded+next.Downloaded,
+            Skipped=Skipped-1+next.Skipped,Conflicts=Conflicts+next.Conflicts,
+            Unconfirmed=next.Unconfirmed || next.Skipped>0 || next.Conflicts>0 || remaining.Any(i=>i.Reason=="pending") || Issues.Length>=64 && Unconfirmed && Skipped>Issues.Length,
+            RetryConnection=RetryConnection || next.RetryConnection,Issues=remaining,WarningKey=null,
+            Busy=(Busy??[]).Concat(next.Busy??[]).Distinct().ToArray(),
+            Deferred=(Deferred??[]).Concat(next.Deferred??[]).Distinct().ToArray(),
+            Revisit=(Revisit??[]).Concat(next.Revisit??[]).Distinct().ToArray()};
+    }
+}
 internal sealed record Listing(List<DriveFile> Files, long? Next)
 {
     internal static string CountLabel(int shown,int loaded,bool more) =>
@@ -753,11 +776,12 @@ internal sealed partial class DriveClient : IDisposable
         (await RequestAsync(new { op="comparefolder",folder=SourceRequest(folder,chat,SelectionMode.Compare),chat,paths,rules=(selection??FileRules.Sync).Wire(false) })).Deserialize<Comparison>(Json)
             ?? throw new InvalidDataException();
 
-    internal async Task<SyncResult> SyncAsync(string folder,long chat,Action<SyncUpdate>? progress=null,bool repair=false,string? approval=null,string[]? retry=null,FileRules? selection=null,bool receive=false)
+    internal async Task<SyncResult> SyncAsync(string folder,long chat,Action<SyncUpdate>? progress=null,bool repair=false,string? approval=null,string[]? retry=null,FileRules? selection=null,bool receive=false,ResendChoice? resend=null)
     {
         var rules=(selection??FileRules.Sync).Wire(false);
+        if(resend!=null && (!resend.Valid || !repair || retry!=null || approval!=null || receive)) throw new InvalidDataException();
         receive=receive && chat==0 && retry==null;
-        return ReadSync(await RequestAsync(new {op="sync",folder=SourceRequest(folder,chat,receive:receive),chat,repair,approval,retry,rules,receive},progress:progress ?? (_=>{})));
+        return ReadSync(await RequestAsync(new {op="sync",folder=SourceRequest(folder,chat,receive:receive),chat,repair,approval,retry,rules,receive,resend},progress:progress ?? (_=>{})));
     }
 
     private static SyncResult ReadSync(JsonElement response)

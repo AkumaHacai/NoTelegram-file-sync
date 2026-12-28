@@ -410,6 +410,14 @@ impl Head {
     }
 }
 
+// A local edit can revert to the old bytes while a previous upload is
+// unacknowledged. Do not mark the placeholder clean until it has reconciled.
+pub(super) fn pending(drive: &impl Drive, profile: &Path, root: i64, id: i64) -> Result<bool> {
+    ensure!(root > 0 && id >= root, "{STALE}");
+    let head = Head::load(&head_path(&paths::resolve(profile)?, drive, root))?;
+    Ok(head.intent.is_some() || head.id > id)
+}
+
 fn check_head(drive: &mut impl Drive, file: &DriveFile, rev: &Revision) -> Result<()> {
     if let Some(hash) = rev.previous {
         let previous = drive.info(rev.parent)?;
@@ -424,6 +432,18 @@ fn check_head(drive: &mut impl Drive, file: &DriveFile, rev: &Revision) -> Resul
     }
     let tree = sync::tree_path(file);
     let assert_compatible = |candidate: &DriveFile, chat| -> Result<()> {
+        // A broken or foreign receipt for this series is a conflict, not
+        // evidence that the earlier send failed.
+        if candidate.id > file.id
+            && candidate.name == file.name
+            && candidate
+                .caption
+                .strip_prefix(PREFIX)
+                .and_then(|s| s.split_once(' '))
+                .is_some_and(|(root, _)| root.parse::<i64>() == Ok(rev.root))
+        {
+            ensure!(revision(candidate, chat).is_some(), "{CONFLICT}");
+        }
         if let Some(other) = revision(candidate, chat) {
             if other.root != rev.root {
                 ensure!(
@@ -474,6 +494,24 @@ fn check_head(drive: &mut impl Drive, file: &DriveFile, rev: &Revision) -> Resul
     }
     ensure!(drive.info(file.id)? == *file, "{STALE}");
     Ok(())
+}
+
+fn upload_fingerprint(drive: &impl Drive, name: &str, caption: &str) -> blake3::Hash {
+    let mut fingerprint = blake3::Hasher::new();
+    fingerprint.update(&drive.account().to_le_bytes());
+    fingerprint.update(&drive.chat().to_le_bytes());
+    fingerprint.update(name.as_bytes());
+    fingerprint.update(b"\0");
+    fingerprint.update(caption.as_bytes());
+    fingerprint.finalize()
+}
+
+fn resend_ticket(pending: blake3::Hash, staged: blake3::Hash) -> String {
+    let mut hash = blake3::Hasher::new();
+    hash.update(b"NoTFS cloud retry\0");
+    hash.update(pending.as_bytes());
+    hash.update(staged.as_bytes());
+    hash.finalize().to_string()
 }
 
 struct Lease {
@@ -605,7 +643,21 @@ impl Workspace {
         version: &str,
         path: &Path,
     ) -> Result<(Value, DriveFile)> {
-        let lease = self.leases.get_mut(path).context(BAD_PATH)?;
+        let (response, sent) = self.submit(drive, profile, id, version, path, None)?;
+        ensure!(response["earlier"] != true, "{CONFLICT}");
+        Ok((response, sent.context(CHANGED)?))
+    }
+
+    pub(super) fn submit(
+        &mut self,
+        drive: &mut impl Drive,
+        profile: &Path,
+        id: i64,
+        version: &str,
+        path: &Path,
+        resend: Option<&str>,
+    ) -> Result<(Value, Option<DriveFile>)> {
+        let lease = self.leases.get(path).context(BAD_PATH)?;
         ensure!(
             lease.writable
                 && lease.folder.path().parent() == Some(paths::resolve(profile)?.as_path())
@@ -626,89 +678,142 @@ impl Workspace {
             rev.root,
         );
         let previous = blake3::hash(version.as_bytes());
-        let mut caption = format!("{PREFIX}{} {id} {previous} {digest}", rev.root);
-        if let Some(tree) = sync::tree_path(&file) {
-            caption.push('\n');
-            caption.push_str(tree);
+        let caption_for = |hash: blake3::Hash| {
+            let mut caption = format!("{PREFIX}{} {id} {previous} {hash}", rev.root);
+            if let Some(tree) = sync::tree_path(&file) {
+                caption.push('\n');
+                caption.push_str(tree);
+            }
+            caption
+        };
+        let caption = caption_for(digest);
+        // The command loop holds SessionDir's exclusive profile lock and
+        // processes one request at a time, including restore_version. A
+        // second create-new marker can outlive a power loss and block every
+        // folder. Leave any legacy marker alone.
+        let mut saved = Head::load(&head)?;
+        if let Some(pending) = saved.intent
+            && saved.id < id
+        {
+            // The desktop stored the recovered base and is submitting the
+            // next edit. Do not clear the old intent for an unrelated parent.
+            ensure!(
+                saved.id == rev.parent
+                    && pending == upload_fingerprint(drive, &file.name, &file.caption),
+                "{CONFLICT}"
+            );
+            check_head(drive, &file, &rev)?;
+            let expected = rev.digest.context(CONFLICT)?;
+            let (verify, _lease) = self.allocate(profile, file.clone(), false)?;
+            ensure!(
+                drive.fetch(&file, &verify, true).context(FRESH)? == expected
+                    && verify.metadata()?.len() == file.size
+                    && drive.info(id)? == file,
+                "{FRESH}"
+            );
+            ensure!(Head::load(&head)? == saved, "{CONFLICT}");
+            saved = Head { id, intent: None };
+            saved.save(&head)?;
         }
-        // The account worker serializes requests. Also exclude independent
-        // workers using the same profile across the check and atomic replace.
-        #[cfg(windows)]
-        let _writer = {
-            use std::os::windows::fs::OpenOptionsExt;
-            use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_DELETE_ON_CLOSE;
-            File::options()
-                .write(true)
-                .create_new(true)
-                .share_mode(0)
-                .custom_flags(FILE_FLAG_DELETE_ON_CLOSE)
-                .open(head.with_file_name("cloud-write.lock"))
-                .context(CHANGED)?
-        };
-        #[cfg(not(windows))]
-        let _writer = {
-            let directory = File::open(profile)?;
-            directory.try_lock().context(CHANGED)?;
-            directory
-        };
-        let saved = Head::load(&head)?;
-        let mut fingerprint = blake3::Hasher::new();
-        fingerprint.update(&drive.account().to_le_bytes());
-        fingerprint.update(&drive.chat().to_le_bytes());
-        fingerprint.update(file.name.as_bytes());
-        fingerprint.update(b"\0");
-        fingerprint.update(caption.as_bytes());
+        let current = upload_fingerprint(drive, &file.name, &caption);
         let intent = Head {
             id,
-            intent: Some(fingerprint.finalize()),
+            intent: Some(current),
         };
         let size = reader.metadata()?.len();
-        let sent = if saved.intent.is_some() || saved.id > id {
-            // Recover an ambiguous acknowledgement or a lost IPC reply. A
-            // delayed search index cannot be used as evidence of non-delivery.
-            ensure!(saved.intent.is_none() || saved == intent, "{CONFLICT}");
-            lease.writable = false;
+        let mut retrying = false;
+        if saved.intent.is_some() || saved.id > id {
+            self.leases.get_mut(path).context(BAD_PATH)?.writable = false;
+            ensure!(saved.intent.is_none() || saved.id == id, "{CONFLICT}");
             let history = versions(drive, &file, &rev)?;
             let mut candidates =
                 history.range((std::ops::Bound::Excluded(id), std::ops::Bound::Unbounded));
-            let (_, found) = candidates.next().context(CHANGED)?;
-            ensure!(
-                candidates.next().is_none()
-                    && (saved.intent.is_some() || found.id == saved.id)
-                    && found.caption == caption
-                    && found.size == size
-                    && found.name == file.name,
-                "{CONFLICT}"
-            );
-            let candidate = revision(found, drive.chat()).context(CONFLICT)?;
-            check_head(drive, found, &candidate)?;
-            let (verify, _lease) = self.allocate(profile, found.clone(), false)?;
-            ensure!(
-                drive.fetch(found, &verify, true).context(FRESH)? == digest
-                    && drive.info(found.id)? == *found,
-                "{FRESH}"
-            );
-            found.clone()
-        } else {
+            if let Some((_, found)) = candidates.next() {
+                // A later local edit has a different caption. Match the receipt to
+                // the persisted attempt, never to the most recent local bytes.
+                let candidate = revision(found, drive.chat()).context(CONFLICT)?;
+                let received = candidate.digest.context(CONFLICT)?;
+                let fingerprint = upload_fingerprint(drive, &found.name, &found.caption);
+                ensure!(
+                    candidates.next().is_none()
+                        && found.name == file.name
+                        && candidate.parent == id
+                        && candidate.root == rev.root
+                        && candidate.previous == Some(previous)
+                        && sync::tree_path(found) == sync::tree_path(&file)
+                        && match saved.intent {
+                            Some(pending) => pending == fingerprint,
+                            // Telegram confirmed this exact message before the
+                            // desktop could update its placeholder. The user may
+                            // already have saved newer bytes at the same path.
+                            None => found.id == saved.id && found.caption == caption_for(received),
+                        },
+                    "{CONFLICT}"
+                );
+                let earlier = received != digest;
+                ensure!(
+                    earlier || (found.caption == caption && found.size == size),
+                    "{CONFLICT}"
+                );
+                check_head(drive, found, &candidate)?;
+                let (verify, _lease) = self.allocate(profile, found.clone(), false)?;
+                ensure!(
+                    drive.fetch(found, &verify, true).context(FRESH)? == received
+                        && verify.metadata()?.len() == found.size
+                        && drive.info(found.id)? == *found,
+                    "{FRESH}"
+                );
+                check_head(drive, found, &candidate)?;
+                ensure!(Head::load(&head)? == saved, "{CONFLICT}");
+                // Keep proof of the first write until the desktop has advanced
+                // its placeholder. A crash or failed read-back can replay it.
+                if !earlier {
+                    Head {
+                        id: found.id,
+                        intent: None,
+                    }
+                    .save(&head)?;
+                }
+                let response = json!({"ok":true,"file":metadata(found,&candidate),
+                    "digest":received.to_string(),"earlier":earlier});
+                return Ok((response, Some(found.clone())));
+            }
+            // Search results can lag delivery. Absence is not permission to
+            // post again. Recheck both the saved intent and the new contents
+            // when the user explicitly confirms this exact retry.
+            let pending = saved.intent.context(CHANGED)?;
             check_head(drive, &file, &rev)?;
-            lease.writable = false;
-            let mut marked = false;
-            let result = drive.send(path, &caption, &mut || {
-                ensure!(!marked && Head::load(&head)? == saved, "{CONFLICT}");
-                intent.save(&head)?;
-                marked = true;
-                Ok(())
-            });
-            if marked
-                && let Err(error) = &result
-                && tfs_telegram::SyncStop::refused_submission(error)
-            {
-                // A definite refusal leaves the current document as the base.
-                ensure!(Head::load(&head)? == intent, "{CONFLICT}");
+            let ticket = resend_ticket(pending, current);
+            if resend.is_none() {
+                return Ok((json!({"ok":true,"unconfirmed":ticket}), None));
+            }
+            ensure!(resend == Some(ticket.as_str()), "{CHANGED}");
+            retrying = true;
+        } else {
+            ensure!(resend.is_none(), "{CHANGED}");
+            check_head(drive, &file, &rev)?;
+            self.leases.get_mut(path).context(BAD_PATH)?.writable = false;
+        }
+        let mut marked = false;
+        let result = drive.send(path, &caption, &mut || {
+            ensure!(!marked && Head::load(&head)? == saved, "{CONFLICT}");
+            intent.save(&head)?;
+            marked = true;
+            Ok(())
+        });
+        if marked
+            && let Err(error) = &result
+            && tfs_telegram::SyncStop::refused_submission(error)
+        {
+            // Refusal of the retry says nothing about the initial attempt.
+            ensure!(Head::load(&head)? == intent, "{CONFLICT}");
+            if retrying {
+                saved.save(&head)?;
+            } else {
                 Head { id, intent: None }.save(&head)?;
             }
-            result.context(CHANGED)?
-        };
+        }
+        let sent = result.context(CHANGED)?;
         let updated = revision(&sent, drive.chat()).context(CHANGED)?;
         ensure!(
             sent.caption == caption
@@ -740,7 +845,7 @@ impl Workspace {
         }
         let response =
             json!({"ok":true,"file":metadata(&sent,&updated),"digest":digest.to_string()});
-        Ok((response, sent))
+        Ok((response, Some(sent)))
     }
 
     pub(super) fn release(&mut self, path: &Path) -> Result<Value> {

@@ -5,7 +5,7 @@ namespace TfsDesktop;
 
 public sealed partial class MainWindow
 {
-    private const string HistoryHint="«История версий» доступна по правому клику на файле.";
+    private const string HistoryHint="В NoTFS нажмите файл правой кнопкой и выберите «История версий».";
     private VersionDialog CreateVersionDialog(DriveFile[] versions, HashSet<long> pins, Action savePins) =>
         new(versions, pins, savePins, e => Notify(ErrorMessage(e), InfoBarSeverity.Warning))
         {

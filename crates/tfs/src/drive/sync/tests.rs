@@ -203,6 +203,7 @@ fn application_sources_require_explicit_consent_and_can_only_upload() -> Result<
         0,
         &approved,
         Policy {
+            resend: None,
             receive: false,
             snapshot: None,
             rules: &Rules::SYNC,
@@ -244,6 +245,7 @@ fn saved_requires_opt_in_even_for_repair_and_can_receive_older_pages_later() -> 
             0,
             &root,
             Policy {
+                resend: None,
                 receive,
                 snapshot: None,
                 rules: &Rules::SYNC,
@@ -337,6 +339,7 @@ fn outbound_only_reconciles_a_lost_receipt_without_downloading_other_paths() -> 
             0,
             &root,
             Policy {
+                resend: None,
                 receive: false,
                 snapshot: None,
                 rules: &Rules::SYNC,
@@ -525,6 +528,7 @@ fn bulk_edits_pause_before_any_automatic_upload() -> Result<()> {
         0,
         &root,
         Policy {
+            resend: None,
             receive: true,
             snapshot: None,
             rules: &Rules::SYNC,
@@ -822,6 +826,7 @@ fn busy_files_are_reported_and_retried_without_duplicate_uploads() -> Result<()>
         0,
         &root,
         Policy {
+            resend: None,
             receive: true,
             snapshot: None,
             rules: &Rules::SYNC,
@@ -865,6 +870,7 @@ fn group_repairs_only_confirmed_missing_messages_and_skips_manual_copies() -> Re
             -7,
             &root,
             Policy {
+                resend: None,
                 receive: true,
                 snapshot: None,
                 rules: &Rules::SYNC,
@@ -1028,6 +1034,7 @@ fn cloud_batch_reuses_journal_and_never_pulls_unrelated_messages() -> Result<()>
                 chat,
                 &root,
                 Policy {
+                    resend: None,
                     receive: true,
                     snapshot: None,
                     rules: &Rules::SYNC,
@@ -1072,6 +1079,7 @@ fn cloud_recovers_nested_ambiguous_receipts_and_distinguishes_same_basename() ->
             -7,
             &root,
             Policy {
+                resend: None,
                 receive: true,
                 snapshot: None,
                 rules: &Rules::SYNC,
@@ -1113,6 +1121,7 @@ fn saved_restricted_requires_the_same_revision_and_explicit_consent() -> Result<
             0,
             &root,
             Policy {
+                resend: None,
                 receive: true,
                 snapshot: None,
                 rules: &Rules::SYNC,
@@ -1172,6 +1181,7 @@ fn manual_recheck_hashes_equal_size_and_timestamp() -> Result<()> {
         -7,
         &root,
         Policy {
+            resend: None,
             receive: true,
             snapshot: None,
             rules: &Rules::SYNC,
@@ -1203,6 +1213,7 @@ fn background_group_edit_refuses_newer_message() -> Result<()> {
         -7,
         &root,
         Policy {
+            resend: None,
             receive: true,
             snapshot: None,
             rules: &Rules::SYNC,
@@ -1469,6 +1480,131 @@ fn timeout_after_upload_records_a_retry_and_reconciles_without_resending() -> Re
         assert_eq!(next["uploaded"], 0);
         assert_eq!(next["skipped"], 0);
         assert_eq!(drive.messages.len(), 1);
+    }
+    Ok(())
+}
+
+fn manual_retry(
+    drive: &mut Fake,
+    profile: &Path,
+    root: &Path,
+    resend: Option<&Resend>,
+    imports: Option<&mut BTreeMap<String, i64>>,
+) -> Result<Value> {
+    let chat = drive.chat;
+    run_progress(
+        drive,
+        profile,
+        41,
+        chat,
+        root,
+        Policy {
+            receive: false,
+            snapshot: None,
+            rules: &Rules::SYNC,
+            limit: 100,
+            repair: true,
+            retry: None,
+            approval: None,
+            resend,
+            imports,
+        },
+        &mut |_| Ok(()),
+    )
+}
+
+#[test]
+fn retry_missing_receipt_requires_manual_confirmation_and_is_scoped() -> Result<()> {
+    for chat in [0, -7] {
+        for case in [
+            "retry", "edit", "other", "late", "rival", "stale", "refused", "previous", "import",
+        ] {
+            let (_temp, profile, root) = folder()?;
+            let mut drive = Fake {
+                chat,
+                ..Default::default()
+            };
+            let name = "a.txt";
+            let path = root.join(name);
+            if case == "previous" {
+                fs::write(&path, b"previous")?;
+                run(&mut drive, &profile, 41, chat, &root, 100)?;
+            }
+            drive.lost = true;
+            fs::write(&path, b"first")?;
+            let first = run(&mut drive, &profile, 41, chat, &root, 100)?;
+            assert_eq!(first["issues"][0]["reason"], "pending");
+            assert!(first["issues"][0]["ticket"].is_null());
+            let receipt = drive.messages.pop().unwrap();
+            fs::write(&path, b"second")?;
+            let start = drive.messages.len();
+            let automatic = run(&mut drive, &profile, 41, chat, &root, 100)?;
+            assert_eq!(automatic["unconfirmed"], true);
+            assert!(automatic["issues"][0]["ticket"].is_null());
+            let mut batch = BTreeMap::from([(name.to_owned(), 0)]);
+            let first = manual_retry(
+                &mut drive,
+                &profile,
+                &root,
+                None,
+                (case == "import").then_some(&mut batch),
+            )?;
+            assert_eq!(first["uploaded"], 0);
+            let mut choice = Resend {
+                relative: name.into(),
+                ticket: first["issues"][0]["ticket"]
+                    .as_str()
+                    .context("missing prompt")?
+                    .to_owned(),
+            };
+            assert_eq!(choice.ticket.len(), 64);
+            assert_eq!(drive.messages.len(), start);
+            fs::write(root.join("b.txt"), b"unrelated file")?;
+            match case {
+                "other" => choice.relative = "b.txt".into(),
+                "edit" => fs::write(&path, b"third!")?,
+                "late" => drive.messages.push(receipt),
+                "rival" => drive.add(name, b"rival"),
+                "stale" => choice.ticket = "a".repeat(64),
+                "refused" => drive.write_forbidden = true,
+                _ => {}
+            }
+            let result = manual_retry(
+                &mut drive,
+                &profile,
+                &root,
+                Some(&choice),
+                (case == "import").then_some(&mut batch),
+            );
+            match case {
+                "other" | "edit" | "stale" | "refused" => {
+                    assert!(result.is_err() || result?["uploaded"] == 0, "{case}");
+                    assert_eq!(drive.messages.len(), start);
+                    let retry = manual_retry(&mut drive, &profile, &root, None, None)?;
+                    assert_eq!(retry["unconfirmed"], true);
+                    assert!(drive.messages.iter().all(|(f, _)| f.name != "a.txt"));
+                }
+                "rival" => {
+                    assert_eq!(result?["unconfirmed"], true);
+                    assert_eq!(drive.messages.len(), 1);
+                }
+                _ => {
+                    assert_eq!(result?["uploaded"], 1, "{case}");
+                    assert_eq!(
+                        drive.messages.len(),
+                        start + 1 + usize::from(case == "late")
+                    );
+                    assert!(drive.messages.iter().all(|(f, _)| f.name == name));
+                    assert_eq!(drive.messages.last().unwrap().1, b"second");
+                    assert!(
+                        manual_retry(&mut drive, &profile, &root, Some(&choice), None).is_err()
+                    );
+                    if case == "import" {
+                        assert!(batch[name] > 0);
+                    }
+                }
+            }
+        }
     }
     Ok(())
 }
@@ -1745,6 +1881,7 @@ fn saved_edits_only_publish_changed_paths_and_keep_each_version() -> Result<()> 
                 chat,
                 &root,
                 Policy {
+                    resend: None,
                     receive: false,
                     retry: Some(&saved),
                     rules: &Rules::SYNC,
@@ -1819,6 +1956,7 @@ fn targeted_retry_isolated_from_missing_blocked_and_ambiguous_names() -> Result<
             0,
             &root,
             Policy {
+                resend: None,
                 receive: true,
                 snapshot: None,
                 rules: &Rules::SYNC,
@@ -1900,6 +2038,7 @@ fn selective_sync_filters_apply_to_full_retry_and_incoming_files() -> Result<()>
                     chat,
                     &root,
                     Policy {
+                        resend: None,
                         receive: true,
                         snapshot: None,
                         rules,
@@ -1981,6 +2120,7 @@ fn sync_exclusion_preview_is_bounded_and_rules_are_validated_once() -> Result<()
         0,
         &root,
         Policy {
+            resend: None,
             receive: true,
             snapshot: None,
             rules: &request.rules,
@@ -2176,6 +2316,7 @@ fn watcher_batch_ignores_office_and_editor_files_but_sends_the_saved_document() 
             0,
             &root,
             Policy {
+                resend: None,
                 receive: false,
                 snapshot: None,
                 rules: &Rules::SYNC,
@@ -2285,6 +2426,7 @@ fn server_files_are_never_plain_chat_documents_even_on_targeted_retry() -> Resul
             0,
             &root,
             Policy {
+                resend: None,
                 receive: true,
                 snapshot: None,
                 rules: &Rules::SYNC,
@@ -2460,6 +2602,7 @@ fn a_waiting_edit_is_rehashed_after_unlock_even_if_size_and_time_match() -> Resu
                     chat,
                     &root,
                     Policy {
+                        resend: None,
                         receive: true,
                         rules: &Rules::SYNC,
                         retry: (!manual).then_some(&retry),
@@ -2520,6 +2663,7 @@ fn retry_after_crash_mid_batch_does_not_duplicate_prior_documents() -> Result<()
         }
         let rules = Rules::SYNC;
         let batch = || Policy {
+            resend: None,
             receive: true,
             rules: &rules,
             retry: Some(&names),
@@ -2857,6 +3001,7 @@ fn overdue_audit_keeps_mass_edit_protection_even_when_timestamps_match() -> Resu
         -7,
         &root,
         Policy {
+            resend: None,
             receive: false,
             snapshot: None,
             rules: &Rules::SYNC,

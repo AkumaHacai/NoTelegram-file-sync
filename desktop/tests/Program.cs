@@ -750,6 +750,31 @@ var attention=new TransferQueue().Enqueue(0,"Saved","Backup",job=>
     return Task.CompletedTask;
 });
 Check(attention is { State: TransferState.Warning,Detail:"unverified",Active:false,Percent:null });
+var issue=new SyncIssue("folder/name.txt","pending",new string('a',64));
+var otherIssue=new SyncIssue("busy.txt","read");
+var deliveryResult=new SyncResult(2,1,1,2,Issues:[issue,otherIssue],Unconfirmed:true);
+var done=deliveryResult.WithRetry(issue,new(1,0,0,0));
+Check(done is {Uploaded:3,Downloaded:1,Conflicts:1,Skipped:1,Unconfirmed:false} && done.Issues!.SequenceEqual([otherIssue]));
+Check(deliveryResult.WithRetry(issue,new(0,0,0,1,Busy:["folder/name.txt"])).Unconfirmed);
+Check(deliveryResult.WithRetry(issue,new(0,0,1,0)).Unconfirmed);
+var otherPending=issue with {Relative="folder/other.txt"};
+var multiple=deliveryResult with {Issues=[issue,otherPending]};
+Check(multiple.WithRetry(issue,new(1,0,0,0)) is {Unconfirmed:true,Skipped:1,Issues:[var left]} && left==otherPending);
+Check(CloudFolder.NextDelay(0)==30 && CloudFolder.NextDelay(30)==60 && CloudFolder.NextDelay(60)==300 &&
+    CloudFolder.NextDelay(300)==900 && CloudFolder.NextDelay(900)==900);
+Check(issue is {Valid:true,Choice.Valid:true} && !(issue with {Reason="read"}).Valid && !(issue with {Ticket="bad"}).Valid);
+using(var deliveryCommands=new StringWriter())
+using(var retryClient=new DriveClient(new StringReader("{\"ok\":true,\"uploaded\":1}\n"),deliveryCommands))
+{
+    Check((await retryClient.SyncAsync(@"D:\Проекты",-7,repair:true,resend:issue.Choice)).Uploaded==1);
+    var sendRequest=JsonSerializer.Deserialize<JsonElement>(deliveryCommands.ToString());
+    Check(!sendRequest.GetProperty("receive").GetBoolean() && sendRequest.GetProperty("repair").GetBoolean() &&
+        sendRequest.GetProperty("resend").GetProperty("relative").GetString()==issue.Relative &&
+        sendRequest.GetProperty("resend").GetProperty("ticket").GetString()==issue.Ticket);
+    try { await retryClient.SyncAsync(@"D:\Проекты",-7,resend:issue.Choice); throw new Exception("automatic resend"); }
+    catch(InvalidDataException){}
+}
+Console.WriteLine("Passed: manual receipt retry binds a single path, keeps sibling warnings and backs off repeated lookups.");
 var observed=new TransferQueue();
 protocol.ObserveProvider=(chat,name,_,_)=>Task.FromResult(observed.Observe(chat,"Group",name));
 var remote=new DriveClient.CloudStore(protocol,-4,false);
@@ -865,6 +890,24 @@ internal static class QueueTests
             if(!process.HasExited) throw new Exception("Orphaned adapter");
         }
 
+        var offlineReads=new TransferQueue();
+        offlineReads.SetAvailability(false,true);
+        static async Task FailsOffline(Task<TransferJob> read)
+        {
+            try { await read.WaitAsync(TimeSpan.FromSeconds(2)); throw new Exception("Offline placeholder read passed"); }
+            catch(InvalidOperationException e) when(e.Message=="Нет подключения к Telegram") {}
+        }
+        await FailsOffline(offlineReads.AdmitProvider(1,"","",default,reading:true));
+        offlineReads.SetAvailability(true,true);
+        var reading=offlineReads.AdmitProvider(1,"","",default,reading:true);
+        if(reading.IsCompleted) throw new Exception("Explicit pause lost");
+        offlineReads.SetAvailability(false,true);
+        await FailsOffline(reading);
+        if(offlineReads.Waiting!=0 || offlineReads.Jobs.Any(j=>j.Active)) throw new Exception("Offline read left a queued provider");
+        offlineReads.SetAvailability(false,false);
+        var online=await offlineReads.AdmitProvider(1,"","",default,reading:true);
+        online.Finish(TransferState.Succeeded);
+        Console.WriteLine("Passed: offline reads fail promptly, a pause stays explicit and reconnect allows a new read.");
         var suspended=new TransferQueue();
         int starts=0;
         suspended.SetAvailability(true,false);

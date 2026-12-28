@@ -1,5 +1,13 @@
 # NoTFS changes
 
+## 0.9.1 for Windows 11
+
+- Cloud mode recovers the previous upload after a lost reply or a shutdown between the Telegram acknowledgement and the local update. The next edit builds on the verified version. A leftover lock file no longer blocks all cloud folders.
+- When a full check cannot find an upload, you can approve one retry for one file in sync or cloud mode. Check the chat first. A late delivery can lead to a duplicate.
+- Background mode retries unavailable folders and shows the problem in the tray. NoTFS warns when a renamed cloud file still points to its old path. An online-only file fails promptly when NoTFS knows the network is down.
+- File Explorer retries unfinished shortcuts and preserves known shortcuts to disconnected drives. Upgrade checks now exercise Explorer for both previous previews.
+- A busy-file prompt survives a timer tick. Download, file history, sync hints and disk-space errors use clearer wording.
+
 ## 0.9.0 for Windows 11
 
 - Includes the 0.8 restore work. Check backup parts, key access and space on each drive before downloading. Resume in the same folder and review skipped files in Transfers. Startup cleanup removes unused temporary parts after seven days.

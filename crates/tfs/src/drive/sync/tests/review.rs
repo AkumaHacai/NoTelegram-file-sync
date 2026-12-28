@@ -14,6 +14,7 @@ fn send(
         0,
         root,
         Policy {
+            resend: None,
             receive: true,
             snapshot: None,
             rules,

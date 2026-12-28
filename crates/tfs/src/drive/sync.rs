@@ -99,15 +99,37 @@ impl Drive for Session {
     }
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Resend {
+    relative: String,
+    ticket: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct ImportRequest {
+    pub chat: i64,
+    folder: PathBuf,
+    paths: Vec<String>,
+    #[serde(default)]
+    repair: bool,
+    resend: Option<Resend>,
+}
+
 // Watcher batches only publish stable, untracked relative paths. Reuse the
 // sync journal and proof of delivery without changing the UI search or pulling
 // other documents from Saved Messages into an existing cloud root.
 pub(super) fn import(
     session: &mut Session,
     profile: &Path,
-    chat: i64,
-    folder: &Path,
-    paths: Vec<String>,
+    ImportRequest {
+        chat,
+        folder,
+        paths,
+        repair,
+        resend,
+    }: ImportRequest,
     seen: &mut std::collections::HashMap<i64, DriveFile>,
     report: &mut dyn FnMut(Value) -> Result<()>,
 ) -> Result<Value> {
@@ -116,7 +138,7 @@ pub(super) fn import(
         "Проверьте папку и чат"
     );
     let account = session.user_id();
-    let root = import_root(folder, profile, account)?;
+    let root = import_root(&folder, profile, account)?;
     let label = root
         .file_name()
         .and_then(|n| n.to_str())
@@ -135,8 +157,9 @@ pub(super) fn import(
             rules: &Rules::SYNC,
             limit,
             retry: None,
-            repair: true,
+            repair,
             approval: None,
+            resend: resend.as_ref(),
             imports: Some(&mut batch),
         },
         report,
@@ -167,6 +190,7 @@ struct Policy<'a> {
     retry: Option<&'a [String]>,
     imports: Option<&'a mut BTreeMap<String, i64>>,
     approval: Option<&'a str>,
+    resend: Option<&'a Resend>,
     limit: u64,
     repair: bool,
 }
@@ -181,6 +205,7 @@ pub(super) struct Request {
     #[serde(default)]
     repair: bool,
     approval: Option<String>,
+    resend: Option<Resend>,
     retry: Option<Vec<String>>,
     #[serde(default)]
     rules: Rules,
@@ -195,6 +220,7 @@ pub(super) fn reconcile(
         receive,
         repair,
         approval,
+        resend,
         retry,
         rules,
     }: Request,
@@ -230,6 +256,7 @@ pub(super) fn reconcile(
             limit,
             repair,
             approval: approval.as_deref(),
+            resend: resend.as_ref(),
             retry: retry.as_deref(),
             imports: None,
         },
@@ -1672,6 +1699,7 @@ fn run(
             repair: false,
             retry: None,
             approval: None,
+            resend: None,
             imports: None,
         },
         &mut |_| Ok(()),
@@ -1802,6 +1830,30 @@ fn compare_unstamped(root: &Path, item: &Local, record: &mut Record) -> Result<O
     Ok(Some(unchanged))
 }
 
+const STALE_RESEND: &str = "Файл изменился. Перед повтором проверьте историю версий.";
+
+fn retry_ticket(
+    index: &Path,
+    relative: &str,
+    pending: &Record,
+    current: &str,
+    import: bool,
+    previous: Option<&Remote>,
+) -> Result<String> {
+    // The index path includes account, chat or topic, root and generation.
+    let prior = previous.map(|r| (r.file.id, &r.file.unique_id, &r.hash));
+    Ok(blake3::hash(&serde_json::to_vec(&(
+        "sync-resend-1",
+        index,
+        relative,
+        pending,
+        current,
+        import,
+        prior,
+    ))?)
+    .to_string())
+}
+
 fn run_progress(
     drive: &mut impl Drive,
     profile: &Path,
@@ -1816,12 +1868,28 @@ fn run_progress(
         limit,
         repair,
         approval,
+        resend,
         mut imports,
     }: Policy<'_>,
     report: &mut dyn FnMut(Value) -> Result<()>,
 ) -> Result<Value> {
     rules.validate(false)?;
-    let saved_folder = chat == 0 && imports.is_none() && retry.is_none() && snapshot.is_none();
+    if let Some(choice) = resend {
+        ensure!(
+            repair
+                && snapshot.is_none()
+                && retry.is_none()
+                && approval.is_none()
+                && !receive
+                && choice.ticket.len() == 64
+                && imports
+                    .as_ref()
+                    .is_none_or(|batch| batch.len() == 1 && batch.contains_key(&choice.relative)),
+            "{STALE_RESEND}"
+        );
+    }
+    let saved_folder =
+        chat == 0 && imports.is_none() && retry.is_none() && snapshot.is_none() && resend.is_none();
     let receive = receive && saved_folder;
     let root = if imports.is_some() {
         import_root(folder, profile, account)?
@@ -1882,6 +1950,15 @@ fn run_progress(
             }
         }
         found
+    } else if let Some(choice) = resend.filter(|r| !reserved_leaf(&r.relative)) {
+        // A manual retry belongs to exactly one path. Only an empty directory
+        // marker needs the full scan to establish that it is still empty.
+        retry_items(
+            rules,
+            source_root,
+            std::slice::from_ref(&choice.relative),
+            &mut stats,
+        )?
     } else {
         stats.exclusions = Some(Vec::new());
         stats.empty_dirs = Some(Vec::new());
@@ -1913,6 +1990,12 @@ fn run_progress(
         }
         files
     };
+    // Restrict an approved retry before examining the remote side. Keep the
+    // normal safety rules, including sidecars and empty directory markers.
+    if let Some(choice) = resend {
+        local.retain(|_, item| item.relative == choice.relative);
+        ensure!(local.len() == 1, "{STALE_RESEND}");
+    }
     let mut oldest_edit = None;
     let pending = local
         .keys()
@@ -1926,8 +2009,11 @@ fn run_progress(
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_secs();
-    let complete_scan =
-        retry.is_none() && imports.is_none() && approval.is_none() && snapshot.is_none();
+    let complete_scan = retry.is_none()
+        && imports.is_none()
+        && approval.is_none()
+        && snapshot.is_none()
+        && resend.is_none();
     let audit = complete_scan
         && (repair
             || now
@@ -2079,7 +2165,7 @@ fn run_progress(
                     .is_some_and(|(dir, _)| !parents.contains(dir))
         });
     }
-    let mut retry_page = retry.is_some() || !stats.unreadable.is_empty();
+    let mut retry_page = retry.is_some() || resend.is_some() || !stats.unreadable.is_empty();
     if !stats.unreadable.is_empty() {
         // An unreadable entry is not a missing file. Don't restore over it
         // or into an uninspected subtree.
@@ -2125,12 +2211,17 @@ fn run_progress(
                 item.file.id > r.id || (item.file.id == r.id && item.hash != r.remote)
             })
         });
-        // A missing search result is not proof that a send failed. This also
-        // covers a local edit made while the original receipt was outstanding.
-        if let Some(r) = old
-            && r.id == 0
-            && newer.as_ref().is_none_or(|n| n.hash != r.local)
+        let pending = old.filter(|r| r.id == 0);
+        ensure!(resend.is_none() || pending.is_some(), "{STALE_RESEND}");
+        let missing = pending.filter(|r| newer.as_ref().is_none_or(|n| n.hash != r.local));
+        if let Some(r) = missing
+            && (!repair
+                || approval.is_some()
+                || snapshot.is_some()
+                || newer.as_ref().is_some_and(|n| n.hash != r.remote))
         {
+            // Search can lag delivery. Neither an automatic job nor an
+            // unrelated revision gives us permission to publish again.
             stats.issue(&relative, "pending");
             continue;
         }
@@ -2230,11 +2321,11 @@ fn run_progress(
             file.starts_with(if is_dir { &profile } else { source_root }),
             "Исходный файл вышел за пределы папки"
         );
-        // An outstanding send only reaches publication if its exact bytes
-        // were verified against the latest message. This establishes the base
-        // for changes made while acknowledgement was pending.
-        let recovered = old.is_some_and(|r| r.id == 0);
-        let conflict = !recovered
+        // A complete manual audit can offer one specific document. Hash
+        // without staging for a prompt. Recompute from the staged bytes after
+        // consent, rechecking delivery and rejecting any intervening changes.
+        let recovered = pending.is_some() && missing.is_none();
+        let conflict = pending.is_none()
             && (newer
                 .as_ref()
                 .is_some_and(|item| old.is_none_or(|r| r.remote != item.hash))
@@ -2251,7 +2342,11 @@ fn run_progress(
                 &file,
                 guard,
                 &profile,
-                (!conflict).then_some(base),
+                if missing.is_some() {
+                    resend.map(|_| "")
+                } else {
+                    (!conflict).then_some(base)
+                },
                 newer.is_none()
                     && old.is_some_and(|r| r.modified != item.modified || r.size != item.size),
                 limit,
@@ -2276,8 +2371,32 @@ fn run_progress(
         };
         let meta = &capture.meta;
         let local = &capture.hash;
+        if let Some(r) = missing {
+            let ticket = retry_ticket(
+                &path,
+                &relative,
+                r,
+                local,
+                imports.is_some(),
+                newer.as_ref(),
+            )?;
+            if let Some(choice) = resend {
+                ensure!(choice.ticket == ticket, "{STALE_RESEND}");
+            } else {
+                stats.issue(&relative, "pending");
+                if let Some(issue) = stats
+                    .issues
+                    .last_mut()
+                    .filter(|i| i["relative"] == relative && i["reason"] == "pending")
+                {
+                    issue["ticket"] = json!(ticket);
+                }
+                continue;
+            }
+        }
         let mut recheck = false;
         if let Some(remote) = &newer
+            && missing.is_none()
             && (&remote.hash == local || recovered)
         {
             recheck = true;

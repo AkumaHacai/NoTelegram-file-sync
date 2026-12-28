@@ -230,7 +230,7 @@ pub fn check_space(path: &Path, bytes: u64) -> Result<()> {
     let free = available_space(path)?;
     ensure!(
         free >= bytes,
-        "insufficient space: {bytes} bytes needed, {free} available"
+        "Недостаточно места. Проверьте свободное место на диске с папкой и на системном диске."
     );
     Ok(())
 }

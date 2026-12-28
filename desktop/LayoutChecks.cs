@@ -572,6 +572,19 @@ public sealed partial class MainWindow
                 throw new InvalidDataException("Unbounded confirmation panel");
             return stack;
         }
+        var resend=ResendDialog(topic,"plans/Договор.docx");
+        var prompt=Body(resend);
+        var labels=prompt.Children.OfType<Grid>().SelectMany(g=>g.Children.OfType<TextBlock>()).Select(t=>t.Text).ToArray();
+        if(!labels.SequenceEqual(new[]{"plans/Договор.docx",TargetOption.Caption(topic)}) ||
+            !Equals(resend.Title,T("Отправить файл ещё раз?")) || resend.PrimaryButtonText!=T("Отправить снова") ||
+            resend.CloseButtonText!=T("Отмена") || !prompt.Children.OfType<TextBlock>().Any(t=>
+                t.Text==T("Telegram не подтвердил отправку. Если файл уже в чате, появится дубликат.")))
+            throw new InvalidDataException("Retry must identify a single topic and file, warn about duplicates and default to cancel");
+        foreach(var label in new[]{"Отправить файл ещё раз?","Отправить снова","Файл переименован",
+            "Чтобы отправить правки, верните файлу «{0}» имя «{1}».",HistoryHint,
+            "Недостаточно места. Проверьте свободное место на диске с папкой и на системном диске."})
+            if(!Locale.Known(label)) throw new InvalidDataException("Missing delivery label "+label);
+        if(!HistoryHint.Contains("NoTFS",StringComparison.Ordinal)) throw new InvalidDataException("Ambiguous version menu");
         var upload=SpaceConsent(topic,path,false,(128,9L<<30));
         var body=Body(upload);
         var lines=body.Children.OfType<TextBlock>().Select(t=>t.Text).ToArray();
@@ -1566,8 +1579,12 @@ public sealed partial class MainWindow
         picker.SelectedIndex=3;
         if(picker.SelectedItem is not ComboBoxItem {IsEnabled:true,Tag:Target {Id:-7}} || !storage.IsPrimaryButtonEnabled)
             throw new InvalidDataException("Stopped folder still blocks its chat");
-        _comparisonFolder=path;
+        _comparisonFolder=null;
         _backupsOnly=false;
+        UpdateFolderHint();
+        if(SectionHint.Text!="" || SectionHint.Visibility!=Visibility.Collapsed || ToolTipService.GetToolTip(FileCount)!=null)
+            throw new InvalidDataException("Disconnected chat claims to be syncing");
+        _comparisonFolder=path;
         UpdateAccount();
         UpdateSection();
         if(LocalFolderLabel.Text!=T("Сравнение") || SyncChevron.Visibility!=Visibility.Visible ||

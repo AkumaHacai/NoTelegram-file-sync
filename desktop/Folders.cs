@@ -190,7 +190,12 @@ public sealed partial class MainWindow
         else
         {
             StopSync();
-            if(_space is {} cloud) _pendingSpaces[_destination.Id]=new(Profile,_destination.Id,cloud.Root,cloud.SelectedFolder,FreeMinutes:cloud.FreeMinutes);
+            if(_space is {} cloud)
+            {
+                _pendingSpaces[_destination.Id]=new(Profile,_destination.Id,cloud.Root,cloud.SelectedFolder,
+                    FreeMinutes:cloud.FreeMinutes,Identity:cloud.RootId);
+                PlanRecovery();
+            }
             await StopSpace();
             ResetComparison();
             ClearListing();
@@ -555,6 +560,36 @@ public sealed partial class MainWindow
         _=>reason
     });
 
+    private ContentDialog ResendDialog(Target target,string relative)
+    {
+        var panel=new StackPanel{Spacing=8};
+        if(Test) panel.Children.Add(Note(Network,true));
+        var file=DialogRow("\uE8A5",DriveClient.Display(relative,1024),path:true);
+        ToolTipService.SetToolTip(file,DriveClient.Display(relative,32767));
+        panel.Children.Add(file);
+        var title=target.Id==0 ? T("Избранное") : TargetOption.Caption(target);
+        bool duplicate=_targets.Any(t=>t.Id!=target.Id &&
+            string.Equals(TargetOption.Caption(t),title,StringComparison.OrdinalIgnoreCase));
+        var chat=DialogRow("\uE716",duplicate ? title+target.Identity : title,bold:false);
+        ToolTipService.SetToolTip(chat,Destination(target));
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(chat,Destination(target));
+        panel.Children.Add(chat);
+        var warning=Note(T("Telegram не подтвердил отправку. Если файл уже в чате, появится дубликат."));
+        warning.Margin=new Thickness(0,6,0,0);
+        panel.Children.Add(warning);
+        return QuestionDialog("Отправить файл ещё раз?",panel,"Отправить снова",362);
+    }
+
+    private async Task<bool> ConfirmResend(Target target,ResendChoice choice,TransferJob job,Func<bool> current)
+    {
+        if(!choice.Valid || !current() || !AppWindow.IsVisible || _quitting || App.Smoke || App.Preview) return false;
+        await WaitForDialog(job.Token);
+        if(!current() || _quitting || !AppWindow.IsVisible) return false;
+        var answer=await ResendDialog(target,choice.Relative).ShowAsync();
+        job.Token.ThrowIfCancellationRequested();
+        return answer==ContentDialogResult.Primary && !_quitting && current();
+    }
+
     private async Task RecordSyncIssues(string profile,Target target,string root,SyncIssue[] issues)
     {
         if(App.Smoke || App.Preview || issues.Length==0) return;
@@ -670,6 +705,22 @@ public sealed partial class MainWindow
                             Revisit=(result.Revisit??[]).Concat(next.Revisit??[]).Distinct().ToArray(),
                             Issues=(result.Issues??[]).Concat(next.Issues??[]).Distinct().ToArray()};
                         trace?.Sync(result);
+                    }
+                }
+                if(manual && !result.RetryConnection && result.Issues?.FirstOrDefault(i=>i.Choice is {Valid:true}) is {} issue
+                    && await ConfirmResend(target,issue.Choice!,job,()=>Profile==profile && _folders.GetValueOrDefault(id)==path &&
+                        _connections.GetValueOrDefault(id)==active && _syncJobs.GetValueOrDefault(id)==job))
+                {
+                    try
+                    {
+                        var next=await Client.SyncAsync(path,id,Report,true,selection:active.Rules,resend:issue.Choice);
+                        result=result.WithRetry(issue,next);
+                        trace?.Sync(result);
+                    }
+                    catch(InvalidOperationException ex) when(ex.Message=="Файл изменился. Перед повтором проверьте историю версий.")
+                    {
+                        // The file or journal changed during confirmation. Keep
+                        // the original pending warning and the binding intact.
                     }
                 }
             }

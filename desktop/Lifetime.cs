@@ -118,6 +118,7 @@ public sealed partial class MainWindow
         if(_session!=null && (_resumeWaitPrompt || _pendingTrees.Count!=0 || _pendingFiles.Values.Any(NeedsChoice)))
             yield return T("Требуется решение");
         else if(_pausedSyncReasons.Count!=0 || _pausedBackups.Count!=0 || _directoryUnavailable ||
+            _session!=null && SpaceRecoveryNeeded ||
             _history is {Ready:false} || _syncStore?.Skipped>0 ||
             _explorerReady && (_history==null || _ruleStore==null || _syncStore==null || _waitJournal==null))
             yield return T("Требуется внимание");
@@ -189,7 +190,7 @@ public sealed partial class MainWindow
     // Network notifications are hints. A late proxy or TDLib directory can
     // recover without any new Windows event. Keep exactly one retry pending.
     private bool RecoveryNeeded => _session==null ? _resumeLogin :
-        !_stopping && (_awaitingDirectory.Count!=0 || _directoryUnavailable || _waitingForAccess.Count!=0);
+        !_stopping && (_awaitingDirectory.Count!=0 || _directoryUnavailable || _waitingForAccess.Count!=0 || SpaceRecoveryNeeded);
 
     private void PlanRecovery()
     {
@@ -231,7 +232,7 @@ public sealed partial class MainWindow
 
     private bool _refreshingDirectory;
     private Task Recheck()=>Recheck(ResumeOnLaunch);
-    private async Task Recheck(Action resumeLogin)
+    private async Task Recheck(Action resumeLogin,Func<CloudBindings.Binding,Target,Task>? mount=null)
     {
         if(_quitting || _visualsClosed) return;
         if(!App.Smoke) AvailabilityChanged(_transfers.Paused,!Online());
@@ -240,7 +241,8 @@ public sealed partial class MainWindow
         if(_resumeLogin && _session==null) { resumeLogin(); return; }
         if(_stopping || _session==null) return;
         _waitingForAccess.Clear();
-        bool refreshDirectory=_directoryUnavailable || _awaitingDirectory.Count!=0;
+        bool refreshDirectory=_directoryUnavailable || _awaitingDirectory.Count!=0 ||
+            _pendingSpaces.Keys.Any(id=>id<0 && !_targets.Any(t=>t.Id==id));
         if(_reconcile)
         {
             _reconcile=false;
@@ -248,14 +250,18 @@ public sealed partial class MainWindow
             foreach(var space in _spaces.Values) space.RequestScan();
             refreshDirectory|=_syncRules.Keys.Any(id=>id<0);
         }
-        if(refreshDirectory)
+        if(refreshDirectory || SpaceRecoveryNeeded)
         {
             _refreshingDirectory=true;
             var owner=Client;
             try
             {
-                await WarmDirectory(owner);
+                if(refreshDirectory) await WarmDirectory(owner);
                 if(owner!=_client || _session==null || _stopping || _quitting) return;
+                if(SpaceRecoveryNeeded && !App.Preview && (!App.Smoke || mount!=null))
+                    await RetrySpaces(owner,mount??((b,target)=>ConnectSpace(b.Selected ? b.Root : null,b,target)));
+                if(owner!=_client || _session==null || _stopping || _quitting) return;
+                PlanRecovery();
             }
             finally { _refreshingDirectory=false; }
         }

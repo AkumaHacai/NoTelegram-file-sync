@@ -10,15 +10,15 @@
 
 [ربات بازخورد تلگرام](https://t.me/ReplyForMe_app)
 
-**ویندوز ۱۱ برای x64 و ARM64 / NoTFS 0.9.0 / Apache-2.0**
+**ویندوز ۱۱ برای x64 و ARM64 / NoTFS 0.9.1 / Apache-2.0**
 
-**[تغییرات 0.9.0](https://github.com/AkumaHacai/NoTelegram-file-sync/releases/tag/v0.9.0)**
+**[تغییرات 0.9.1](https://github.com/AkumaHacai/NoTelegram-file-sync/releases/tag/v0.9.1)**
 
 پیش از بازیابی، کلید، دسترسی به بخش‌های نسخهٔ پشتیبان و فضای دیسک را بررسی کنید. بازیابی قطع‌شده را ادامه دهید. اجرای خودکار با ورود به ویندوز و کار در پس‌زمینه اختیاری‌اند.
 
 [دریافت MSI یا ZIP](https://github.com/AkumaHacai/NoTelegram-file-sync/releases/latest) / [شروع کار](#شروع-کار) / [زمان‌بندی](#نسخههای-فایل-و-پشتیبانگیری-کامل) / [پروکسی](#اتصال-از-طریق-پروکسی) / [بازیابی](#بازیابی-نسخه-پشتیبان) / [نتایج آزمون](docs/status.md) / [نقشهٔ راه](ROADMAP.md)
 
-[MSI x64](https://github.com/AkumaHacai/NoTelegram-file-sync/releases/download/v0.9.0/NoTFS-0.9.0-win-x64.msi) / [MSI ARM64](https://github.com/AkumaHacai/NoTelegram-file-sync/releases/download/v0.9.0/NoTFS-0.9.0-win-arm64.msi) / [ZIP x64](https://github.com/AkumaHacai/NoTelegram-file-sync/releases/download/v0.9.0/NoTFS-0.9.0-win-x64.zip) / [ZIP ARM64](https://github.com/AkumaHacai/NoTelegram-file-sync/releases/download/v0.9.0/NoTFS-0.9.0-win-arm64.zip) / [SHA-256](https://github.com/AkumaHacai/NoTelegram-file-sync/releases/download/v0.9.0/SHA256SUMS.txt)
+[MSI x64](https://github.com/AkumaHacai/NoTelegram-file-sync/releases/download/v0.9.1/NoTFS-0.9.1-win-x64.msi) / [MSI ARM64](https://github.com/AkumaHacai/NoTelegram-file-sync/releases/download/v0.9.1/NoTFS-0.9.1-win-arm64.msi) / [ZIP x64](https://github.com/AkumaHacai/NoTelegram-file-sync/releases/download/v0.9.1/NoTFS-0.9.1-win-x64.zip) / [ZIP ARM64](https://github.com/AkumaHacai/NoTelegram-file-sync/releases/download/v0.9.1/NoTFS-0.9.1-win-arm64.zip) / [SHA-256](https://github.com/AkumaHacai/NoTelegram-file-sync/releases/download/v0.9.1/SHA256SUMS.txt)
 
 > ابتدا با چند فایل آزمایشی کار کنید و از داده‌های مهم یک نسخهٔ مستقل نگه دارید. NoTFS برنامه‌ای غیررسمی است که از Telegram API استفاده می‌کند و با ورود، به حساب شما دسترسی دارد. **برنامه فقط نسخه‌های پشتیبان را پیش از ارسال رمزگذاری می‌کند.** در حالت بارگذاری عادی، همگام‌سازی و حالت ابری، اعضای گفتگو می‌توانند محتوا و مسیر نسبی فایل‌ها را ببینند.
 
@@ -138,7 +138,7 @@ NoTFS ابتدا دسترسی مستقیم به `telegram.org` را بررسی �
 
 ## به‌روزرسانی و توسعه
 
-**به‌روزرسانی به 0.9.0.** پس از پایان انتقال‌ها، **تنظیمات ← بررسی به‌روزرسانی** را انتخاب کنید. پیش از نصب دستی MSI، از برنامه و نماد آن کنار ساعت خارج شوید. به‌روزرسانی از اتصال HTTP سیستم استفاده می‌کند. TG WS Proxy فقط برای تلگرام است.
+**به‌روزرسانی به 0.9.1.** پس از پایان انتقال‌ها، **تنظیمات ← بررسی به‌روزرسانی** را انتخاب کنید. پیش از نصب دستی MSI، از برنامه و نماد آن کنار ساعت خارج شوید. به‌روزرسانی از اتصال HTTP سیستم استفاده می‌کند. TG WS Proxy فقط برای تلگرام است.
 
 نسخهٔ قابل حمل را در پوشه‌ای تازه استخراج کنید. پیش از انتقال، اجرای خودکار نسخهٔ قبلی را غیرفعال کنید. برای تغییر برنامهٔ مربوط به فرمان‌های فایل اکسپلورر، تنظیمات آن را در نسخهٔ دلخواه NoTFS باز کنید و **اعمال** را بزنید.
 

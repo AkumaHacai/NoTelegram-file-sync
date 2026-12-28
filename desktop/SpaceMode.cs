@@ -15,14 +15,15 @@ public sealed partial class MainWindow
     private IEnumerable<string> CloudRoots()=>_spaces.Values.Select(f=>f.Root)
         .Concat(_pendingSpaces.Values.Select(b=>b.Root)).Concat(_trees.Values.Select(t=>t.Root))
         .Concat(_catalogs.Values.Where(t=>t.IsCompletedSuccessfully).Select(t=>t.Result.Root));
-    private void CheckFolder(string path,bool convert=false)
+    private void CheckFolder(string path,bool convert=false,long? chat=null)
     {
-        if(_space!=null || _resumePending && !convert) throw new InvalidOperationException(StopFirst);
+        long id=chat??_destination.Id;
+        if(_spaces.ContainsKey(id) || _pendingSpaces.ContainsKey(id) && !convert) throw new InvalidOperationException(StopFirst);
         if(_catalogs.Values.Any(t=>t.IsCompletedSuccessfully && Overlap(t.Result.Root,path)) ||
             _spaces.Values.Any(c=>Overlap(c.Root,path)) || _trees.Values.Any(t=>Overlap(t.Root,path)) ||
-            _pendingSpaces.Values.Any(b=>b.Chat!=_destination.Id && Overlap(b.Root,path)) ||
+            _pendingSpaces.Values.Any(b=>b.Chat!=id && Overlap(b.Root,path)) ||
             _syncRules.Values.Any(r=>Overlap(r.Source,path)) ||
-            _folders.Any(p=>!(convert && p.Key==_destination.Id && p.Value==path) && Overlap(p.Value,path)))
+            _folders.Any(p=>!(convert && p.Key==id && p.Value==path) && Overlap(p.Value,path)))
             throw new InvalidOperationException("Эта папка или её часть уже подключена.");
     }
     private static string SpaceRoot => Path.Combine(ExplorerIntegration.Root,"TFS Cloud");
@@ -103,13 +104,30 @@ public sealed partial class MainWindow
         Add("Открыть папку",()=>OpenSpace(folder));
         Add("Синхронизировать сейчас",()=>
         {
-            Schedule(_destination,T("Синхронизировать сейчас"),async job=>
+            var target=_destination;
+            var profile=Profile;
+            Schedule(target,T("Синхронизировать сейчас"),async job=>
             {
-                if(_spaces.GetValueOrDefault(job.Chat)!=folder) throw new OperationCanceledException();
-                await Task.Run(()=>folder.Scan());
+                bool Current()=>Profile==profile && _spaces.GetValueOrDefault(job.Chat)==folder;
+                if(!Current()) throw new OperationCanceledException();
+                try { await Task.Run(()=>folder.Scan()); }
+                catch(UnconfirmedUpload pending)
+                {
+                    if(!await ConfirmResend(target,pending.Choice,job,Current))
+                    {
+                        job.Warning=T(pending.Message);
+                        Notify(job.Warning,InfoBarSeverity.Warning,TargetLabel(target));
+                        return;
+                    }
+                    await Task.Run(()=>folder.Scan(resend:pending));
+                    if(pending.OtherFailures)
+                        job.Warning=T("Не удалось проверить некоторые файлы. Оригиналы остались на компьютере.");
+                }
                 await Task.Run(()=>folder.Refresh());
                 if(_space==folder) { _cloudPagingFailed=false; RequestReload(job.Chat); }
-                Notify(CloudSummary(folder));
+                if(folder.Renamed is {} renamed) WarnRenamed(renamed);
+                else if(job.Warning!=null) Notify(job.Warning,InfoBarSeverity.Warning,TargetLabel(target));
+                else Notify(CloudSummary(folder));
             });
             return Task.CompletedTask;
         });
@@ -140,6 +158,12 @@ public sealed partial class MainWindow
         AddMenu(menu,"Работа с файлами…",OpenFileSettings);
         Add("Отключить режим облака",DisconnectSpace);
         menu.ShowAt(SpaceButton);
+    }
+
+    private void WarnRenamed(CloudFolder.Rename file)
+    {
+        Notify(T("Чтобы отправить правки, верните файлу «{0}» имя «{1}».",
+            DriveClient.Display(file.Current,150),DriveClient.Display(file.Original,150)),InfoBarSeverity.Warning,T("Файл переименован"));
     }
 
     private async Task DisconnectSpace()
@@ -197,6 +221,8 @@ public sealed partial class MainWindow
                 await settings.Remove(profile,chat);
             }
             _pendingSpaces.Remove(chat);
+            PlanRecovery();
+            RefreshTray();
             UpdateAccount();
             Filter();
             if(download && folder is {SelectedFolder:true}) await Task.Run(folder.MakeLocal);
@@ -312,16 +338,58 @@ public sealed partial class MainWindow
             });
     }
 
+    private bool _spaceStoreUnavailable;
+    private bool SpaceRecoveryNeeded=>_spaceStoreUnavailable || _pendingSpaces.Count!=0;
+
+    private async Task<CloudBindings.Binding[]> ReadSpaces(DriveClient owner)
+    {
+        string profile=Profile;
+        CloudBindings.Binding? saved;
+        try { saved=await SettingsStore.Folders(Test).Load(profile); }
+        catch
+        {
+            if(owner==_client && _session!=null && Profile==profile) _spaceStoreUnavailable=true;
+            throw;
+        }
+        if(owner!=_client || _session==null || Profile!=profile || _stopping || _quitting)
+            throw new OperationCanceledException();
+        _spaceStoreUnavailable=false;
+        var bindings=(saved?.All()??[]).Where(b=>!_spaces.ContainsKey(b.Chat)).Reverse().ToArray();
+        foreach(var b in bindings) _pendingSpaces[b.Chat]=b;
+        return bindings;
+    }
+
+    private bool CanRetrySpace(DriveClient owner,CloudBindings.Binding b)=>
+        owner==_client && _session!=null && b.Profile==Profile && !_stopping && !_quitting && !_visualsClosed &&
+        !_transfers.Blocked && !_busy && !_confirming && !OpenDialog && _pendingSpaces.GetValueOrDefault(b.Chat)==b &&
+        !_spaces.ContainsKey(b.Chat) && !_folders.ContainsKey(b.Chat) && !_syncRules.ContainsKey(b.Chat) && !_removing.Contains(b.Chat);
+
+    private async Task RetrySpaces(DriveClient owner,Func<CloudBindings.Binding,Target,Task> mount)
+    {
+        if(_spaceStoreUnavailable)
+        {
+            try { await ReadSpaces(owner); }
+            catch { return; }
+        }
+        foreach(var b in _pendingSpaces.Values.ToArray())
+        {
+            if(!CanRetrySpace(owner,b) || !Directory.Exists(b.Root)) continue;
+            try
+            {
+                var target=await owner.CheckCloudTargetAsync(b.Chat);
+                if(CanRetrySpace(owner,b)) await mount(b,target);
+            }
+            catch(Exception) { /* Keep the binding. The recovery timer backs off. */ }
+        }
+    }
+
     private async Task<bool> ResumeSpace()
     {
         if(App.Preview || App.Smoke) return false;
         bool selected=false;
         try
         {
-            var saved=await SettingsStore.Folders(Test).Load(Profile);
-            if(saved==null) return false;
-            var bindings=saved.All().Where(b=>!_spaces.ContainsKey(b.Chat)).Reverse().ToArray();
-            foreach(var b in bindings) _pendingSpaces[b.Chat]=b;
+            var bindings=await ReadSpaces(Client);
             // A cold TDLib session may not know chat_lists until getChats has run.
             if(bindings.Any(b=>b.Chat<0) && !Client.DirectoryLoaded) await WarmDirectory(Client);
             foreach(var b in bindings)
@@ -334,21 +402,23 @@ public sealed partial class MainWindow
                     if(!Directory.Exists(b.Root)) throw new DirectoryNotFoundException();
                     await ConnectSpace(b.Selected ? b.Root : null,b);
                 }
-                catch(Exception) { /* Keep this permission for manual retry. */ }
+                catch(Exception) { /* Keep this permission for a later retry. */ }
             }
             if(_pendingSpaces.Count==0) return selected;
         }
         catch(Exception) { /* Do not replace an unreadable permission set. */ }
+        finally { PlanRecovery(); RefreshTray(); }
         UpdateAccount();
         Notify("Автоподключение приостановлено. Проверьте папку и доступ к чату.",InfoBarSeverity.Warning);
         return selected;
     }
 
-    private async Task ConnectSpace(string? selected,CloudBindings.Binding? saved=null)
+    private async Task ConnectSpace(string? selected,CloudBindings.Binding? saved=null,Target? deferred=null)
     {
+        if(deferred!=null && (saved==null || !CanRetrySpace(Client,saved))) throw new OperationCanceledException();
         if(selected!=null && FolderSafety.SourceOnly(selected)) throw new InvalidOperationException(FolderSafety.ReadOnly);
-        if(!DestinationActive) throw new InvalidOperationException(AccessChanged);
-        if(_syncRules.ContainsKey(_destination.Id))
+        if(deferred==null && !DestinationActive) throw new InvalidOperationException(AccessChanged);
+        if(_syncRules.ContainsKey(deferred?.Id??_destination.Id))
             throw new InvalidOperationException("Сначала остановите синхронизацию папки в этом чате.");
         bool removed=false;
         if(selected!=null && saved==null && _folder==null && !CloudNative.IsCloudPath(selected))
@@ -358,15 +428,18 @@ public sealed partial class MainWindow
             if(await ChooseStorage(selected,approved:state=>removed=state=="removed") is not {} storage) return;
             UseStorage(storage);
         }
-        if(_removing.Contains(_destination.Id)) throw new InvalidOperationException("Дождитесь окончания операции.");
-        if(!_destination.CanWrite) throw new InvalidOperationException(_destination.Closed?ClosedTopic:TopicRequired);
-        Progress.Visibility=Visibility.Collapsed;
-        string scope=Profile+"-"+_destination.Id.ToString(System.Globalization.CultureInfo.InvariantCulture).TrimStart('-');
+        var target=deferred??_destination;
+        var owner=Client;
+        string profile=Profile;
+        if(_removing.Contains(target.Id)) throw new InvalidOperationException("Дождитесь окончания операции.");
+        if(!target.CanWrite) throw new InvalidOperationException(target.Closed?ClosedTopic:TopicRequired);
+        if(deferred==null) Progress.Visibility=Visibility.Collapsed;
+        string scope=profile+"-"+target.Id.ToString(System.Globalization.CultureInfo.InvariantCulture).TrimStart('-');
         string path=selected ?? Path.Combine(SpaceRoot,scope);
         bool resume=saved!=null;
         if(selected!=null) FolderSafety.Require(path);
-        CheckFolder(path,convert:true);
-        if(saved!=null && (saved.Chat!=_destination.Id || saved.Profile!=Profile || saved.Root!=path)) throw new InvalidDataException();
+        CheckFolder(path,convert:true,chat:target.Id);
+        if(saved!=null && (saved.Chat!=target.Id || saved.Profile!=profile || saved.Root!=path)) throw new InvalidDataException();
         bool reconnect=false;
         if(selected!=null)
         {
@@ -393,7 +466,7 @@ public sealed partial class MainWindow
                 App.Preview || App.Smoke || !chosen.SameDestination(_destination)) return;
             Progress.Visibility=Visibility.Visible;
         }
-        var store=new DriveClient.CloudStore(Client,_destination.Id,Test);
+        var store=new DriveClient.CloudStore(owner,target.Id,Test);
         var queue=DispatcherQueue;
         long limit=checked(_session!.Limit*4096);
         CloudFolder? current=null;
@@ -411,6 +484,9 @@ public sealed partial class MainWindow
         {
             await Task.Run(async ()=>
             {
+                using var savedRoot=resume ? CloudNative.LockRoot(path) : null;
+                if(saved?.Identity is {} expected && CloudNative.RootIdentity(savedRoot!)!=expected)
+                    throw new InvalidOperationException("Папка была заменена. Подключите её заново.");
                 if(selected!=null)
                 {
                     current=new CloudFolder(path,PreferencesDirectory,scope,store,limit,StatusChanged,true,resume);
@@ -423,23 +499,42 @@ public sealed partial class MainWindow
                 await current.Refresh();
             });
             current!.SetFreeInterval(saved?.FreeMinutes??0);
-            await SettingsStore.Folders(Test).Put(new(Profile,_destination.Id,path,selected!=null,FreeMinutes:current.FreeMinutes));
+            if(deferred!=null)
+            {
+                // A background retry may race with sign-out or explicit
+                // detachment. Never recreate the saved permission here.
+                if(!CanRetrySpace(owner,saved!)) throw new OperationCanceledException();
+                CheckFolder(path,convert:true,chat:target.Id);
+            }
+            else await SettingsStore.Folders(Test).Put(new(profile,target.Id,path,selected!=null,
+                FreeMinutes:current.FreeMinutes,Identity:current.RootId));
         }
         catch
         {
             current?.Dispose();
             throw;
         }
-        ResetCloudView();
-        _pendingSpaces.Remove(_destination.Id);
-        _spaces.Add(_destination.Id,current!);
-        if(_folder!=null) StopSync();
-        AttachWaits(_destination,path,current);
-        RememberTarget();
-        ResetComparison();
-        _backupsOnly=false;
-        UpdateAccount();
-        Filter();
+        bool visible=_destination.Id==target.Id;
+        if(visible) ResetCloudView();
+        _pendingSpaces.Remove(target.Id);
+        _spaces.Add(target.Id,current!);
+        if(visible && _folder!=null) StopSync();
+        AttachWaits(target,path,current);
+        if(deferred!=null)
+        {
+            UpdateTarget(target);
+            RebuildSidebar();
+            _=RefreshExplorerFolders(force:true);
+        }
+        else
+        {
+            RememberTarget();
+            ResetComparison();
+            _backupsOnly=false;
+        }
+        PlanRecovery();
+        RefreshTray();
+        if(visible) { UpdateAccount(); Filter(); }
         current!.VersionVerified+=entry=>queue.TryEnqueue(()=>
         {
             if(_space!=current) return;
@@ -470,12 +565,18 @@ public sealed partial class MainWindow
                 : CloudSummary(current!);
             ToolTipService.SetToolTip(SyncStatus,name.Length>0?DriveClient.Display(name,1024):null);
         });
-        var target=_destination;
         current.FileBusy+=(name,entry,schedule)=>queue.TryEnqueue(()=>ReportBusy(target,path,name,current,entry,schedule));
+        current.RenameFound+=file=>queue.TryEnqueue(()=>
+        {
+            if(_spaces.GetValueOrDefault(target.Id)==current && current.Renamed==file) WarnRenamed(file);
+        });
         current.SuspendMonitoring(_transfers.Blocked);
         current.Start();
-        TrackCloud();
-        await PrimeStates(current);
+        if(visible)
+        {
+            TrackCloud();
+            await PrimeStates(current);
+        }
         if(!resume)
         {
             Notify(selected!=null ? T("Автозагрузка включена для папки «{0}»",Path.GetFileName(path)) : CloudSummary(current));

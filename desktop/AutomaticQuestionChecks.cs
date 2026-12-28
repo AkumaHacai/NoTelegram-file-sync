@@ -147,6 +147,19 @@ public sealed partial class MainWindow
                 _windowActive=true;
                 QuestionVisibilityChanged();
                 Verify(CanAsk && _pendingFiles[key].NextProbe==default,"reactivation schedules a fresh probe");
+                var wait=_pendingFiles[key];
+                Verify(wait.SameQuestion(wait.Later(DateTimeOffset.UtcNow)) &&
+                    !wait.SameQuestion(wait with {Since=wait.Since.AddTicks(1)}) &&
+                    !wait.SameQuestion(wait with {Identity="replaced"}) && !wait.SameQuestion(wait with {Action=BusyAction.Skip}),
+                    "only probe scheduling may change while answering");
+                var accepted=AskBusy(key);
+                await Until(()=>_question?.IsLoaded==true,"probe race question");
+                _pendingFiles[key]=wait.Later(DateTimeOffset.UtcNow);
+                _question!.Hide();
+                await accepted;
+                Verify(_pendingFiles[key].Action==BusyAction.Skip && _askingAbout==null,
+                    "busy answer survives a concurrent probe");
+                _pendingFiles[key]=wait;
                 var ask=AskBusy(key);
                 await Until(()=>_question?.IsLoaded==true,"second busy question");
                 File.Move(path,path+".old");

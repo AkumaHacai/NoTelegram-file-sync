@@ -90,7 +90,10 @@ fn scan_exclude_lock_and_restore() -> Result<()> {
     fs::create_dir_all(src.join("empty"))?;
     fs::write(src.join("folder/файл"), b"abc")?;
     check_space(&src, 3)?;
-    assert!(check_space(&src, u64::MAX).is_err());
+    assert_eq!(
+        check_space(&src, u64::MAX).unwrap_err().to_string(),
+        "Недостаточно места. Проверьте свободное место на диске с папкой и на системном диске."
+    );
     let items = scan(&src)?;
     assert_eq!(
         items.iter().map(|e| e.path.as_str()).collect::<Vec<_>>(),
