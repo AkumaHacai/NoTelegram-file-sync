@@ -87,6 +87,7 @@ public sealed partial class MainWindow
 
         private static string Availability(RestorePreview plan)
         {
+            if(plan.CacheReadPart is {} part) return T("Часть №{0} не читается на диске. Скачаем её повторно.",part);
             if (plan.Parts==0) return T("Копия доступна");
             if (plan.Parts==1) return T(plan.Retained.Parts>0 ? "Проверена 1 часть" : "Доступна 1 часть");
             bool resume=plan.Retained.Parts>0;
@@ -106,7 +107,7 @@ public sealed partial class MainWindow
             cap.Children.Add(FolderLabel(muted:true));
             body.Children.Add(cap);
             var status=Columns(8,GridLength.Auto,Star);
-            status.Children.Add(new FontIcon { Style=(Style)Application.Current.Resources["RestoreAvailable"] });
+            status.Children.Add(new FontIcon { Style=(Style)Application.Current.Resources[plan.CacheReadPart!=null ? "RestoreWarning" : "RestoreAvailable"] });
             var available=Note(Availability(plan),true);
             AutomationProperties.SetAutomationId(available,"RestoreAvailability");
             AutomationProperties.SetLiveSetting(available,AutomationLiveSetting.Polite);

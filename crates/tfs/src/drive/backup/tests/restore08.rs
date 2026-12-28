@@ -32,6 +32,7 @@ struct Remote {
     store: Store,
     log: Vec<Event>,
     fault: Option<(i64, usize, Fault)>,
+    network_at: Option<&'static str>,
     fail_during: Option<i64>,
     corrupt: Option<i64>,
     kill_during: Option<i64>,
@@ -69,6 +70,9 @@ impl Transport for Remote {
         dest: &Path,
     ) -> Result<()> {
         self.log.push(Event::Envelope(saved));
+        if self.network_at == Some("key") {
+            anyhow::bail!(tfs_telegram::SyncStop::timeout());
+        }
         self.store.fetch_wrapped(saved, name, hint, dest)
     }
     fn info(&mut self, id: i64) -> Result<DriveFile> {
@@ -105,6 +109,9 @@ impl Transport for Remote {
     fn download(&mut self, file: &DriveFile, dest: &Path) -> Result<()> {
         if file.name.ends_with(".tfsbackup") {
             self.log.push(Event::Catalog);
+            if self.network_at == Some("catalog") {
+                anyhow::bail!(tfs_telegram::SyncStop::timeout());
+            }
         } else {
             self.log.push(Event::Part(file.id));
             if self.fail_during == Some(file.id) || self.kill_during == Some(file.id) {
@@ -1156,5 +1163,135 @@ fn process_death_between_and_inside_volumes_reuses_only_verified_ciphertext() ->
         assert_eq!(f.remote.payloads(), [2, 3]);
         assert_eq!(fs::read_dir(&f.profile)?.count(), 0);
     }
+    Ok(())
+}
+
+#[test]
+fn metadata_disconnects_are_not_key_or_catalog_corruption() -> Result<()> {
+    for mode in ["catalog", "key"] {
+        let mut f = Sample::new((mode == "key").then_some(true), true)?;
+        f.remote.fail_during = Some(2);
+        assert!(f.run(None).is_err());
+        f.remote.fail_during = None;
+        let plan = f.run(check())?;
+        assert_eq!(plan["retained"]["parts"], 1);
+        f.remote.log.clear();
+        f.remote.network_at = Some(mode);
+        for request in [check(), confirm(&plan)] {
+            let response = reply(f.run(request).unwrap_err());
+            assert_eq!(response["transient"], true);
+            assert_eq!(response["restoreStage"], mode);
+            assert_eq!(response["restoreFailure"], "network");
+            assert!(response.get("retained").is_none());
+            assert_eq!(
+                response["error"],
+                "Telegram не ответил. Проверьте сеть и прокси."
+            );
+            assert!(f.remote.payloads().is_empty());
+            f.no_result()?;
+        }
+        f.remote.network_at = None;
+        let result = f.run(confirm(&plan))?;
+        assert_eq!(f.remote.payloads(), [2, 3]);
+        f.verify(&result)?;
+    }
+    Ok(())
+}
+
+#[test]
+fn every_failed_download_reports_its_own_part_and_actual_cache_progress() -> Result<()> {
+    for number in 1..=3 {
+        let mut f = Sample::new(None, true)?;
+        let plan = f.run(check())?;
+        f.remote.fail_during = Some(number);
+        let response = reply(f.run(confirm(&plan)).unwrap_err());
+        assert_eq!(response["restoreFailure"], "network");
+        assert_eq!(response["restoreStage"], "part");
+        assert_eq!(response["part"], number);
+        assert_eq!(response["retained"]["parts"], number - 1);
+        f.no_result()?;
+        f.remote.fail_during = None;
+        f.remote.log.clear();
+        let plan = f.run(check())?;
+        let result = f.run(confirm(&plan))?;
+        assert_eq!(f.remote.payloads(), (number..=3).collect::<Vec<_>>());
+        f.verify(&result)?;
+    }
+    Ok(())
+}
+
+#[test]
+fn one_unreadable_cached_volume_is_refetched_only_after_confirmation() -> Result<()> {
+    use crate::drive::backup::restore::TEST_CACHE_READ;
+    let mut f = Sample::new(None, true)?;
+    f.remote.fail_during = Some(3);
+    assert!(f.run(None).is_err());
+    f.remote.fail_during = None;
+    f.remote.log.clear();
+    let good = f.run(check())?;
+    assert_eq!(good["retained"]["parts"], 2);
+    let fail = |attempts| {
+        TEST_CACHE_READ.with(|state| state.set((0, attempts, std::io::ErrorKind::Other)))
+    };
+    fail(1);
+    let retry = f.run(check())?;
+    assert_eq!(retry["retained"]["parts"], 2);
+    assert!(retry.get("cacheReadPart").is_none());
+    fail(2);
+    assert!(
+        f.run(confirm(&good)).is_err(),
+        "recalculate space and obtain new confirmation"
+    );
+    fail(2);
+    let plan = f.run(check())?;
+    assert_eq!(plan["retained"]["parts"], 1);
+    assert_eq!(plan["cacheReadPart"], 1);
+    assert_eq!(
+        plan["transferBytes"],
+        f.remote.store.files[0].0.size + f.remote.store.files[2].0.size
+    );
+    assert_eq!(fs::read_dir(&f.profile)?.count(), 2);
+    assert!(f.remote.payloads().is_empty());
+    f.no_result()?;
+    // A failed replacement must not delete the unreadable receipt or its neighbour.
+    f.remote.fail_during = Some(1);
+    fail(2);
+    assert!(f.run(confirm(&plan)).is_err());
+    assert_eq!(fs::read_dir(&f.profile)?.count(), 2);
+    f.no_result()?;
+    f.remote.fail_during = None;
+    f.remote.log.clear();
+    fail(2);
+    let result = f.run(confirm(&plan))?;
+    f.verify(&result)?;
+    assert_eq!(f.remote.payloads(), [1, 3]);
+    assert_eq!(fs::read_dir(&f.profile)?.count(), 0);
+    Ok(())
+}
+
+#[test]
+fn permissions_and_locks_never_discard_a_volume() -> Result<()> {
+    use crate::drive::backup::restore::TEST_CACHE_READ;
+    use std::io::ErrorKind;
+    let mut f = Sample::new(None, true)?;
+    f.remote.fail_during = Some(2);
+    assert!(f.run(None).is_err());
+    f.remote.fail_during = None;
+    f.remote.log.clear();
+    for kind in [ErrorKind::PermissionDenied, ErrorKind::WouldBlock] {
+        TEST_CACHE_READ.with(|state| state.set((0, 1, kind)));
+        let failure = reply(f.run(check()).unwrap_err());
+        assert_ne!(
+            failure["error"],
+            "Локальные части копии изменились. Повторите проверку."
+        );
+        assert_eq!(fs::read_dir(&f.profile)?.count(), 1);
+        assert!(f.remote.payloads().is_empty());
+    }
+    let plan = f.run(check())?;
+    assert_eq!(plan["retained"]["parts"], 1);
+    let result = f.run(confirm(&plan))?;
+    f.verify(&result)?;
+    assert_eq!(f.remote.payloads(), [2, 3]);
     Ok(())
 }

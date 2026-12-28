@@ -56,7 +56,14 @@ public sealed partial class MainWindow
             Expect(stopped.State==TransferState.Cancelled && owner._queueRows.Single().ShowReport==Visibility.Visible);
             var pending=(StackPanel)ReportDialog(owner,stop).Content;
             Expect(pending.Children.OfType<TextBlock>().First().Text==T("Не удалось скачать часть №{0}.",4));
-            Expect(pending.Children.Last() is TextBlock hint && hint.Text==T("Чтобы продолжить, выберите эту же копию и папку."));
+            Expect(pending.Children.Last() is TextBlock hint && hint.Text==T("Чтобы продолжить, выберите ту же копию и папку."));
+            var prior=stop with { Part=null,Saved=null,LastChecked=3 };
+            var historical=(StackPanel)ReportDialog(owner,prior).Content;
+            Expect(historical.Children.OfType<TextBlock>().First().Text==T("Telegram не ответил. Проверьте подключение."));
+            Expect(historical.Children.OfType<StackPanel>().Single() is {Children.Count:1} previous &&
+                AutomationProperties.GetAutomationId(previous)=="RestoreLastChecked");
+            Expect(ErrorMessage(new TemporaryDriveException(ProxyProfile.NoRoute))==T(ProxyProfile.NoRoute));
+            Expect(ErrorMessage(new TemporaryDriveException("bad key"))==T("Telegram не ответил. Проверьте сеть и прокси."));
             var lost=(StackPanel)ReportDialog(owner,stop with {Saved=null,Reason="cancel",Part=null}).Content;
             Expect(lost.Children.Count==2 && lost.Children.Last() is TextBlock cancelled && cancelled.Text==T("Отменено"));
             owner._transfers.ClearFinished();
@@ -268,6 +275,25 @@ public sealed partial class MainWindow
             CheckTable((Grid)((StackPanel)dialog.host.Content).Children.OfType<Expander>().Single().Content,1,"Диск","Нужно","Свободно");
             await Click(T("Восстановить"));
             Expect(await open.WaitAsync(timeout.Token) && dialog.Preview==sharedReady && attempt==5,"fresh local restore");
+
+            int outages=2;
+            dialog=new RestoreDialog(owner,file,()=>Task.FromResult<string?>(null),()=>Task.FromResult<string?>(first),
+                (_,_,_)=>outages-->0 ? throw new TemporaryDriveException("corrupt") : Task.FromResult(resume));
+            open=dialog.ShowAsync();
+            await SetupInput();
+            await Click(CheckLabel);
+            Expect(dialog.retryPage && dialog.Dialog.PrimaryButtonText==T("Проверить снова") &&
+                dialog.Dialog.CloseButtonText==T("Назад") && dialog.Preview==null && !dialog.Confirming,
+                "network failure uses a dedicated retry step");
+            await Click(T("Назад"));
+            Expect(!open.IsCompleted && dialog.Key.Ready && dialog.Destination==first &&
+                dialog.Dialog.CloseButtonText==T("Отмена"),"offline back preserves the key and folder");
+            await Click(CheckLabel);
+            await Click(T("Проверить снова"));
+            Expect(dialog.Preview==resume && dialog.Confirming && dialog.Dialog.CloseButtonText==T("Отмена"),
+                "retry uses fresh metadata and requires confirmation");
+            await Click(T("Отмена"));
+            Expect(!await open.WaitAsync(timeout.Token) && !dialog.Key.Ready,"cancel after retry forgets the password");
 
             bool cancelled=false;
             dialog=new RestoreDialog(owner,file,()=>Task.FromResult<string?>(null),()=>Task.FromResult<string?>(first),

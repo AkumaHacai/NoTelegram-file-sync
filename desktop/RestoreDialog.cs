@@ -22,6 +22,7 @@ public sealed partial class MainWindow
         private readonly CancellationTokenSource lifetime = new();
         private Task? pending;
         private bool busy;
+        private bool retryPage;
 
         internal readonly ContentDialog Dialog;
         internal KeyInput Key { get; private set; } = null!;
@@ -106,6 +107,13 @@ public sealed partial class MainWindow
                     FocusStep();
                 }
             };
+            Dialog.CloseButtonClick+=(_,args)=>
+            {
+                if(!retryPage || busy) return;
+                args.Cancel=true;
+                Setup();
+                FocusStep();
+            };
             Dialog.Closing+=(_,_)=>lifetime.Cancel();
         }
 
@@ -130,6 +138,8 @@ public sealed partial class MainWindow
         private void Setup()
         {
             Preview=null;
+            retryPage=false;
+            Dialog.CloseButtonText=T("Отмена");
             Dialog.Title=T("Восстановление из копии");
             Dialog.PrimaryButtonText=CheckLabel;
             Dialog.SecondaryButtonText="";
@@ -204,6 +214,25 @@ public sealed partial class MainWindow
         private void ShowError(Exception ex)
         {
             Setup();
+            if(ex is TemporaryDriveException && ex.Message is not (ProxyProfile.NoRoute or
+                ProxyProfile.TgWsMissing or ProxyProfile.SystemMissing) && RestoreProblem.From(ex)?.Part==null)
+            {
+                retryPage=true;
+                Dialog.Title=T("Telegram не ответил");
+                Dialog.PrimaryButtonText=T("Проверить снова");
+                Dialog.CloseButtonText=T("Назад");
+                var body=new StackPanel {Width=340,Spacing=12};
+                var caption=Columns(12,GridLength.Auto,Star);
+                caption.Children.Add(new FontIcon {Glyph="\uE8B7",FontSize=17});
+                Add(caption,SingleLine(Note(RestoreReport.CopyName(file),true)),1);
+                body.Children.Add(caption);
+                var hint=Note(T("Проверьте интернет и настройки прокси."));
+                AutomationProperties.SetAutomationId(hint,"RestoreNetwork");
+                AutomationProperties.SetLiveSetting(hint,AutomationLiveSetting.Assertive);
+                body.Children.Add(hint);
+                host.Content=body;
+                return;
+            }
             error.Text=DriveClient.Display(T(ErrorMessage(ex)));
             error.Visibility=Visibility.Visible;
         }
@@ -213,6 +242,8 @@ public sealed partial class MainWindow
             if (busy || Destination is not {} path || !Key.Ready) return;
             busy=true;
             Edited();
+            retryPage=false;
+            Dialog.CloseButtonText=T("Отмена");
             Dialog.PrimaryButtonText=T("Проверяем…");
             try
             {

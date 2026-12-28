@@ -122,13 +122,14 @@ internal sealed record RestoreSpace(bool Ready,RestoreDisk[] Disks)
 }
 internal sealed record RestorePreview(string Status,string Plan,long Files,long Bytes,long Parts,long Skipped,
     long TransferBytes,long TemporaryBytes,RestoreProgress Retained,RestoreSpace Space,
-    string[]? Restricted=null,string? Token=null)
+    string[]? Restricted=null,string? Token=null,long? CacheReadPart=null)
 {
     internal static bool ValidToken(string? value) => value is {Length:64} && value.All(char.IsAsciiHexDigit);
     internal bool Valid => Status=="partsAvailable" && ValidToken(Plan) &&
         Files>=0 && Bytes>=0 && Parts>=0 && Skipped>=0 && TransferBytes>=0 && TemporaryBytes>=0 &&
         Retained is {Parts:>=0,Bytes:>=0} && (Retained.Parts==0)==(Retained.Bytes==0) &&
         Retained.Parts<=Parts && Retained.Bytes<=TemporaryBytes &&
+        (CacheReadPart==null || CacheReadPart>0 && CacheReadPart<=Parts && Retained.Parts<Parts) &&
         (Retained.Parts==Parts)==(TransferBytes==0) && Space is {Valid:true} &&
         (Restricted==null ? Token==null : Restricted.Length>0 && ValidToken(Token) &&
             Restricted.All(p=>!string.IsNullOrEmpty(p) && p.Split('/').All(TreePlan.BackupSegment)));
@@ -151,7 +152,7 @@ internal sealed record RestorePreview(string Status,string Plan,long Files,long 
     }
 }
 internal sealed record RestoreProblem(string? RestoreFailure,long? Part,string? Status,RestoreProgress? Retained,
-    string? Retry,RestoreSpace? Space,bool CleanupPending=false)
+    string? Retry,RestoreSpace? Space,bool CleanupPending=false,string? RestoreStage=null)
 {
     internal static RestoreProblem? From(Exception error) => error.Data[typeof(RestoreProblem)] as RestoreProblem;
 }

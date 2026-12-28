@@ -186,6 +186,25 @@ internal static class BackupRestoreTest
                 Check(!stop.ToString().Contains("fixture"));
             }
         }
+        foreach(var stage in new[]{"catalog","key",null})
+        {
+            var early=new TemporaryDriveException("not a real key");
+            if(stage!=null) early.Data[typeof(RestoreProblem)]=new RestoreProblem("network",null,null,null,null,null,RestoreStage:stage);
+            var prior=RestoreReport.Stopped(source,output,checkedPlan,early,sameSelection:true);
+            Check(prior is {Saved:null,LastChecked:1,Reason:"network",Part:null});
+            Check(RestoreReport.Stopped(source,output,checkedPlan,early) is {LastChecked:null});
+            foreach(var current in new[]{new RestoreProgress(0,0),new(4,4),new(1,-1)})
+            {
+                early.Data[typeof(RestoreProblem)]=new RestoreProblem("network",null,"interrupted",current,
+                    "sameBackupAndParent",null,RestoreStage:stage);
+                Check(RestoreReport.Stopped(source,output,checkedPlan,early,true) is {LastChecked:null,Saved:null});
+            }
+            early.Data[typeof(RestoreProblem)]=new RestoreProblem("network",2,null,null,null,null,RestoreStage:"part");
+            Check(RestoreReport.Stopped(source,output,checkedPlan,early,true) is {LastChecked:null,Part:2});
+        }
+        Check(RestoreReport.Stopped(source,output,checkedPlan,new TemporaryDriveException(ProxyProfile.NoRoute),true) is
+            {Reason:"route",LastChecked:1,Saved:null});
+        Check(!(checkedPlan with {CacheReadPart=0}).Valid && !(checkedPlan with {CacheReadPart=4}).Valid);
         var unknown=new IOException("DO_NOT_KEEP_123");
         var interrupted=RestoreReport.Stopped(source,output,checkedPlan,unknown);
         Check(interrupted is {Saved:null,Part:null,Reason:"unknown"} && !interrupted.ToString().Contains("DO_NOT_KEEP_123"));

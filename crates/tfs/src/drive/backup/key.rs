@@ -163,7 +163,7 @@ impl Key {
                 checkpoint()?;
                 transport
                     .fetch_wrapped(saved, &name, hint, &path)
-                    .context(MISSING)?;
+                    .map_err(|error| restore::metadata_failure(error, "key", MISSING))?;
                 ensure!(
                     fs::metadata(&path)?.len() == WRAPPED_KEY_SIZE as u64,
                     "{MISSING}"

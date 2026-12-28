@@ -123,7 +123,9 @@ public sealed partial class MainWindow : Window
     private static string ErrorMessage(Exception error) => error switch
     {
         _ when RestoreProblem.From(error) is {Part:>0} problem => PartError(problem.RestoreFailure,problem.Part.Value),
-        TemporaryDriveException {Message:"истекло время ожидания TDLib"} => T("Telegram не ответил. Проверьте сеть и прокси."),
+        TemporaryDriveException {Message:ProxyProfile.NoRoute or ProxyProfile.TgWsMissing or ProxyProfile.SystemMissing
+            or "Telegram ещё не загрузил чат."} => T(error.Message),
+        TemporaryDriveException => T("Telegram не ответил. Проверьте сеть и прокси."),
         InvalidOperationException or InvalidDataException when Locale.Current==0 || Locale.Known(error.Message) => T(error.Message),
         InvalidOperationException when error.Message.StartsWith("ошибка TDLib ",StringComparison.Ordinal)
             => "TDLib " + error.Message.Split(' ')[^1],
