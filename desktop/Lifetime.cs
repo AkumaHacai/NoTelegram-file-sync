@@ -32,7 +32,11 @@ public sealed partial class MainWindow
             _transfers.Changed+=RefreshTray;
             if(_background && !_tray.Show(true)) _background=false;
         }
-        catch { _background=false; }
+        catch(Exception ex)
+        {
+            if(App.Smoke) App.Record($"Tray initialization failed: {ex.GetType().Name} (0x{ex.HResult:X8})");
+            _background=false;
+        }
         var queue=DispatcherQueue;
         void Availability(object? sender,NetworkAvailabilityEventArgs args)=>queue.TryEnqueue(()=>Wake(true));
         void AddressChanged(object? sender,EventArgs args)=>queue.TryEnqueue(()=>Wake(true));

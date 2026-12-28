@@ -24,12 +24,12 @@ internal sealed class TrayHost : IDisposable
     }
 
     private delegate nint Proc(nint window,uint message,nuint w,nint l,nuint id,nuint data);
-    [DllImport("comctl32.dll")] private static extern bool SetWindowSubclass(nint window,Proc proc,nuint id,nuint data);
+    [DllImport("comctl32.dll",SetLastError=true)] private static extern bool SetWindowSubclass(nint window,Proc proc,nuint id,nuint data);
     [DllImport("comctl32.dll")] private static extern bool RemoveWindowSubclass(nint window,Proc proc,nuint id);
     [DllImport("comctl32.dll")] private static extern nint DefSubclassProc(nint window,uint message,nuint w,nint l);
-    [DllImport("shell32.dll",CharSet=CharSet.Unicode)] private static extern bool Shell_NotifyIcon(uint action,ref IconData icon);
+    [DllImport("shell32.dll",CharSet=CharSet.Unicode,SetLastError=true)] private static extern bool Shell_NotifyIcon(uint action,ref IconData icon);
     [DllImport("user32.dll",CharSet=CharSet.Unicode)] private static extern uint RegisterWindowMessage(string name);
-    [DllImport("user32.dll",CharSet=CharSet.Unicode)] private static extern nint LoadImage(nint instance,string file,uint type,int x,int y,uint flags);
+    [DllImport("user32.dll",CharSet=CharSet.Unicode,SetLastError=true)] private static extern nint LoadImage(nint instance,string file,uint type,int x,int y,uint flags);
     [DllImport("user32.dll")] private static extern bool DestroyIcon(nint icon);
     [DllImport("user32.dll")] private static extern nint CreatePopupMenu();
     [DllImport("user32.dll")] private static extern bool DestroyMenu(nint menu);
@@ -53,8 +53,14 @@ internal sealed class TrayHost : IDisposable
         icon=new(){Size=(uint)Marshal.SizeOf<IconData>(),Window=window,Id=1,Flags=7,Message=Callback,
             Icon=LoadImage(0,Path.Combine(AppContext.BaseDirectory,"Brand","NoTFS.ico"),1,0,0,0x50),
             Tip="NoTFS",Info="",Title=""};
+        if(App.Smoke)
+        {
+            int error=Marshal.GetLastPInvokeError();
+            App.Record($"Tray data size={icon.Size} window={window!=0} icon={icon.Icon!=0} load={error} restartMessage={restarted!=0}");
+        }
         if(!SetWindowSubclass(window,proc,1,0))
         {
+            if(App.Smoke) App.Record($"Tray subclass failed, status={Marshal.GetLastPInvokeError()}");
             DestroyIcon(icon.Icon);
             throw new InvalidOperationException();
         }
@@ -63,7 +69,12 @@ internal sealed class TrayHost : IDisposable
     internal bool Show(bool show)
     {
         if(show==Visible) return true;
-        if(show && (icon.Icon==0 || !Shell_NotifyIcon(0,ref icon))) return false;
+        if(show && icon.Icon==0) return false;
+        if(show && !Shell_NotifyIcon(0,ref icon))
+        {
+            if(App.Smoke) App.Record($"Tray NIM_ADD failed, status={Marshal.GetLastPInvokeError()}");
+            return false;
+        }
         if(!show) Shell_NotifyIcon(2,ref icon);
         Visible=show;
         return true;
