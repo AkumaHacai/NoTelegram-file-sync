@@ -187,22 +187,8 @@ public sealed partial class MainWindow
                 var owner=Client;
                 try
                 {
-                    var available=await WarmDirectory(owner);
+                    await WarmDirectory(owner);
                     if(owner!=_client || _session==null || _stopping || _quitting) return;
-                    if(available!=null && _awaitingDirectory.Count!=0)
-                    {
-                        foreach(var id in _awaitingDirectory.ToArray())
-                        {
-                            if(_busy || _transfers.Blocked) { Wake(true); break; }
-                            if(!_syncRules.TryGetValue(id,out var rule) ||
-                                rule.Target.TopicId==0 && !available.Any(t=>t.CanWrite && t.SameDestination(rule.Target))) continue;
-                            await TryRestoreRule(rule,waking:true);
-                            if(owner!=_client || _session==null || _stopping || _quitting) return;
-                            if(_busy && _awaitingDirectory.Contains(id)) Wake(true);
-                        }
-                        UpdateAccount();
-                        UpdateSyncTimer(catchUp:true);
-                    }
                 }
                 finally { _refreshingDirectory=false; }
             }

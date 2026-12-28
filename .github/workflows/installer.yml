@@ -170,7 +170,6 @@ jobs:
               $payload.Add($path, (Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash)
             }
             Confirm-NoTFSApp $portable
-            ./tools/check-lifetime.ps1 -OutputPath $portable
           }
           if (Test-Path previous/*.msi) {
             Invoke-NoTFSInstaller i (Get-Item previous/*.msi).FullName
@@ -229,6 +228,32 @@ jobs:
         run: |
           dotnet run --project desktop/tests/AdapterSmoke.csproj -c Release --no-build -- --cloud-native
           if ($LASTEXITCODE) { throw 'Native Cloud Files check failed' }
+      - name: Check the real notification area, exit and background queue
+        if: env.TAG == ''
+        run: |
+          # A hosted runner may start without the Explorer desktop. Set it
+          # up on this disposable VM only. Never replace a running shell.
+          Add-Type -Namespace NoTFSFixture -Name Shell -MemberDefinition @'
+          [System.Runtime.InteropServices.DllImport("user32.dll", CharSet=System.Runtime.InteropServices.CharSet.Unicode)]
+          public static extern System.IntPtr FindWindow(string cls, System.IntPtr title);
+          '@
+          $session = (Get-Process -Id $PID).SessionId
+          $explorer = @(Get-Process -Name explorer -ErrorAction SilentlyContinue | Where-Object SessionId -eq $session)
+          function Test-NoTFSTaskbar {
+            [NoTFSFixture.Shell]::FindWindow('Shell_TrayWnd', [IntPtr]::Zero) -ne [IntPtr]::Zero
+          }
+          $tray = Test-NoTFSTaskbar
+          Write-Host "Shell on $env:ARCH in session $session, Explorer count $($explorer.Count), taskbar $tray"
+          if (!$tray -and !$explorer.Count -and $env:RUNNER_ENVIRONMENT -eq 'github-hosted') {
+            Start-Process -FilePath "$env:SystemRoot\explorer.exe" -WindowStyle Hidden
+          }
+          $limit = [DateTime]::UtcNow.AddSeconds(25)
+          while (!$tray -and [DateTime]::UtcNow -lt $limit) {
+            Start-Sleep -Milliseconds 500
+            $tray = Test-NoTFSTaskbar
+          }
+          Write-Host "Taskbar before the real Shell_NotifyIcon test: $tray"
+          ./tools/check-lifetime.ps1 -OutputPath (Resolve-Path portable).Path
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: env.TAG == '' && inputs.keep_packages
         with:

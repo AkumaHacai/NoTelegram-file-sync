@@ -1,5 +1,17 @@
 # NoTFS changes
 
+## 0.9.0-pre.1 for Windows 11
+
+[Preview branch](https://github.com/AkumaHacai/NoTelegram-file-sync/tree/codex/0.9-background) / [Windows guide in Russian](docs/desktop.md) / [Test plan](docs/technical-plan.md#09)
+
+- Check an encrypted backup before downloading its volumes. Choose the destination, supply the key and check which parts are available, how much data to download and how much space each drive needs. Keep your original key file or access to the key message and its password.
+- To resume, select the same backup and parent folder. NoTFS reuses verified data when available. Open the restore report in Transfers to review the result and skipped files. Clearing completed transfers or exiting discards the reports.
+- Starting at Windows sign-in and staying in the notification area after closing the window are independent choices. Both start off. Pause defers new work. Full exit stops transfers. Download online-only files before disconnecting a folder.
+- A later chat refresh can reconnect a saved folder after a partial response. A manually cancelled transfer stays cancelled on exit. File Explorer commands stay in the current Windows session.
+- The welcome screen puts [Telegram feedback](https://t.me/ReplyForMe_app) in the top right and omits the routine credentials status. First-use help and the test network warning remain visible when relevant.
+
+Exit all copies before installing the matching x64 or ARM64 MSI, or extract the ZIP into an empty directory. Disable Windows startup before moving or uninstalling that copy. These preview packages are unsigned. Compare each file with `SHA256SUMS.txt` and keep independent backups. Stable updates stay on 0.7.6. See the candidate and published installer checks in [Actions](https://github.com/AkumaHacai/NoTelegram-file-sync/actions/workflows/installer.yml). Physical sleep, a new Windows session, all key locations on a clean profile and live topic routing still need manual verification.
+
 ## 0.7.6 · File versions, Telegram topics and folder management
 
 [Windows 11 stable release](https://github.com/AkumaHacai/NoTelegram-file-sync/releases/tag/v0.7.6) · [Test results](docs/status.md#076-release-checks) · [Changes since 0.7.5](https://github.com/AkumaHacai/NoTelegram-file-sync/compare/v0.7.5...v0.7.6)

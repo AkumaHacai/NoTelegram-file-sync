@@ -151,23 +151,22 @@ public sealed partial class MainWindow
         else _targets[index]=target;
     }
 
-    private async Task<List<Target>?> WarmDirectory(DriveClient owner)
+    private async Task WarmDirectory(DriveClient owner)
     {
         try
         {
             var available=await owner.TargetsAsync();
-            if(owner!=_client || _session==null) return null;
+            if(owner!=_client || _session==null || _stopping || _quitting) return;
             var live=available.Select(group=>group.Id).ToHashSet();
             _targets.RemoveAll(t=>t.Id!=_destination.Id && !live.Contains(t.Id) && !Connected(t.Id));
             foreach(var group in available) UpdateTarget(group);
             RebuildSidebar();
             if(TargetPopup.IsOpen) UpdateTargetRows();
             _=WarmPages(owner);
-            return available;
+            if(_awaitingDirectory.Count!=0) await RestoreAvailableRules(owner,available);
         }
         catch(Exception) when(owner!=_client || _session==null) {}
         catch { Notify("Не удалось загрузить список. Нажмите «Обновить».",InfoBarSeverity.Warning); }
-        return null;
     }
 
     private async Task LoadTargets()

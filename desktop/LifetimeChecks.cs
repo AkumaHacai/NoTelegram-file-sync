@@ -75,6 +75,14 @@ public sealed partial class MainWindow
             using var user=Registry.CurrentUser.CreateSubKey(sandbox,true,RegistryOptions.Volatile);
             _startup=new(user,Environment.ProcessPath!,RegistryOptions.Volatile);
             Check(!_startup.SignIn && !_startup.Background,"clean opt-in defaults");
+            var shell=_tray;
+            _tray=null;
+            bool rejected=false;
+            try { ApplyStartup(true,true); }
+            catch(InvalidOperationException) { rejected=true; }
+            finally { _tray=shell; }
+            Check(rejected && !_background && !_startup.SignIn && !_startup.Background,
+                "missing tray keeps foreground mode and both settings unchanged");
             ApplyStartup(true,true);
             Check(_startup.SignIn && _tray?.Visible==true,"registered isolated login and shell icon");
             ApplyStartup(false,true);

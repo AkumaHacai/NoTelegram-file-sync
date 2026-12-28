@@ -35,6 +35,25 @@ public sealed partial class MainWindow
         else if(paused) Notify(ReviewSchedule,InfoBarSeverity.Warning);
     }
 
+    // The first reply after wake can be incomplete. A later successful refresh
+    // must reattach saved folders even if there is no further network event.
+    private async Task RestoreAvailableRules(DriveClient owner,List<Target> available)
+    {
+        foreach(var id in _awaitingDirectory.ToArray())
+        {
+            if(_transfers.Blocked) break; // Resume triggers its own reconciliation.
+            if(_busy) { Wake(true); break; }
+            if(!_syncRules.TryGetValue(id,out var rule) ||
+                rule.Target.TopicId==0 && !available.Any(t=>t.CanWrite && t.SameDestination(rule.Target))) continue;
+            await TryRestoreRule(rule,waking:true);
+            if(owner!=_client || _session==null || _stopping || _quitting) return;
+            if(_busy && _awaitingDirectory.Contains(id)) Wake(true);
+        }
+        UpdateAccount();
+        UpdateSyncTimer(catchUp:true);
+        UpdateScheduleClock();
+    }
+
     private async Task<bool> TryRestoreRule(SyncRule rule,bool waking=false)
     {
         long id=rule.Target.Id;

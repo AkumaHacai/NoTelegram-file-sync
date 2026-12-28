@@ -78,6 +78,9 @@ public sealed partial class MainWindow
             _session=new(42,1_990_000_000);
             using var output=new StringWriter();
             const string response="""{"ok":true,"targets":[{"id":-55,"title":"fixture","kind":"group"}]}""";
+            // These fixtures answer directory requests only. Keep the first
+            // page cached so speculative listing cannot consume a reply.
+            _recentPages[target.Id]=new([],null);
             _client=new DriveClient(new StringReader(response+"\n"+response),output);
             _syncRules[target.Id]=rule;
             Check(!await TryRestoreRule(rule),"unavailable directory defers saved rule");
@@ -88,6 +91,24 @@ public sealed partial class MainWindow
             _reconcile=true;
             await Recheck();
             Check(_folders.Count==1 && _connections.Count==1,"second wake retains a single binding");
+            DisconnectSync(target.Id);
+            _targets.RemoveAll(t=>t.Id==target.Id);
+            _client.Dispose();
+            const string empty="""{"ok":true,"targets":[]}""";
+            _client=new DriveClient(new StringReader(empty+"\n"+response+"\n"+response),TextWriter.Null);
+            await TryRestoreRule(rule);
+            _reconcile=true;
+            await Recheck();
+            Check(_awaitingDirectory.Contains(target.Id) && !_folders.ContainsKey(target.Id),"incomplete wake does not attach an unavailable chat");
+            _transfers.SetAvailability(true,false);
+            await WarmDirectory(_client);
+            Check(_awaitingDirectory.Contains(target.Id) && !_folders.ContainsKey(target.Id),"refresh respects a paused deferred folder");
+            _transfers.SetAvailability(false,false);
+            // A successful explicit refresh can follow a wake with no second
+            // network event. It must bind the saved rule, not just draw the chat.
+            await WarmDirectory(_client);
+            Check(_folders.GetValueOrDefault(target.Id)==path && !_awaitingDirectory.Contains(target.Id),
+                "later directory refresh restores the deferred folder without a second wake");
             DisconnectSync(target.Id);
             _targets.RemoveAll(t=>t.Id==target.Id);
             _client.Dispose();
