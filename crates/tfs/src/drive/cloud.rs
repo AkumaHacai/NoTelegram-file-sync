@@ -5,8 +5,8 @@ use crate::paths;
 use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap};
-use std::fs::{self, File};
-use std::io::{Seek, Write};
+use std::fs::File;
+use std::io::{Read, Seek, Write};
 use std::path::{Path, PathBuf};
 use tempfile::TempDir;
 use tfs_telegram::{Desktop, DriveFile, DrivePage, Session};
@@ -30,7 +30,12 @@ pub(super) trait Drive {
     fn recent(&mut self) -> Result<Vec<DriveFile>>;
     fn info(&mut self, id: i64) -> Result<DriveFile>;
     fn fetch(&mut self, file: &DriveFile, path: &Path, fresh: bool) -> Result<blake3::Hash>;
-    fn send(&mut self, path: &Path, caption: &str) -> Result<DriveFile>;
+    fn send(
+        &mut self,
+        path: &Path,
+        caption: &str,
+        checkpoint: &mut dyn FnMut() -> Result<()>,
+    ) -> Result<DriveFile>;
 }
 
 impl Drive for Session {
@@ -56,8 +61,13 @@ impl Drive for Session {
             self.drive_download_for_read(file, path)
         }
     }
-    fn send(&mut self, path: &Path, caption: &str) -> Result<DriveFile> {
-        self.drive_send_sync(path, caption, &mut || Ok(()))
+    fn send(
+        &mut self,
+        path: &Path,
+        caption: &str,
+        checkpoint: &mut dyn FnMut() -> Result<()>,
+    ) -> Result<DriveFile> {
+        self.drive_send_sync(path, caption, checkpoint)
     }
 }
 
@@ -353,16 +363,54 @@ fn head_path(profile: &Path, drive: &impl Drive, root: i64) -> PathBuf {
     profile.join(format!("cloud-{}.head", blake3::hash(identity.as_bytes())))
 }
 
-fn check_head(drive: &mut impl Drive, file: &DriveFile, rev: &Revision, head: &Path) -> Result<()> {
-    if head.try_exists()? {
-        let md = fs::symlink_metadata(head)?;
+// An eight-byte record is a confirmed high-water mark, including old clients.
+// Before sending the logical document, also store a fingerprint of its exact
+// parent, version, path and contents. An unknown result must survive a restart.
+#[derive(Default, PartialEq)]
+struct Head {
+    id: i64,
+    intent: Option<blake3::Hash>,
+}
+
+impl Head {
+    fn load(path: &Path) -> Result<Self> {
+        if !path.try_exists()? {
+            return Ok(Self::default());
+        }
+        let mut file = files::guard(path)?;
         ensure!(
-            md.is_file() && md.len() == 8 && paths::resolve(head)? == head,
+            single_link(&file)? && paths::resolve(path)? == path,
             "{CONFLICT}"
         );
-        let raw: [u8; 8] = fs::read(head)?.try_into().ok().context(CONFLICT)?;
-        ensure!(i64::from_le_bytes(raw) <= file.id, "{CONFLICT}");
+        let mut id = [0; 8];
+        file.read_exact(&mut id)?;
+        let id = i64::from_le_bytes(id);
+        ensure!(id > 0, "{CONFLICT}");
+        let intent = match file.metadata()?.len() {
+            8 => None,
+            40 => {
+                let mut fingerprint = [0; 32];
+                file.read_exact(&mut fingerprint)?;
+                Some(blake3::Hash::from(fingerprint))
+            }
+            _ => anyhow::bail!("{CONFLICT}"),
+        };
+        Ok(Self { id, intent })
     }
+
+    fn save(&self, path: &Path) -> Result<()> {
+        let mut tmp = tempfile::NamedTempFile::new_in(path.parent().context(BAD_PATH)?)?;
+        tmp.write_all(&self.id.to_le_bytes())?;
+        if let Some(intent) = self.intent {
+            tmp.write_all(intent.as_bytes())?;
+        }
+        tmp.as_file().sync_all()?;
+        tmp.persist(path).context(CHANGED)?;
+        Ok(())
+    }
+}
+
+fn check_head(drive: &mut impl Drive, file: &DriveFile, rev: &Revision) -> Result<()> {
     if let Some(hash) = rev.previous {
         let previous = drive.info(rev.parent)?;
         let prior = revision(&previous, drive.chat()).context(CONFLICT)?;
@@ -577,31 +625,105 @@ impl Workspace {
             drive,
             rev.root,
         );
-        check_head(drive, &file, &rev, &head)?;
         let previous = blake3::hash(version.as_bytes());
         let mut caption = format!("{PREFIX}{} {id} {previous} {digest}", rev.root);
         if let Some(tree) = sync::tree_path(&file) {
             caption.push('\n');
             caption.push_str(tree);
         }
-        // Consume this upload lease before the request. An ambiguous timeout
-        // must never cause a silent resend of the same local transaction.
-        lease.writable = false;
-        let sent = drive.send(path, &caption).context(CHANGED)?;
+        // The account worker serializes requests. Also exclude independent
+        // workers using the same profile across the check and atomic replace.
+        #[cfg(windows)]
+        let _writer = {
+            use std::os::windows::fs::OpenOptionsExt;
+            use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_DELETE_ON_CLOSE;
+            File::options()
+                .write(true)
+                .create_new(true)
+                .share_mode(0)
+                .custom_flags(FILE_FLAG_DELETE_ON_CLOSE)
+                .open(head.with_file_name("cloud-write.lock"))
+                .context(CHANGED)?
+        };
+        #[cfg(not(windows))]
+        let _writer = {
+            let directory = File::open(profile)?;
+            directory.try_lock().context(CHANGED)?;
+            directory
+        };
+        let saved = Head::load(&head)?;
+        let mut fingerprint = blake3::Hasher::new();
+        fingerprint.update(&drive.account().to_le_bytes());
+        fingerprint.update(&drive.chat().to_le_bytes());
+        fingerprint.update(file.name.as_bytes());
+        fingerprint.update(b"\0");
+        fingerprint.update(caption.as_bytes());
+        let intent = Head {
+            id,
+            intent: Some(fingerprint.finalize()),
+        };
+        let size = reader.metadata()?.len();
+        let sent = if saved.intent.is_some() || saved.id > id {
+            // Recover an ambiguous acknowledgement or a lost IPC reply. A
+            // delayed search index cannot be used as evidence of non-delivery.
+            ensure!(saved.intent.is_none() || saved == intent, "{CONFLICT}");
+            lease.writable = false;
+            let history = versions(drive, &file, &rev)?;
+            let mut candidates =
+                history.range((std::ops::Bound::Excluded(id), std::ops::Bound::Unbounded));
+            let (_, found) = candidates.next().context(CHANGED)?;
+            ensure!(
+                candidates.next().is_none()
+                    && (saved.intent.is_some() || found.id == saved.id)
+                    && found.caption == caption
+                    && found.size == size
+                    && found.name == file.name,
+                "{CONFLICT}"
+            );
+            let candidate = revision(found, drive.chat()).context(CONFLICT)?;
+            check_head(drive, found, &candidate)?;
+            let (verify, _lease) = self.allocate(profile, found.clone(), false)?;
+            ensure!(
+                drive.fetch(found, &verify, true).context(FRESH)? == digest
+                    && drive.info(found.id)? == *found,
+                "{FRESH}"
+            );
+            found.clone()
+        } else {
+            check_head(drive, &file, &rev)?;
+            lease.writable = false;
+            let mut marked = false;
+            let result = drive.send(path, &caption, &mut || {
+                ensure!(!marked && Head::load(&head)? == saved, "{CONFLICT}");
+                intent.save(&head)?;
+                marked = true;
+                Ok(())
+            });
+            if marked
+                && let Err(error) = &result
+                && tfs_telegram::SyncStop::refused_submission(error)
+            {
+                // A definite refusal leaves the current document as the base.
+                ensure!(Head::load(&head)? == intent, "{CONFLICT}");
+                Head { id, intent: None }.save(&head)?;
+            }
+            result.context(CHANGED)?
+        };
         let updated = revision(&sent, drive.chat()).context(CHANGED)?;
         ensure!(
             sent.caption == caption
                 && sent.name == file.name
-                && sent.size == reader.metadata()?.len()
+                && sent.size == size
                 && sent.id > id
                 && updated.parent == id
                 && updated.root == rev.root,
             "{CHANGED}"
         );
-        let mut tmp = tempfile::NamedTempFile::new_in(profile)?;
-        tmp.write_all(&sent.id.to_le_bytes())?;
-        tmp.as_file().sync_all()?;
-        tmp.persist(head).context(CHANGED)?;
+        Head {
+            id: sent.id,
+            intent: None,
+        }
+        .save(&head)?;
         // A second device can publish between the preflight and acknowledgement.
         // The local head above prevents an automatic resend after an ambiguous reply.
         let tree = sync::tree_path(&file);
