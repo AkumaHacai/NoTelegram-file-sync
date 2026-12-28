@@ -90,6 +90,8 @@ public sealed partial class MainWindow
             Require(BoundsOf(TargetTitle).Right<=BoundsOf(LocalFolderButton).Left &&
                     BoundsOf(LocalFolderButton).Right<=BoundsOf(QueueButton).Left,"title actions collided");
             Require(Selected==selected && _destination==target && Files.ActualHeight>=72,"selection or file viewport lost");
+            Require(Math.Abs(BoundsOf(SelectionPanel).Right-BoundsOf(Files).Right-8)<1.1 &&
+                Math.Abs(BoundsOf(SelectionPanel).Left-BoundsOf(Files).Left+8)<1.1,"selection moved outside file list");
             if(Files.ContainerFromIndex(0) is not ListViewItem {ContentTemplateRoot: FrameworkElement row})
                 throw new InvalidDataException("Missing visible result");
             var name=(TextBlock)row.FindName("RowName");
@@ -162,7 +164,8 @@ public sealed partial class MainWindow
             await Task.Delay(20);
             if(elapsed.ElapsedMilliseconds>=2500)
                 throw new InvalidDataException($"Chat panel did not settle on {PageRoot.Language}: {Workspace.DisplayMode}, open={Workspace.IsPaneOpen}, {BoundsOf(Sidebar)}, {BoundsOf(FileCard)}");
-            settled=Math.Abs(BoundsOf(Sidebar).Left-Manager.Padding.Left)<1 ? settled+1 : 0;
+            settled=Math.Abs(BoundsOf(Sidebar).Left-Manager.Padding.Left)<1 &&
+                Math.Abs(BoundsOf(FileCard).Left-Manager.Padding.Left-Workspace.OpenPaneLength)<1 ? settled+1 : 0;
         }
     }
 }

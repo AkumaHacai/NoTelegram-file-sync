@@ -147,6 +147,8 @@ public sealed partial class MainWindow
             Files.ItemTemplate=template;
         }
         Viewport.FlowDirection=Manager.FlowDirection=Status.FlowDirection=Progress.FlowDirection=dir;
+        Workspace.FlowDirection=FileCard.FlowDirection=ActionStrip.FlowDirection=dir;
+        SelectionPanel.FlowDirection=FileSummary.FlowDirection=dir;
         Files.FlowDirection=NameHeading.FlowDirection=SizeHeading.FlowDirection=dir;
         StatusHeading.FlowDirection=DateHeading.FlowDirection=dir;
         foreach(var label in _labels) label();

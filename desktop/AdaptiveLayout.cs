@@ -100,6 +100,10 @@ public sealed partial class MainWindow
         WelcomeCopy.Spacing=shortWindow ? 8 : 14;
         WelcomeActions.Margin=new Thickness(0,shortWindow ? 6 : 17,0,0);
         WelcomeNotice.Padding=shortWindow ? new Thickness(0,10,0,4) : new Thickness(0,20,0,10);
+        // A collapsed SplitView has no valid content width. Applying an
+        // overlay transition there leaves its RTL footer one pane-width
+        // away from the list on first show, especially without animations.
+        if(Manager.Visibility!=Visibility.Visible) return;
         bool compact=width<920 || height<500;
         bool changed=_compact!=compact;
         _compact=compact;
