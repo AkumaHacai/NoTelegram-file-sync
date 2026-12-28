@@ -24,7 +24,7 @@ public sealed partial class MainWindow
         SaveButton.IsEnabled = !_busy && !backup && file != null;
         OpenButton.IsEnabled = !_busy && file != null;
         OpenButton.Content = T(restricted ? "Скачать без запуска" : file?.LocalOnly==true ? "Показать в папке" : backup ? "Восстановить…" : "Открыть");
-        ActionHint.Text = restricted ? T("Файл можно сохранить. NoTFS не будет его запускать.") : file?.LocalOnly==true ? DriveClient.Display(file.LocalPath) : backup ? T("Ключ ({0})", ModeText(file!.KeyMode)) : T("Временная копия. Правки не синхронизируются.");
+        ActionHint.Text = restricted ? T("Файл можно сохранить. NoTFS не будет его запускать.") : file?.LocalOnly==true ? DriveClient.Display(file.LocalPath) : backup ? T("Ключ ({0})", ModeText(file!.KeyMode)) : T("Правки копии не синхронизируются");
     }
 
     private ContentDialog FolderDialog(string title, StackPanel body, string primary)
