@@ -111,6 +111,7 @@ public sealed partial class MainWindow
         else if(MassPaused(_destination.Id)) SyncStatus.Text=T("Приостановлено");
         else if(SyncStatus.Text.Length==0) SyncStatus.Text=IsLive(_destination.Id)?SyncFrequency():T("По расписанию");
         StatusBadge.Visibility=VisibleIf(_space!=null || _folder!=null);
+        ShowFileSummary();
         ToolTipService.SetToolTip(StatusBadge,_space==null && _folder!=null && _comparisonBase==_folder && _comparison?.AuditTime is {} audit
             ? folder+"\n"+T("Последняя полная проверка в {0}",DisplayTime.Full(audit)) : folder);
         StatusIcon.Glyph=_space!=null ? "\uE753" : "\uE895";

@@ -1,5 +1,14 @@
 # NoTFS changes
 
+## 0.9.0-pre.3 for Windows 11 (test build)
+
+- A retry after a chat list or permission failure keeps pending edits in other folders. A real network wake still requests a full check.
+- Cancelling a folder prompt takes effect even if focus moves during dismissal. Hiding an unanswered prompt defers it. Neither action authorizes an upload.
+- The restore report distinguishes a confirmed cache count from the last successful check. If Telegram is unavailable, expand **Last check** to see the older count.
+- Search a group's topics by name or number. Closed topics can be viewed but cannot receive files. Filtering clears the selection.
+- In compact windows, use **More actions** for folder comparison and refresh. Ctrl+F opens search, Esc closes it and F5 refreshes the list. A plus after the count means more files may load.
+- Cloud mode and chat connection dialogs keep the main effects visible and put the rest under **Details**. Key storage hints are shorter. The sign-in screen uses a static folder icon.
+
 ## 0.9.0-pre.2 for Windows 11
 
 This preview includes the shared restore work from the 0.8 branch. The current stable release is [0.7.6](https://github.com/AkumaHacai/NoTelegram-file-sync/releases/tag/v0.7.6).

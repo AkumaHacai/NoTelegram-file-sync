@@ -4,7 +4,7 @@
 Настройки|Settings|تنظیمات|设置
 Telegram-бот обратной связи|Telegram feedback bot|ربات بازخورد تلگرام|Telegram 反馈机器人
 Обратная связь|Feedback|بازخورد|反馈
-NoTFS использует Telegram API и получает доступ к вашим чатам. При синхронизации файлы и пути видны участникам чата. Только резервные копии шифруются перед отправкой.|NoTFS uses the Telegram API and can access your chats. Chat members can read synced files and paths. Only backups are encrypted by NoTFS before upload.|برنامهٔ NoTFS از Telegram API استفاده می‌کند و به گفتگوهایتان دسترسی دارد. اعضای گفتگو می‌توانند فایل‌های همگام‌شده و مسیرهایشان را ببینند. برنامه فقط نسخه‌های پشتیبان را پیش از ارسال رمزگذاری می‌کند.|NoTFS 使用 Telegram API，可访问你的聊天。聊天成员可以查看同步的文件及其路径。只有备份会在上传前由 NoTFS 加密。
+NoTFS использует Telegram API и получает доступ к вашим чатам. При синхронизации участники видят файлы и пути к ним. NoTFS шифрует только резервные копии.|NoTFS uses the Telegram API and can access your chats. Chat members can read synced files and paths. Only backups are encrypted by NoTFS before upload.|برنامهٔ NoTFS از Telegram API استفاده می‌کند و به گفتگوهایتان دسترسی دارد. اعضای گفتگو می‌توانند فایل‌های همگام‌شده و مسیرهایشان را ببینند. برنامه فقط نسخه‌های پشتیبان را پیش از ارسال رمزگذاری می‌کند.|NoTFS 使用 Telegram API，可访问你的聊天。聊天成员可以查看同步的文件及其路径。只有备份会在上传前由 NoTFS 加密。
 Назад|Back|بازگشت|返回
 Подключение Telegram|Connect to Telegram|اتصال به تلگرام|连接 Telegram
 Только цифры|Digits only|فقط رقم|仅限数字

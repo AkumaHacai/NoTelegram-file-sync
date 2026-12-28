@@ -80,6 +80,9 @@ public sealed record DriveFile(long Id, string Name, long Size, long Date, bool 
         ? DriveClient.Display(path.Replace('/','\\'),1024) : DisplayName;
     [JsonIgnore] public string StatusLabel {get;init;}="";
     [JsonIgnore] public string StatusHint {get;init;}="";
+    [JsonIgnore] public string StatusGlyph {get;init;}="\uE753";
+    [JsonIgnore] public string StatusDescription=>StatusLabel==StatusHint || StatusHint.Length==0 ?
+        StatusLabel : StatusLabel+"\n"+StatusHint;
     [JsonIgnore] public bool VerifiedMatch {get;init;}
     [JsonIgnore] public string? LocalPath {get;init;}
     [JsonIgnore] public bool LocalOnly => Id<0;

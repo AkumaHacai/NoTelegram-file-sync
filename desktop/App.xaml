@@ -48,6 +48,40 @@
                     <SolidColorBrush x:Key="IconBrush" Color="{ThemeResource SystemColorWindowColor}" />
                 </ResourceDictionary>
             </ResourceDictionary.ThemeDictionaries>
+            <Style x:Key="MutedSymbol" TargetType="FontIcon">
+                <Setter Property="Foreground" Value="{ThemeResource SubtleBrush}"/>
+            </Style>
+            <Style x:Key="SelectedTopic" TargetType="Border">
+                <Setter Property="Background" Value="{ThemeResource SelectionBrush}"/>
+            </Style>
+            <Style x:Key="WideSelection" TargetType="Grid">
+                <Setter Property="Background" Value="{ThemeResource SelectionBrush}"/>
+            </Style>
+            <Style x:Key="ActiveQueue" TargetType="Button" BasedOn="{StaticResource SubtleButtonStyle}">
+                <Setter Property="Foreground" Value="{ThemeResource BrandBrush}"/>
+            </Style>
+            <DataTemplate x:Key="RestoreOffline">
+                <Viewbox Width="20" Height="20" AutomationProperties.AccessibilityView="Raw">
+                    <Canvas Width="22" Height="22">
+                        <Path Stroke="{ThemeResource SystemFillColorCautionBrush}" StrokeThickness="1.5"
+                              StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round"
+                              Data="M2,2 L20,20 M7.6,4.6 A6,6 0 0 1 17,8.5 A4.3,4.3 0 0 1 20,15 M15,17 H6 A4.7,4.7 0 0 1 6,7.6"/>
+                    </Canvas>
+                </Viewbox>
+            </DataTemplate>
+            <Style x:Key="CloudUpload" TargetType="Button" BasedOn="{StaticResource DefaultButtonStyle}">
+                <Setter Property="MinWidth" Value="230"/>
+                <Setter Property="MinHeight" Value="32"/>
+                <Setter Property="Padding" Value="4,4"/>
+                <Setter Property="FontSize" Value="13"/>
+                <Setter Property="ContentTemplate">
+                    <Setter.Value>
+                        <DataTemplate>
+                            <TextBlock Text="{Binding}" TextAlignment="Center" TextWrapping="Wrap"/>
+                        </DataTemplate>
+                    </Setter.Value>
+                </Setter>
+            </Style>
             <Style x:Key="RestoreAvailable" TargetType="FontIcon">
                 <Setter Property="Glyph" Value="&#xE73E;"/>
                 <Setter Property="FontSize" Value="15"/>

@@ -25,6 +25,20 @@ public sealed partial class MainWindow
         _rowStages.Clear();
     }
 
+    // Use the source state, independent of the current UI language.
+    private static string StatusIconFor(string state)=>state switch
+    {
+        "synced" or "На устройстве"=>"\uE930",
+        "changed" or "Изменён на ПК"=>"\uE7BA",
+        "similar" or "unknown" or "Не подтверждено"=>"\uE9CE",
+        "sending" or "Проверка"=>"\uE895",
+        "sent"=>"\uE73E",
+        "indexed"=>"\uE81C",
+        "multipart"=>"\uE8B1",
+        "В Telegram"=>"\uE753",
+        _=>"\uE770"
+    };
+
     private List<DriveFile> Rows()
     {
         var visible=new List<DriveFile>();
@@ -56,18 +70,19 @@ public sealed partial class MainWindow
                 };
                 if(remote.TryGetValue(item.Message,out var doc) && used.Add(doc.Id))
                 {
-                    visible.Add(doc with{LocalPath=item.State=="changed"?null:path,StatusLabel=text,StatusHint=hint,VerifiedMatch=state=="synced"});
+                    visible.Add(doc with{LocalPath=item.State=="changed"?null:path,StatusLabel=text,StatusGlyph=StatusIconFor(state),StatusHint=hint,VerifiedMatch=state=="synced"});
                     if(item.State!="changed") continue;
                 }
                 visible.Add(new DriveFile(--localId,item.Relative,item.Size,item.Date){LocalPath=path,
-                    StatusLabel=state=="changed" ? T("Версия на ПК") : text,StatusHint=hint});
+                    StatusLabel=state=="changed" ? T("Версия на ПК") : text,StatusHint=hint,
+                    StatusGlyph=StatusIconFor(state=="changed" ? "local" : state)});
             }
         }
         foreach(var file in remote.Values)
         {
             if(used.Contains(file.Id)) continue;
             var state=_cloudState.GetValueOrDefault(file.Id,"В Telegram");
-            visible.Add(file with {StatusLabel=T(state),StatusHint=T(state)});
+            visible.Add(file with {StatusLabel=T(state),StatusHint=T(state),StatusGlyph=StatusIconFor(state)});
         }
         return visible;
     }
@@ -142,7 +157,7 @@ public sealed partial class MainWindow
                 AddMenu(menu,"Сохранить из снимка Windows…",()=>Run(ShadowTitle,()=>OfferShadow(item.Target,path)));
             AddMenu(menu,"Остановить синхронизацию",()=>Run(FolderSettingsTitle,()=>DeleteSchedule(item)),!_transfers.Active);
         }
-        menu.ShowAt(LocalFolderButton);
+        menu.ShowAt(_compact ? CompactMore : LocalFolderButton);
     }
 
     private async Task PickComparison()

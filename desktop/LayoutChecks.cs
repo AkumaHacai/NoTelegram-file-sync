@@ -576,27 +576,44 @@ public sealed partial class MainWindow
         var body=Body(upload);
         var lines=body.Children.OfType<TextBlock>().Select(t=>t.Text).ToArray();
         var header=body.Children.OfType<Grid>().SelectMany(g=>g.Children.OfType<TextBlock>()).Select(t=>t.Text).ToArray();
-        if(upload.PrimaryButtonText!=T("Отправить и освободить") || !header.Contains(path) ||
+        if(upload.PrimaryButtonText!=T("Отправить и освободить место") || !header.Contains(path) ||
             !header.Contains(TargetOption.Caption(topic)) || !header.Contains(SourceTotal(128,9L<<30)) ||
-            !lines.Contains(T("Для скачивания нужны интернет и запущенный NoTFS.")) ||
-            !lines.Contains(T("Когда NoTFS проверит копии, Windows освободит место. Исключённые файлы останутся на ПК.")) ||
-            !lines.Contains(T("Участники увидят файлы и пути к ним. Пока NoTFS работает, он отправляет новые файлы и правки.")))
+            !lines.Contains(T("Для открытия нужны интернет и запущенный NoTFS.")) ||
+            !lines.Contains(T("После проверки Windows освободит место.")) ||
+            !lines.Contains(T("Участники увидят файлы, пути и правки.")) || lines.Length!=(Test?4:3))
             throw new InvalidDataException("Cloud folder confirmation lost its scope, total or consequences");
-        var extra=body.Children.OfType<Expander>().Single();
-        if(extra.IsExpanded || extra.Content is not StackPanel details ||
-            !details.Children.OfType<TextBlock>().Any(label=>label.Text==T(HistoryHint)))
+        static string[] Details(StackPanel body)
+        {
+            var extra=body.Children.OfType<Expander>().Single();
+            if(extra.IsExpanded || extra.Content is not StackPanel details || extra.MinHeight>36)
+                throw new InvalidDataException("Cloud folder disclosure");
+            extra.IsExpanded=true;
+            return details.Children.OfType<TextBlock>().Select(t=>t.Text).ToArray();
+        }
+        var details=Details(body);
+        if(details.Length!=3 || !details.Contains(T(HistoryHint)) ||
+            !details.Contains(T("NoTFS сам отправляет новые файлы и правки. Исключённые файлы останутся на ПК.")))
             throw new InvalidDataException("Cloud folder details");
-        extra.IsExpanded=true;
         Body(upload);
         var reconnect=SpaceConsent(topic,path,false);
-        if(Body(reconnect).Children.OfType<Expander>().Any() || reconnect.PrimaryButtonText!=T("Подключить папку"))
+        var again=Body(reconnect);
+        if(again.Children.OfType<TextBlock>().Any(label=>label.Text==T("После проверки Windows освободит место.")) ||
+            !Details(again).SequenceEqual(details) || reconnect.PrimaryButtonText!=T("Подключить папку"))
             throw new InvalidDataException("Reconnect advertised eviction");
-        var all=SpaceConsent(chat,path,true);
-        var single=SpaceConsent(topic,path,true);
-        if(all.PrimaryButtonText!=T("Подключить чат") || single.PrimaryButtonText!=T("Подключить тему") ||
-            !Body(all).Children.OfType<TextBlock>().Any(label=>label.Text==T("Участники видят все правки. NoTFS отправляет их автоматически. Новые файлы добавляйте вручную.")) ||
-            !Body(single).Children.OfType<TextBlock>().Any(label=>label.Text==T("В Проводнике появятся документы этой темы. Исходная папка не изменится.")))
-            throw new InvalidDataException("Chat and topic connection scope");
+        foreach(bool single in new[]{true,false})
+        {
+            var view=SpaceConsent(single?topic:chat,path,true);
+            var viewBody=Body(view);
+            var visible=viewBody.Children.OfType<TextBlock>().Select(t=>t.Text).ToArray();
+            var hidden=Details(viewBody);
+            if(view.PrimaryButtonText!=T(single?"Подключить тему":"Подключить чат") || visible.Length!=(Test?3:2) ||
+                !visible.Contains(T(single?"Правки отправляются в тему автоматически.":"Правки отправляются в чат автоматически.")) ||
+                !visible.Contains(T("Новые файлы добавляйте вручную.")) || hidden.Length!=3 ||
+                !hidden.Contains(T(single?"В Проводнике появятся документы темы. Исходная папка не изменится." :
+                    "В Проводнике появятся все документы чата. Исходная папка не изменится.")) ||
+                !hidden.Contains(T("При чтении NoTFS скачает файл целиком. Нужны интернет и запущенный NoTFS.")))
+                throw new InvalidDataException("Chat and topic connection scope");
+        }
         var restore=RestrictedFilesDialog(chat.Id,42001,["Home/setup.ps1","Home/options.reg"]);
         if(Body(restore).Children.OfType<ListView>().Single().Items.Count!=2 || restore.CloseButtonText!=T("Пропустить"))
             throw new InvalidDataException("Restricted restore skip");
@@ -661,47 +678,70 @@ public sealed partial class MainWindow
         }
         if(TopicButton.Visibility!=Visibility.Collapsed)
             throw new InvalidDataException("Forum controls persisted in an ordinary chat");
-        var picker=new ListView();
+        static TextBox TopicSearch(ContentDialog modal)
+        {
+            var body=(StackPanel)((ScrollViewer)modal.Content).Content;
+            return body.Children.OfType<Grid>().SelectMany(g=>g.Children.OfType<TextBox>())
+                .Single(t=>AutomationProperties.GetAutomationId(t)=="TopicSearch");
+        }
+        static string[] Captions(RadioButton radio)=>
+            ((Grid)radio.Content).Children.OfType<Grid>().Single().Children.OfType<TextBlock>().Select(t=>t.Text).ToArray();
+        var picker=new StackPanel();
         var dialog=TopicDialog(group,[general,first,second],picker,false,false,true);
-        if(dialog.IsPrimaryButtonEnabled || picker.Items.Count!=3 ||
-            picker.Items[2] is not ListViewItem {IsEnabled:false})
+        var choices=TopicChoices(picker).ToArray();
+        if(dialog.IsPrimaryButtonEnabled || choices.Length!=3 || choices[2].IsEnabled ||
+            AutomationProperties.GetName(dialog)!=T("Темы группы «{0}»",TargetOption.Caption(group)) ||
+            ((Grid)choices[2].Content).Children.OfType<StackPanel>().Single().Children.OfType<FontIcon>().Count()!=1)
             throw new InvalidDataException("Forum write picker");
-        picker.SelectedIndex=1;
-        if(!dialog.IsPrimaryButtonEnabled || picker.SelectedItem is not ListViewItem {Tag:Target {TopicId:2}})
+        choices[1].IsChecked=true;
+        if(!dialog.IsPrimaryButtonEnabled || ChosenTopic(picker)?.TopicId!=2)
             throw new InvalidDataException("Forum selection");
-        var search=((StackPanel)((ScrollViewer)dialog.Content).Content).Children.OfType<TextBox>().Single();
+        var search=TopicSearch(dialog);
+        static double ListHeight(ContentDialog modal)
+        {
+            var body=(StackPanel)((ScrollViewer)modal.Content).Content;
+            body.Measure(new Size(368,double.PositiveInfinity));
+            return body.DesiredSize.Height;
+        }
+        double height=ListHeight(dialog);
         search.Text="#3";
-        if(picker.Items.Count!=1 || dialog.IsPrimaryButtonEnabled)
-            throw new InvalidDataException($"Forum search kept old selection {picker.Items.Count} {picker.SelectedIndex} {dialog.IsPrimaryButtonEnabled}");
-        picker=new ListView();
+        if(Math.Abs(ListHeight(dialog)-height)>1) throw new InvalidDataException("Topic search moved confirmation");
+        if(TopicChoices(picker).Count()!=1 || dialog.IsPrimaryButtonEnabled || ChosenTopic(picker)!=null)
+            throw new InvalidDataException("Forum search kept old selection");
+        search.Text="";
+        if(dialog.IsPrimaryButtonEnabled || TopicChoices(picker).Any(r=>r.IsChecked==true))
+            throw new InvalidDataException("Clearing a search silently chose a topic");
+        search.Text="unmatched";
+        if(TopicChoices(picker).Any() || dialog.IsPrimaryButtonEnabled || Math.Abs(ListHeight(dialog)-height)>1)
+            throw new InvalidDataException("Missing topic fell back to General");
+        picker=new StackPanel();
         var separate=first with {Title="Work",TopicName="Work › Design"};
         var rtl=second with {Title="Work",TopicName="هماهنگی"};
         dialog=TopicDialog(group,[separate,rtl,general],picker,false,false,false);
         if(separate.TopicFor(group)!="Work › Design" || general.TopicFor(group)!="General" ||
             first.TopicFor(group)!="Design" || !separate.SameDestination(first) ||
             TargetOption.Caption(rtl).Contains('#') || !TargetOption.Caption(rtl).Contains(rtl.TopicName) ||
-            picker.Items[0] is not ListViewItem {Content:Grid unique} ||
-            unique.Children.OfType<StackPanel>().Single().Children.Count!=0)
+            !Captions(TopicChoices(picker).First()).SequenceEqual(["Work › Design"]))
             throw new InvalidDataException("A literal separator or legacy topic lost its real name");
-        search=((StackPanel)((ScrollViewer)dialog.Content).Content).Children.OfType<TextBox>().Single();
-        search.Text="هماهنگی";
-        if(picker.Items.Count!=1 || picker.Items[0] is not ListViewItem {IsEnabled:false,Tag:Target {TopicId:3}})
+        TopicSearch(dialog).Text="هماهنگی";
+        if(TopicChoices(picker).Single() is not {IsEnabled:false,Tag:Target {TopicId:3}})
             throw new InvalidDataException("RTL topic search");
-        picker=new ListView();
+        picker=new StackPanel();
         dialog=TopicDialog(group,[general,first,second],picker,false,false,false);
-        search=((StackPanel)((ScrollViewer)dialog.Content).Content).Children.OfType<TextBox>().Single();
-        search.Text="№ 2";
-        if(picker.Items.Count!=1 || picker.Items[0] is not ListViewItem {Content:Grid matched,Tag:Target {TopicId:2}} ||
-            matched.Children.OfType<StackPanel>().Single().Children.OfType<TextBlock>().Single().Text!=T("№ {0}","2"))
+        TopicSearch(dialog).Text="№ 2";
+        var matched=TopicChoices(picker).Single();
+        if(matched.Tag is not Target {TopicId:2} || !Captions(matched).SequenceEqual(["Design",T("№ {0}","2")]))
             throw new InvalidDataException("Search discarded distinguishing topic number");
-        picker=new ListView();
+        picker=new StackPanel();
         dialog=TopicDialog(group,[general,second],picker,true,false,false);
-        if(picker.Items[0] is not ListViewItem {Tag:Target{WholeForum:true}} ||
-            picker.Items[2] is not ListViewItem {IsEnabled:true})
+        if(TopicChoices(picker).First().Tag is not Target {WholeForum:true} || !TopicChoices(picker).Last().IsEnabled)
             throw new InvalidDataException("Legacy forum view or closed topic inaccessible");
-        picker=new ListView();
+        TopicSearch(dialog).Text="Design";
+        if(TopicChoices(picker).Single().Tag is not Target {TopicId:3})
+            throw new InvalidDataException("The whole forum appeared in a topic-only search");
+        picker=new StackPanel();
         dialog=TopicDialog(group,[second],picker,false,true,false);
-        if(picker.Items.Count!=1 || picker.Items[0] is not ListViewItem {IsEnabled:true})
+        if(!TopicChoices(picker).Single().IsEnabled)
             throw new InvalidDataException("Read-only recovery topic");
 
         var storage=new ComboBox();
@@ -716,14 +756,14 @@ public sealed partial class MainWindow
         if(dialog.PrimaryButtonText!=T(ChooseTopic) || link.IsChecked==true)
             throw new InvalidDataException("Forum picker must choose an explicit topic");
 
-        picker=new ListView();
-        dialog=RemovalPicker(first,new(["Data","Data 2"],false),picker,null);
-        if(dialog.IsPrimaryButtonEnabled || picker.SelectedIndex!=-1) throw new InvalidDataException("Preselected removal");
-        picker.SelectedIndex=1;
-        if(!dialog.IsPrimaryButtonEnabled || picker.SelectedItem is not ListViewItem {Tag:"Data 2"})
+        var removalList=new ListView();
+        dialog=RemovalPicker(first,new(["Data","Data 2"],false),removalList,null);
+        if(dialog.IsPrimaryButtonEnabled || removalList.SelectedIndex!=-1) throw new InvalidDataException("Preselected removal");
+        removalList.SelectedIndex=1;
+        if(!dialog.IsPrimaryButtonEnabled || removalList.SelectedItem is not ListViewItem {Tag:"Data 2"})
             throw new InvalidDataException("Removal root choice");
-        picker=new ListView();
-        dialog=RemovalPicker(first,new(["Data"],true),picker,null);
+        removalList=new ListView();
+        dialog=RemovalPicker(first,new(["Data"],true),removalList,null);
         if(dialog.SecondaryButtonText!=T(KeepRemaining) || !dialog.IsPrimaryButtonEnabled)
             throw new InvalidDataException("Missing incomplete removal actions");
         var agree=new CheckBox();
@@ -1622,7 +1662,8 @@ public sealed partial class MainWindow
             mode.SelectedIndex=i;
             settings.UpdateLayout();
             if(Math.Abs(Bounds(apply).Top-actionsTop)>1 || Math.Abs(apply.ActualWidth-cancel.ActualWidth)>1 ||
-                !AutomationProperties.GetHelpText(mode).Contains(ModeDescription(Modes[i])))
+                AutomationProperties.GetHelpText(mode)!=ModeDescription(Modes[i]) ||
+                (i==0 && ModeDescription(Modes[i])!=T("Храните ключ вне исходной папки.")))
                 throw new InvalidDataException($"Settings hint or actions moved {Locale.Codes[Locale.Current]} {i}");
         }
         mode.SelectedIndex=original;

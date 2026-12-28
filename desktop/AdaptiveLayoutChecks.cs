@@ -47,7 +47,9 @@ public sealed partial class MainWindow
             PageRoot.Height=MinimumHeight;
             PageRoot.UpdateLayout();
             var link=RootBounds(WelcomeInfo);
-            if(RootBounds(WelcomeNotice).Bottom>MinimumHeight+1 || RootBounds(Configure).Bottom>RootBounds(WelcomeNotice).Top ||
+            if(Artwork.Child is not Canvas art || art.Children.OfType<Microsoft.UI.Xaml.Shapes.Ellipse>().Any() ||
+                art.Children.OfType<Microsoft.UI.Xaml.Shapes.Path>().Any(p=>p.Fill is Microsoft.UI.Xaml.Media.LinearGradientBrush) ||
+                Artwork.ActualWidth>164 || RootBounds(WelcomeNotice).Bottom>MinimumHeight+1 || RootBounds(Configure).Bottom>RootBounds(WelcomeNotice).Top ||
                 RootBounds(BrandVersion).Right>=link.Left || link.Right>MinimumWidth-154 ||
                 Math.Min(RootBounds(WelcomeCopy).Right,RootBounds(Artwork).Right) > Math.Max(RootBounds(WelcomeCopy).Left,RootBounds(Artwork).Left)+1)
                 throw new InvalidDataException($"Clipped compact welcome {PageRoot.Language}, {RootBounds(WelcomeNotice)}");
@@ -69,6 +71,42 @@ public sealed partial class MainWindow
         var title=TargetTitle.Text;
         Search.IsEnabled=true;
 
+        void CheckFullRows(int count)
+        {
+            var next=_next;
+            int first=_files.Count;
+            try
+            {
+                Files.SelectedIndex=-1;
+                for(int i=1;i<8;i++)
+                    _files.Add(new DriveFile(i+1,i<4?$"Match-{i}.pdf":$"File-{i}.pdf",100+i,100000));
+                _next=null;
+                Filter();
+                PageRoot.UpdateLayout();
+                if(ActionStrip.ActualHeight>1 || TabCount.Text!="(8)" ||
+                    Files.ContainerFromIndex(count-1) is not ListViewItem last ||
+                    BoundsOf(last).Bottom>BoundsOf(Files).Bottom+1)
+                    throw new InvalidDataException($"Clipped compact row {count} in {PageRoot.Language}, viewport {Files.ActualHeight}");
+                Search.Text="match-";
+                Filter();
+                if(TabCount.Text!=$"({T("{0} из {1}",3,8)})" || Files.Items.Count!=3)
+                    throw new InvalidDataException("A local search lost its denominator");
+                _next=next;
+                Filter();
+                if(!TabCount.Text.Contains('+') || !AutomationProperties.GetHelpText(FilesTab).Contains(FileCount.Text))
+                    throw new InvalidDataException("Filtered partial page claims a final count");
+            }
+            finally
+            {
+                Search.Text="";
+                _files.RemoveRange(first,_files.Count-first);
+                _next=next;
+                Filter();
+                Files.SelectedIndex=0;
+                PageRoot.UpdateLayout();
+            }
+        }
+
         void At(int w,int h,bool compact)
         {
             PageRoot.Width=w;
@@ -80,17 +118,41 @@ public sealed partial class MainWindow
             }
             Require(_compact==compact && Workspace.IsPaneOpen==!compact &&
                 ChatToggle.Visibility==VisibleIf(compact) && TargetGlyph.Visibility==VisibleIf(!compact),"chat navigation");
-            foreach (var item in new FrameworkElement[] {TargetTitle,QueueButton,LocalFolderButton,BackupsTab,
-                         RefreshButton,Files,SaveButton,OpenButton,ClearSelectionButton})
+            Require(LocalFolderButton.Visibility==VisibleIf(!compact) && RefreshButton.Visibility==VisibleIf(!compact) &&
+                CompactMore.Visibility==VisibleIf(compact) && TabCount.Visibility==VisibleIf(compact),"toolbar mode");
+            foreach (var item in new FrameworkElement[] {TargetTitle,QueueButton,compact?CompactMore:LocalFolderButton,BackupsTab,
+                compact?CompactSearch:RefreshButton,Files,SaveButton,OpenButton,ClearSelectionButton})
             {
                 var rect=RootBounds(item);
                 Require(rect.Width>0 && rect.Height>0 && rect.Top>=-1 && rect.Bottom<=h+1 &&
                     rect.Left>=-1 && rect.Right<=w+1,$"clipped {item.Name} {rect}");
             }
-            Require(BoundsOf(TargetTitle).Right<=BoundsOf(LocalFolderButton).Left &&
+            if(compact)
+            {
+                Require(BoundsOf(TargetTitle).Right<=BoundsOf(QueueButton).Left &&
+                    BoundsOf(QueueButton).Right<=BoundsOf(CompactMore).Left,"title actions collided");
+                Require(AutomationProperties.GetName(FilesTab)==T("Файлы"),"missing accessible file tab name");
+                PrepareCompactMenu(CompactMenu,EventArgs.Empty);
+                var items=CompactMenu.Items.OfType<MenuFlyoutItem>().ToArray();
+                Require(items.Length==2 && items[0].Text==LocalFolderLabel.Text && items[1].Text==T("Обновить список") &&
+                    items[0].IsEnabled==LocalFolderButton.IsEnabled && items[1].IsEnabled==RefreshButton.IsEnabled,
+                    "compact menu lost the folder command, refresh or busy guard");
+                Require(ActionHint.Visibility==Visibility.Collapsed && ToolTipService.GetToolTip(OpenButton) as string==ActionHint.Text &&
+                    AutomationProperties.GetHelpText(SelectedFileName).Contains(selected.DisplayName) &&
+                    AutomationProperties.GetHelpText(SelectedFileName).Contains(ActionHint.Text),"compact preview warning lost");
+                Require(BoundsOf(ClearSelectionButton).Right<=BoundsOf(SelectedFileName).Left &&
+                    BoundsOf(SaveButton).Right<=BoundsOf(OpenButton).Left &&
+                    SelectedFileName.Text==T("Выбран 1 файл") && Equals(SaveButton.Content,T("Сохранить")),"compact selection");
+                Require(TabCount.Text=="(1+)" && !TabCount.IsTextTrimmed,"incomplete list shown as complete");
+            }
+            else
+            {
+                Require(BoundsOf(TargetTitle).Right<=BoundsOf(LocalFolderButton).Left &&
                     BoundsOf(LocalFolderButton).Right<=BoundsOf(QueueButton).Left,"title actions collided");
+                Require(ActionHint.Visibility==Visibility.Visible && !ActionHint.IsTextTrimmed &&
+                    ActionHint.Text.Length!=0 && SelectedFileName.Text==selected.DisplayName,"preview warning cut off");
+            }
             Require(Selected==selected && _destination==target && Files.ActualHeight>=72,"selection or file viewport lost");
-            Require(!ActionHint.IsTextTrimmed && ActionHint.Text.Length!=0,"preview warning cut off");
             Require(Math.Abs(BoundsOf(SelectionPanel).Right-BoundsOf(Files).Right-8)<1.1 &&
                 Math.Abs(BoundsOf(SelectionPanel).Left-BoundsOf(Files).Left+8)<1.1,"selection moved outside file list");
             if(Files.ContainerFromIndex(0) is not ListViewItem {ContentTemplateRoot: FrameworkElement row})
@@ -102,8 +164,18 @@ public sealed partial class MainWindow
                 name.ActualWidth<selected.DisplayName.Length*10,"unreadable file name");
             Require(date.Visibility==DateHeading.Visibility && AutomationProperties.GetHelpText(name)==selected.FullDate &&
                 selected.FileTooltip.Contains(selected.FullDate),"date lost on narrow screen");
-            Require(Math.Abs(BoundsOf(StatusHeading).Left-BoundsOf(status).Left)<1.1 &&
-                Math.Abs(BoundsOf(SizeHeading).Right-BoundsOf((TextBlock)row.FindName("RowSize")).Right)<1.1,"misaligned columns");
+            var symbol=(FontIcon)row.FindName("RowStatusIcon");
+            Require(status.Visibility==VisibleIf(!compact) && symbol.Visibility==VisibleIf(compact),"status mode");
+            if(compact)
+            {
+                Require(AutomationProperties.GetName(symbol)==selected.StatusDescription &&
+                    (string)ToolTipService.GetToolTip(symbol)==selected.StatusDescription &&
+                    symbol.Glyph==StatusIconFor("В Telegram"),"inaccessible file status");
+                Require(Math.Abs(BoundsOf(StatusHeading).Left+BoundsOf(StatusHeading).Width/2 -
+                    BoundsOf(symbol).Left-BoundsOf(symbol).Width/2)<1.1,"misaligned status icon");
+            }
+            else Require(Math.Abs(BoundsOf(StatusHeading).Left-BoundsOf(status).Left)<1.1,"misaligned status");
+            Require(Math.Abs(BoundsOf(SizeHeading).Right-BoundsOf((TextBlock)row.FindName("RowSize")).Right)<1.1,"misaligned columns");
             if(w<=665)
             {
                 Require(SectionHint.Visibility==Visibility.Collapsed && ActionHint.MaxLines==1,"overcrowded compact footer");
@@ -119,7 +191,8 @@ public sealed partial class MainWindow
                 FocusSearch();
                 PageRoot.UpdateLayout();
                 Require(Search.Visibility==Visibility.Visible && Search.ActualWidth>=120 &&
-                    SendActions.Visibility==Visibility.Collapsed,"search cannot open");
+                    SendActions.Visibility==Visibility.Collapsed && BoundsOf(CompactSearch).Right<=BoundsOf(Search).Left &&
+                    FindGlyph.Glyph==BackIcon.Glyph,"search or back button cannot open");
                 CloseSearch();
             }
             if(!compact) Require(date.Visibility==Visibility.Visible && Search.Visibility==Visibility.Visible,"wide columns");
@@ -136,6 +209,23 @@ public sealed partial class MainWindow
             At(1176,682,false);
             At(665,343,true);
             At(MinimumWidth,MinimumHeight,true);
+            CheckFullRows(5);
+            bool local=LocalFolderButton.IsEnabled,refresh=RefreshButton.IsEnabled;
+            try
+            {
+                LocalFolderButton.IsEnabled=RefreshButton.IsEnabled=false;
+                PrepareCompactMenu(CompactMenu,EventArgs.Empty);
+                if(CompactFolder.IsEnabled || CompactRefresh.IsEnabled)
+                    throw new InvalidDataException("A busy window exposed a second compact command");
+            }
+            finally
+            {
+                LocalFolderButton.IsEnabled=local;
+                RefreshButton.IsEnabled=refresh;
+                PrepareCompactMenu(CompactMenu,EventArgs.Empty);
+            }
+            At(736,386,true);
+            CheckFullRows(6);
             At(880,650,true);
             At(920,500,false);
             At(1366,390,true);

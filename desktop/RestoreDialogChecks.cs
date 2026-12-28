@@ -3,6 +3,7 @@ using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Automation.Peers;
 using Microsoft.UI.Xaml.Automation.Provider;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Controls.Primitives;
 using Microsoft.UI.Xaml.Media;
 
 namespace TfsDesktop;
@@ -54,14 +55,33 @@ public sealed partial class MainWindow
                 return Task.FromCanceled(new CancellationToken(true));
             });
             Expect(stopped.State==TransferState.Cancelled && owner._queueRows.Single().ShowReport==Visibility.Visible);
-            var pending=(StackPanel)ReportDialog(owner,stop).Content;
+            var network=ReportDialog(owner,stop);
+            var pending=(StackPanel)network.Content;
+            Expect(AutomationProperties.GetName(network)==T("Telegram не ответил"));
             Expect(pending.Children.OfType<TextBlock>().First().Text==T("Не удалось скачать часть №{0}.",4));
-            Expect(pending.Children.Last() is TextBlock hint && hint.Text==T("Чтобы продолжить, выберите ту же копию и папку."));
+            string resume=T("Для восстановления выберите ту же копию и папку.");
+            Expect(pending.Children.OfType<TextBlock>().Last().Text==resume);
+            var current=(Grid)pending.Children.OfType<StackPanel>().Single().Children.Single();
+            Expect(current.Visibility==Visibility.Visible && AutomationProperties.GetHelpText(current)==DriveFile.Bytes(4500000000));
+            Expect(current.Children.OfType<TextBlock>().Last().Text==T("{0} из {1} частей",3,6));
             var prior=stop with { Part=null,Saved=null,LastChecked=3 };
             var historical=(StackPanel)ReportDialog(owner,prior).Content;
-            Expect(historical.Children.OfType<TextBlock>().First().Text==T("Telegram не ответил. Проверьте подключение."));
-            Expect(historical.Children.OfType<StackPanel>().Single() is {Children.Count:1} previous &&
-                AutomationProperties.GetAutomationId(previous)=="RestoreLastChecked");
+            Expect(historical.Children.OfType<TextBlock>().Single().Text==resume);
+            var previous=historical.Children.OfType<StackPanel>().Single();
+            var toggle=previous.Children.OfType<ToggleButton>().Single();
+            var old=previous.Children.OfType<Grid>().Single();
+            Expect(AutomationProperties.GetAutomationId(old)=="RestoreLastChecked" &&
+                AutomationProperties.GetName(toggle)==T("Последняя проверка") && old.Visibility==Visibility.Collapsed);
+            toggle.IsChecked=true;
+            Expect(old.Visibility==Visibility.Visible &&
+                old.Children.OfType<TextBlock>().Select(t=>t.Text).SequenceEqual([T("В кэше было"),T("{0} из {1} частей",3,6)]));
+            toggle.IsChecked=false;
+            Expect(old.Visibility==Visibility.Collapsed);
+            var routed=(StackPanel)ReportDialog(owner,prior with {Reason="route"}).Content;
+            Expect(routed.Children.OfType<TextBlock>().First().Text==T(ProxyProfile.NoRoute));
+            var first=(StackPanel)ReportDialog(owner,prior with {LastChecked=null}).Content;
+            Expect(!first.Children.OfType<StackPanel>().Any() &&
+                first.Children.OfType<TextBlock>().Single().Text==T("Проверьте интернет и настройки прокси."));
             Expect(ErrorMessage(new TemporaryDriveException(ProxyProfile.NoRoute))==T(ProxyProfile.NoRoute));
             Expect(ErrorMessage(new TemporaryDriveException("bad key"))==T("Telegram не ответил. Проверьте сеть и прокси."));
             var lost=(StackPanel)ReportDialog(owner,stop with {Saved=null,Reason="cancel",Part=null}).Content;

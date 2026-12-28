@@ -104,7 +104,7 @@ public sealed partial class MainWindow : Window
         Viewport.Visibility = VisibleIf(page != Manager);
         Status.IsOpen = false;
         if (changed && page != Manager) Viewport.ChangeView(0, 0, null, true);
-        if (changed && page == Manager && PageRoot.ActualWidth>0)
+        if(changed && PageRoot.ActualWidth>0)
             ArrangeWorkspace(PageRoot.ActualWidth,PageRoot.ActualHeight);
     }
 
@@ -626,7 +626,8 @@ public sealed partial class MainWindow : Window
         string query = Search.Text.Trim();
         bool submitted = query == _query;
         UpdateSection();
-        var rows=Rows().Where(f=>f.IsBackup==_backupsOnly).ToList();
+        var all=Rows();
+        var rows=all.Where(f=>f.IsBackup==_backupsOnly).ToList();
         var matches=rows.Where(f=>(submitted && !f.LocalOnly) || f.Name.Contains(query,StringComparison.OrdinalIgnoreCase)
                 || f.DisplayName.Contains(query,StringComparison.OrdinalIgnoreCase)
                 || f.DisplayPath.Contains(query,StringComparison.OrdinalIgnoreCase)).ToList();
@@ -659,6 +660,14 @@ public sealed partial class MainWindow : Window
         int local=matches.Count(f=>f.LocalOnly);
         FileCount.Text=local>0 ? T(_next.HasValue?"В списке {0}, на ПК {1}, есть ещё":"В списке {0}, на ПК {1}",matches.Count,local) :
             T(Listing.CountLabel(matches.Count,rows.Count,_next.HasValue),matches.Count,rows.Count);
+        int files=_backupsOnly ? all.Count(f=>!f.IsBackup) : rows.Count;
+        int shown=_backupsOnly ? files : matches.Count;
+        TabCount.Text=CompactCount(shown,files,_next.HasValue);
+        string count=_backupsOnly ? T(Listing.CountLabel(files,files,_next.HasValue),files,files) : FileCount.Text;
+        ToolTipService.SetToolTip(FilesTab,count);
+        ToolTipService.SetToolTip(BackupsTab,_backupsOnly ? FileCount.Text : null);
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetHelpText(FilesTab,count);
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetHelpText(BackupsTab,_backupsOnly ? FileCount.Text : "");
         UpdateFileActions();
     }
 

@@ -207,15 +207,15 @@ public sealed partial class MainWindow
     private static string SourceTotal(long files,long bytes)
     {
         var size=DriveFile.Bytes(bytes);
-        if(files==1) return T("Всего 1 файл, {0}",size);
-        string label=files%100 is 11 or 12 or 13 or 14 ? "Всего {0} файлов, {1}" :
-            (files%10) switch {1=>"Всего {0} файл, {1}",2 or 3 or 4=>"Всего {0} файла, {1}",_=>"Всего {0} файлов, {1}"};
+        if(files==1) return T("1 файл, {0}",size);
+        string label=files%100 is 11 or 12 or 13 or 14 ? "{0} файлов, {1}" :
+            (files%10) switch {1=>"{0} файл, {1}",2 or 3 or 4=>"{0} файла, {1}",_=>"{0} файлов, {1}"};
         return T(label,files,size);
     }
 
     private ContentDialog SpaceConsent(Target target,string path,bool wholeChat,(long Files,long Bytes)? total=null)
     {
-        var panel=new StackPanel{Spacing=12};
+        var panel=new StackPanel{Spacing=8};
         if(Test) panel.Children.Add(Note(Network,true));
         var title=TargetOption.Caption(target);
         bool duplicate=_targets.Any(t=>t.Id!=target.Id &&
@@ -228,34 +228,53 @@ public sealed partial class MainWindow
             path:true,bold:!wholeChat);
         panel.Children.Add(wholeChat ? chat : folder);
         panel.Children.Add(wholeChat ? folder : chat);
-        panel.Children.Add(DialogDivider());
+        var divider=DialogDivider();
+        divider.Margin=new Thickness(0,8,0,6);
+        panel.Children.Add(divider);
+        bool topic=target.TopicId>0;
+        var more=new StackPanel{Spacing=8};
+        string question,action;
         if(wholeChat)
         {
-            bool topic=target.TopicId>0;
-            panel.Children.Add(Note(T(topic ? "В Проводнике появятся документы этой темы. Исходная папка не изменится." :
+            question=topic ? "Подключить тему?" : "Подключить весь чат?";
+            action=topic ? "Подключить тему" : "Подключить чат";
+            panel.Children.Add(Note(T(topic ? "Правки отправляются в тему автоматически." : "Правки отправляются в чат автоматически.")));
+            panel.Children.Add(Note(T("Новые файлы добавляйте вручную.")));
+            more.Children.Add(SecondaryText(T(topic ? "В Проводнике появятся документы темы. Исходная папка не изменится." :
                 "В Проводнике появятся все документы чата. Исходная папка не изменится.")));
-            panel.Children.Add(Note(T("Если программа прочитает файл, NoTFS скачает его целиком. Нужны интернет и запущенный NoTFS.")));
-            panel.Children.Add(Note(T("Участники видят все правки. NoTFS отправляет их автоматически. Новые файлы добавляйте вручную."),true));
-            panel.Children.Add(SecondaryText(T("NoTFS подключит папку при следующем запуске.")));
-            return topic ? QuestionDialog("Подключить тему?",panel,"Подключить тему") :
-                QuestionDialog("Подключить весь чат?",panel,"Подключить чат");
+            more.Children.Add(SecondaryText(T("При чтении NoTFS скачает файл целиком. Нужны интернет и запущенный NoTFS.")));
+            more.Children.Add(SecondaryText(T("Участники увидят ваши правки. При следующем запуске NoTFS подключит папку снова.")));
         }
-        if(total==null)
+        else
         {
-            panel.Children.Add(Note(T("NoTFS отправляет новые файлы и правки, пока работает. Участники чата увидят файлы и пути к ним.")));
-            panel.Children.Add(Note(T("Для скачивания нужны интернет и запущенный NoTFS."),true));
-            panel.Children.Add(SecondaryText(T("NoTFS подключит папку при следующем запуске.")));
-            return QuestionDialog("Снова подключить папку?",panel,"Подключить папку",384);
+            question=total==null ? "Снова подключить папку?" : "Режим облака";
+            action=total==null ? "Подключить папку" : "Отправить и освободить место";
+            panel.Children.Add(Note(T("Участники увидят файлы, пути и правки.")));
+            if(total!=null) panel.Children.Add(Note(T("После проверки Windows освободит место.")));
+            panel.Children.Add(SecondaryText(T("Для открытия нужны интернет и запущенный NoTFS.")));
+            more.Children.Add(SecondaryText(T("NoTFS сам отправляет новые файлы и правки. Исключённые файлы останутся на ПК.")));
+            more.Children.Add(SecondaryText(T("Папка подключится при следующем запуске. Чтобы остановить отправку, отключите режим облака.")));
+            more.Children.Add(SecondaryText(T(HistoryHint)));
         }
-        panel.Children.Add(Note(T("Участники увидят файлы и пути к ним. Пока NoTFS работает, он отправляет новые файлы и правки.")));
-        panel.Children.Add(Note(T("Когда NoTFS проверит копии, Windows освободит место. Исключённые файлы останутся на ПК.")));
-        panel.Children.Add(Note(T("Для скачивания нужны интернет и запущенный NoTFS."),true));
-        var more=new StackPanel{Spacing=8};
-        more.Children.Add(SecondaryText(T("NoTFS подключит папку при следующем запуске. Чтобы остановить отправку, отключите режим облака.")));
-        more.Children.Add(SecondaryText(T(HistoryHint)));
-        panel.Children.Add(new Expander{Header=T("Подробнее"),Content=more,
-            HorizontalAlignment=HorizontalAlignment.Stretch,HorizontalContentAlignment=HorizontalAlignment.Stretch});
-        return QuestionDialog("Режим облака",panel,"Отправить и освободить",400);
+        panel.Children.Add(new Expander
+        {
+            Header=T("Подробнее"),Content=more,MinHeight=36,Margin=new Thickness(0,8,0,0),Padding=new Thickness(12),
+            HorizontalAlignment=HorizontalAlignment.Stretch,HorizontalContentAlignment=HorizontalAlignment.Stretch
+        });
+        var dialog=QuestionDialog(question,panel,action,394);
+        // Keep Enter on Cancel. A safe default need not draw more attention than the action.
+        foreach(var controls in Application.Current.Resources.MergedDictionaries.OfType<XamlControlsResources>())
+        foreach(var entry in controls.ThemeDictionaries)
+        {
+            if(entry.Value is not ResourceDictionary theme || !theme.ContainsKey("ButtonBackground")) continue;
+            var colors=new ResourceDictionary();
+            foreach(string part in new[]{"Background","Foreground","BorderBrush"})
+                foreach(string state in new[]{"","PointerOver","Pressed"})
+                    colors["AccentButton"+part+state]=theme["Button"+part+state];
+            dialog.Resources.ThemeDictionaries[entry.Key]=colors;
+        }
+        if(total!=null) dialog.PrimaryButtonStyle=(Style)Application.Current.Resources["CloudUpload"];
+        return dialog;
     }
 
     private async Task<bool> ConfirmSpace(string path,bool reconnect)

@@ -132,7 +132,8 @@ public sealed partial class MainWindow
             _queueIssues = issues;
             _queueLanguage = Locale.Current;
             QueueCount.Text = active.ToString();
-            QueueCount.Visibility=QueueAccent.Visibility=TransferSummary.Visibility=VisibleIf(active>0);
+            QueueCount.Visibility=QueueAccent.Visibility=VisibleIf(active>0);
+            SetQueueLayout(active>0);
             QueueBadge.Visibility=VisibleIf(active>0);
             QueueAlert.Visibility=VisibleIf(issues>0);
             SyncStatus.MaxWidth=active>0?212:302;

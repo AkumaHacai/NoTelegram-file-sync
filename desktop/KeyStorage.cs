@@ -30,9 +30,9 @@ public sealed partial class MainWindow
     });
 
     private static string ModeDescription(string mode) => T(mode switch {
-        "saved" => "Защищённый паролем ключ попадёт в ваше «Избранное».",
-        "chat" => "Ключ будет в чате с копией. Участники увидят зашифрованный файл.",
-        _ => "Храните ключ отдельно от исходной папки. Без него восстановить копию не получится."
+        "saved" => "Для ключа в «Избранном» задайте отдельный пароль.",
+        "chat" => "Участники увидят ключ под отдельным паролем.",
+        _ => "Храните ключ вне исходной папки."
     });
 
     private void KeySettings(object sender, RoutedEventArgs e)
@@ -84,8 +84,7 @@ public sealed partial class MainWindow
         else { general.Children.Add(language); general.Children.Add(tips); }
         general.Children.Add(mode);
 
-        string Help(int i)=>ModeDescription(Modes[i])+(i==0?"":" "+T("Для ключей в Telegram нужен отдельный пароль."));
-        var detail=SecondaryText(Help(mode.SelectedIndex));
+        var detail=SecondaryText(ModeDescription(Modes[mode.SelectedIndex]));
         general.Children.Add(detail);
         // Keep Apply in place when changing storage, even if a translation
         // or larger system text needs more than two lines.
@@ -94,7 +93,7 @@ public sealed partial class MainWindow
             double required=0;
             for(int i=0;i<Modes.Length;i++)
             {
-                var sample=SecondaryText(Help(i));
+                var sample=SecondaryText(ModeDescription(Modes[i]));
                 sample.Measure(new Windows.Foundation.Size(available,double.PositiveInfinity));
                 required=Math.Max(required,sample.DesiredSize.Height);
             }
@@ -206,7 +205,7 @@ public sealed partial class MainWindow
         mode.SelectionChanged+=(_,_)=>
         {
             if(mode.SelectedIndex<0) return;
-            detail.Text=Help(mode.SelectedIndex);
+            detail.Text=ModeDescription(Modes[mode.SelectedIndex]);
             AutomationProperties.SetHelpText(mode,detail.Text);
             Footer();
         };

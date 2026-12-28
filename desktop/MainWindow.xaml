@@ -86,49 +86,31 @@
                 <Grid x:Name="Welcome" RowDefinitions="*,Auto">
                     <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8" Margin="0,0,0,16">
                         <StackPanel x:Name="WelcomeCopy" Spacing="14" VerticalAlignment="Center">
-                            <TextBlock x:Name="WelcomeTitle" Text="NoTFS" Style="{StaticResource Heading}" FontSize="51" LineHeight="61" CharacterSpacing="-30" FlowDirection="LeftToRight" TextAlignment="Left"/>
-                            <TextBlock Text="Неофициальный клиент для синхронизации папок с Telegram" Style="{StaticResource Detail}" FontSize="17"/>
+                            <TextBlock x:Name="WelcomeTitle" Text="NoTFS" Style="{StaticResource Heading}" FontSize="48" LineHeight="56" CharacterSpacing="-30" FlowDirection="LeftToRight" TextAlignment="Left"/>
+                            <TextBlock Text="Неофициальный клиент для синхронизации папок с Telegram" Style="{StaticResource Detail}" FontSize="17" HorizontalAlignment="Left" MaxWidth="370"/>
                             <StackPanel x:Name="WelcomeActions" Orientation="Horizontal" Spacing="10" Margin="0,17,0,0">
-                                <Button x:Name="SignIn" TabIndex="0" Style="{StaticResource Primary}" Click="BeginLogin" Content="Войти в Telegram" MinHeight="46" FontSize="15" Padding="23,9"/>
-                                <Button x:Name="Configure" TabIndex="1" Style="{StaticResource Secondary}" Click="SettingsClick" Content="Настройки" MinHeight="46"/>
+                                <Button x:Name="SignIn" TabIndex="0" Style="{StaticResource Primary}" Click="BeginLogin" Content="Войти в Telegram" MinHeight="42" Padding="22,8"/>
+                                <Button x:Name="Configure" TabIndex="1" Style="{StaticResource Secondary}" Click="SettingsClick" Content="Настройки" MinHeight="42"/>
                             </StackPanel>
                             <TextBlock x:Name="EnvironmentLabel" Style="{StaticResource Detail}" FontSize="13"/>
                         </StackPanel>
-                        <Viewbox x:Name="Artwork" Grid.Column="1" Width="352" Height="258" IsHitTestVisible="False"
+                        <Viewbox x:Name="Artwork" Grid.Column="1" Width="235" Height="176" IsHitTestVisible="False"
                                  AutomationProperties.AccessibilityView="Raw" FlowDirection="LeftToRight">
-                            <Canvas Width="342" Height="244">
-                                <Ellipse Canvas.Left="40" Canvas.Top="7" Width="268" Height="221" Fill="{ThemeResource SelectionBrush}"/>
-                                <Ellipse Canvas.Left="73" Canvas.Top="207" Width="205" Height="14" Fill="#3F061324"/>
-                                <Canvas x:Name="FolderLayer" Canvas.Top="11" Width="330" Height="220">
-                                    <Path Fill="{ThemeResource BrandBrush}" Data="M72,65 Q72,54 83,54 L140,54 L158,69 L255,69 Q267,69 267,81 L259,178 Q258,193 242,193 L94,193 Q80,193 80,178 Z"/>
-                                    <Path Fill="#DDDDDD" Data="M94,63 Q93,55 102,54 L202,39 Q210,38 211,46 L226,131 L109,155 Z"/>
-                                    <Canvas x:Name="DocumentLayer" Width="330" Height="220">
-                                        <Path Fill="#FFFFFF" Data="M125,40 Q125,31 134,31 L208,31 L237,60 L237,150 L125,150 Z"/>
-                                        <Path Fill="#DDDDDD" Data="M208,31 L208,52 Q208,60 216,60 L237,60 Z"/>
-                                        <Rectangle Canvas.Left="141" Canvas.Top="52" Width="48" Height="6" RadiusX="3" RadiusY="3" Fill="{ThemeResource BrandBrush}"/>
-                                        <Rectangle Canvas.Left="141" Canvas.Top="68" Width="70" Height="6" RadiusX="3" RadiusY="3" Fill="#DDDDDD"/>
-                                        <Rectangle Canvas.Left="141" Canvas.Top="84" Width="54" Height="6" RadiusX="3" RadiusY="3" Fill="#DDDDDD"/>
-                                    </Canvas>
-                                    <Path Data="M61,104 Q59,91 73,91 L146,91 L160,102 L262,102 Q275,102 272,115 L259,181 Q257,194 245,194 L89,194 Q77,194 75,181 Z">
-                                        <Path.Fill><LinearGradientBrush StartPoint="0,0" EndPoint=".75,1">
-                                            <GradientStop Color="{ThemeResource SystemAccentColorLight2}" Offset="0"/>
-                                            <GradientStop Color="{ThemeResource SystemAccentColorDark1}" Offset="1"/>
-                                        </LinearGradientBrush></Path.Fill>
-                                    </Path>
-                                    <Path Stroke="#F4F7FF" StrokeThickness="8.25" StrokeLineJoin="Round" StrokeStartLineCap="Round" StrokeEndLineCap="Round"
-                                          Data="M114.5,136 H176 M164,124 L176,136 L164,148 M177.5,160 H116 M128,148 L116,160 L128,172"/>
-                                    <Ellipse Canvas.Left="209" Canvas.Top="115" Width="86" Height="86" Fill="{ThemeResource AccentFillColorDefaultBrush}" Stroke="#DDDDDD" StrokeThickness="4"/>
-                                    <Path Stroke="White" StrokeThickness="5" StrokeLineJoin="Round" StrokeStartLineCap="Round" StrokeEndLineCap="Round"
-                                          Data="M252,137 L252,166 M240,154 L252,166 L264,154 M234,175 L270,175"/>
-                                </Canvas>
+                            <Canvas Width="240" Height="180">
+                                <Path Fill="{ThemeResource BrandBrush}" Data="M14,43 C14,34 21,27 30,27 H86 C92,27 96,28.5 100,32 L114,44 H210 C219,44 226,51 226,60 V139 H14 Z"/>
+                                <Path Fill="Black" Opacity=".16" Data="M14,43 C14,34 21,27 30,27 H86 C92,27 96,28.5 100,32 L114,44 H210 C219,44 226,51 226,60 V69 H14 Z"/>
+                                <Rectangle Canvas.Left="36" Canvas.Top="52" Width="168" Height="60" RadiusX="8" RadiusY="8" Fill="#ECECED"/>
+                                <Path Fill="{ThemeResource BrandBrush}" Data="M14,69 H226 V146 C226,155 219,162 210,162 H30 C21,162 14,155 14,146 Z"/>
+                                <Path Stroke="White" StrokeThickness="7.5" StrokeLineJoin="Round" StrokeStartLineCap="Round" StrokeEndLineCap="Round"
+                                      Data="M85,102 H155 L143,90 M155,128 H85 L97,140"/>
                             </Canvas>
                         </Viewbox>
                     </Grid>
                     <Grid x:Name="WelcomeNotice" Grid.Row="1" ColumnDefinitions="Auto,*" ColumnSpacing="13" Padding="0,20,0,10"
                           BorderBrush="{ThemeResource PanelEdge}" BorderThickness="0,1,0,0">
                         <FontIcon Glyph="&#xE946;" FontSize="17" VerticalAlignment="Top" Margin="0,2,0,0" Foreground="{ThemeResource SubtleBrush}"/>
-                        <TextBlock Grid.Column="1" Text="NoTFS использует Telegram API и получает доступ к вашим чатам. При синхронизации файлы и пути видны участникам чата. Только резервные копии шифруются перед отправкой."
-                            Style="{StaticResource Detail}" FontSize="14"/>
+                        <TextBlock Grid.Column="1" Text="NoTFS использует Telegram API и получает доступ к вашим чатам. При синхронизации участники видят файлы и пути к ним. NoTFS шифрует только резервные копии."
+                            Style="{StaticResource Detail}" FontSize="13"/>
                     </Grid>
                 </Grid>
                 <StackPanel x:Name="Settings" Visibility="Collapsed" MaxWidth="662" Spacing="16">
@@ -209,6 +191,7 @@
               PreviewKeyDown="ManagerKeys" AllowDrop="True" DragOver="OnDragOver" Drop="OnDrop">
             <Grid.KeyboardAccelerators>
                 <KeyboardAccelerator Key="F" Modifiers="Control" Invoked="FindFiles"/>
+                <KeyboardAccelerator Key="F5" Invoked="RefreshFiles"/>
             </Grid.KeyboardAccelerators>
             <SplitView x:Name="Workspace" DisplayMode="Inline" IsPaneOpen="True" OpenPaneLength="224"
                        PaneBackground="{ThemeResource PageBrush}">
@@ -357,7 +340,7 @@
             </SplitView.Pane>
             <Border x:Name="FileCard" Style="{StaticResource Panel}" CornerRadius="12" Padding="0">
                 <Grid RowDefinitions="Auto,Auto,Auto,*,Auto">
-                    <Grid x:Name="ChatHeader" ColumnDefinitions="*,Auto,Auto" ColumnSpacing="10" MinHeight="40" Margin="16,10,16,4">
+                    <Grid x:Name="ChatHeader" ColumnDefinitions="*,Auto,Auto,Auto" ColumnSpacing="0" MinHeight="40" Margin="16,10,16,4">
                         <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="10">
                             <Button x:Name="ChatToggle" Style="{StaticResource SubtleButtonStyle}" Visibility="Collapsed"
                                     Width="36" Height="36" Padding="0" Click="ToggleChats"
@@ -379,7 +362,7 @@
                                 </StackPanel>
                             </Button>
                         </Grid>
-                        <Button Grid.Column="1" x:Name="LocalFolderButton" Click="ChooseLocalFolder" Style="{StaticResource SubtleButtonStyle}" Height="36"
+                        <Button Grid.Column="1" x:Name="LocalFolderButton" Margin="10,0" Click="ChooseLocalFolder" Style="{StaticResource SubtleButtonStyle}" Height="36"
                                 AutomationProperties.Name="Сравнить с ПК" ToolTipService.ToolTip="Сравнить с папкой на ПК без отправки файлов">
                             <StackPanel Orientation="Horizontal" Spacing="7">
                                 <FontIcon Glyph="&#xE770;" FontSize="16"/>
@@ -391,7 +374,7 @@
                                     AutomationProperties.Name="Очередь передач" Style="{StaticResource SubtleButtonStyle}"
                                     Padding="9,0" Height="34" CornerRadius="6">
                                 <StackPanel Orientation="Horizontal" Spacing="8">
-                                    <FontIcon Glyph="&#xE8CB;" FontSize="15" Foreground="{ThemeResource SubtleBrush}"/>
+                                    <FontIcon Glyph="&#xE8CB;" FontSize="15"/>
                                     <TextBlock Text="Передачи" VerticalAlignment="Center"/>
                                     <Grid x:Name="QueueBadge" Visibility="Collapsed" MinWidth="22" Height="21">
                                         <Border x:Name="QueueAccent" Background="{ThemeResource AccentFillColorDefaultBrush}" CornerRadius="10" Visibility="Collapsed"/>
@@ -479,11 +462,33 @@
                                     </Flyout>
                                 </Button.Flyout>
                             </Button>
+                        <Button Grid.Column="3" x:Name="CompactMore" Visibility="Collapsed" Height="34" Width="36" Padding="0"
+                                Style="{StaticResource SubtleButtonStyle}"
+                                ToolTipService.ToolTip="Другие действия" AutomationProperties.Name="Другие действия">
+                            <FontIcon Glyph="&#xE712;" FontSize="18"/>
+                            <Button.Flyout>
+                                <MenuFlyout x:Name="CompactMenu" Opening="PrepareCompactMenu" ShouldConstrainToRootBounds="True"
+                                            Placement="BottomEdgeAlignedRight">
+                                    <MenuFlyoutItem x:Name="CompactFolder" Click="ChooseLocalFolder">
+                                        <MenuFlyoutItem.Icon><FontIcon Glyph="&#xE770;"/></MenuFlyoutItem.Icon>
+                                    </MenuFlyoutItem>
+                                    <MenuFlyoutItem x:Name="CompactRefresh" Click="Refresh" KeyboardAcceleratorTextOverride="F5">
+                                        <MenuFlyoutItem.Icon><FontIcon Glyph="&#xE72C;"/></MenuFlyoutItem.Icon>
+                                    </MenuFlyoutItem>
+                                </MenuFlyout>
+                            </Button.Flyout>
+                        </Button>
                     </Grid>
                     <Grid x:Name="BrowseBar" Grid.Row="1" ColumnDefinitions="Auto,*" RowDefinitions="Auto,Auto"
                           Margin="16,0,16,10" RowSpacing="8">
                         <Grid ColumnDefinitions="Auto,Auto" ColumnSpacing="6" Height="36" VerticalAlignment="Center">
-                            <Button x:Name="FilesTab" Style="{StaticResource SubtleButtonStyle}" FontWeight="SemiBold" Content="Файлы" Click="SelectSection" Padding="10,4"/>
+                            <Button x:Name="FilesTab" AutomationProperties.Name="Файлы" Style="{StaticResource SubtleButtonStyle}" FontWeight="SemiBold" Click="SelectSection" Padding="10,4">
+                                <StackPanel Orientation="Horizontal" Spacing="7">
+                                    <TextBlock Text="Файлы"/>
+                                    <TextBlock x:Name="TabCount" Visibility="Collapsed" VerticalAlignment="Center" FontSize="12"
+                                               FontWeight="Normal" Foreground="{ThemeResource SubtleBrush}" MaxWidth="95" TextTrimming="CharacterEllipsis"/>
+                                </StackPanel>
+                            </Button>
                             <Border x:Name="FilesMark" Background="{ThemeResource BrandBrush}" CornerRadius="2" Height="3" Margin="10,0" VerticalAlignment="Bottom" IsHitTestVisible="False"/>
                             <Button x:Name="BackupsTab" Grid.Column="1" Style="{StaticResource SubtleButtonStyle}" FontWeight="SemiBold" Content="Резервные копии" Click="SelectSection" Padding="10,4"/>
                             <Border x:Name="BackupsMark" Grid.Column="1" Background="{ThemeResource BrandBrush}" CornerRadius="2" Height="3" Margin="10,0" VerticalAlignment="Bottom" IsHitTestVisible="False" Visibility="Collapsed"/>
@@ -510,10 +515,15 @@
                                     ToolTipService.ToolTip="Поиск файлов" AutomationProperties.Name="Поиск файлов" Click="ToggleFind">
                                 <FontIcon x:Name="FindGlyph" Glyph="&#xE721;" FontSize="16"/>
                             </Button>
-                            <TextBox Grid.Column="1" x:Name="Search" PlaceholderText="Поиск файлов" AutomationProperties.Name="Поиск файлов"
-                                     ToolTipService.ToolTip="Нажмите Enter для поиска во всём чате."
-                                     TextChanged="SearchChanged" KeyDown="SearchKey" MaxLength="256" Padding="10,8,10,6"
-                                     Height="38" CornerRadius="8"/>
+                            <Grid x:Name="FindBox" Grid.Column="1">
+                                <TextBox x:Name="Search" PlaceholderText="Поиск файлов" AutomationProperties.Name="Поиск файлов"
+                                         ToolTipService.ToolTip="Нажмите Enter для поиска во всём чате."
+                                         TextChanged="SearchChanged" KeyDown="SearchKey" MaxLength="256" Padding="10,8,10,6"
+                                         Height="38" CornerRadius="8"/>
+                                <FontIcon x:Name="SearchMark" Visibility="Collapsed" Glyph="&#xE721;" FontSize="14" Margin="11,0,0,0"
+                                          VerticalAlignment="Center" HorizontalAlignment="Left" IsHitTestVisible="False"
+                                          Foreground="{ThemeResource SubtleBrush}" AutomationProperties.AccessibilityView="Raw"/>
+                            </Grid>
                             <Button Grid.Column="2" x:Name="RefreshButton" Style="{StaticResource ManagerCommand}" Click="Refresh"
                                     AutomationProperties.Name="Обновить список" ToolTipService.ToolTip="Обновить список" Padding="0">
                                 <FontIcon Glyph="&#xE72C;" FontSize="16"/>
@@ -544,6 +554,7 @@
                             <Style TargetType="ListViewItem" BasedOn="{StaticResource DefaultListViewItemStyle}">
                                 <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
                                 <Setter Property="Padding" Value="0"/>
+                                <Setter Property="MinHeight" Value="0"/>
                             </Style>
                         </ListView.ItemContainerStyle>
                         <ListView.ItemTemplate>
@@ -563,6 +574,10 @@
                                     <TextBlock x:Name="RowStatus" Grid.Column="1" Text="{x:Bind StatusLabel}"
                                                ToolTipService.ToolTip="{x:Bind StatusHint}" TextTrimming="CharacterEllipsis"
                                                VerticalAlignment="Center" FontSize="13" Foreground="{ThemeResource SubtleBrush}"/>
+                                    <FontIcon x:Name="RowStatusIcon" Grid.Column="1" Visibility="Collapsed" FontSize="16"
+                                              Glyph="{x:Bind StatusGlyph}" Foreground="{ThemeResource SubtleBrush}"
+                                              ToolTipService.ToolTip="{x:Bind StatusDescription}"
+                                              AutomationProperties.AccessibilityView="Content" AutomationProperties.Name="{x:Bind StatusDescription}"/>
                                     <TextBlock x:Name="RowDate" Grid.Column="2" Text="{x:Bind DateLabel}" ToolTipService.ToolTip="{x:Bind FullDate}"
                                                AutomationProperties.Name="{x:Bind FullDate}" TextTrimming="CharacterEllipsis" Foreground="{ThemeResource SubtleBrush}"
                                                VerticalAlignment="Center" FontSize="13" Typography.NumeralAlignment="Tabular"/>
@@ -589,8 +604,8 @@
                             </Border>
                         </Grid>
                         <Grid x:Name="SelectionPanel" ColumnDefinitions="*,Auto,Auto,Auto" ColumnSpacing="10" Visibility="Collapsed"
-                              Background="{ThemeResource SelectionBrush}" Padding="20,4,12,4" CornerRadius="0,0,11,11" PreviewKeyDown="SelectionKey">
-                            <StackPanel Spacing="3" VerticalAlignment="Center" Margin="0,0,6,0">
+                              Style="{StaticResource WideSelection}" BorderBrush="{ThemeResource PanelEdge}" Padding="20,4,12,4" CornerRadius="0,0,11,11" PreviewKeyDown="SelectionKey">
+                            <StackPanel x:Name="SelectionInfo" Spacing="3" VerticalAlignment="Center" Margin="0,0,6,0">
                                 <TextBlock x:Name="SelectedFileName" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" AutomationProperties.LiveSetting="Polite"/>
                                 <TextBlock x:Name="ActionHint" Style="{StaticResource Detail}" FontSize="13" TextWrapping="Wrap" MaxLines="2"
                                             TextTrimming="CharacterEllipsis" ToolTipService.ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}"/>
