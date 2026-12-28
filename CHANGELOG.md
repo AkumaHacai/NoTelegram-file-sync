@@ -1,5 +1,14 @@
 # NoTFS changes
 
+## 0.9.0 for Windows 11
+
+- Includes the 0.8 restore work. Check backup parts, key access and space on each drive before downloading. Resume in the same folder and review skipped files in Transfers. Startup cleanup removes unused temporary parts after seven days.
+- Windows sign-in startup and background mode are independent opt-ins. Pause from the tray, resume or quit. A failed tray registration keeps the window accessible.
+- A locked file or a failed chat refresh no longer discards other pending changes. Restore reports distinguish connection failures from damaged data.
+- Search Telegram topics and distinguish duplicate names. General and closed topics were checked in a private forum.
+- File Explorer updates the other folders even when a shortcut is locked. It preserves locked entries, skips incomplete shortcuts and handles trailing directory separators.
+- Windows 11 x64 and ARM64 packages are unsigned. On the hosted ARM64 test desktop even a standard tray icon failed before installation. Opening NoTFS from the tray on another ARM64 desktop remains to be verified.
+
 ## 0.9.0-pre.3 for Windows 11 (test build)
 
 - A retry after a chat list or permission failure keeps pending edits in other folders. A real network wake still requests a full check.

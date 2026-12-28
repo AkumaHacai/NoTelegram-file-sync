@@ -1,8 +1,14 @@
 # NoTFS test results
 
-**27 December 2026 UTC · Windows 11** · [NoTFS 0.7.6](https://github.com/AkumaHacai/NoTelegram-file-sync/releases/tag/v0.7.6) · [Regular channel](https://github.com/AkumaHacai/NoTelegram-file-sync/releases/latest) · [Changes](../CHANGELOG.md). Use disposable files for a first test. Keep an independent backup and recovery keys outside the source folder.
+**28 December 2026 UTC / Windows 11** / [NoTFS 0.9.0](https://github.com/AkumaHacai/NoTelegram-file-sync/releases/tag/v0.9.0) / [Regular channel](https://github.com/AkumaHacai/NoTelegram-file-sync/releases/latest) / [Changes](../CHANGELOG.md). Use disposable files for a first test. Keep an independent backup and recovery keys outside the source folder.
 
-[Getting started](../README.md) · [Руководство для Windows](desktop.md) · [Проверки на русском](#что-проверяли) · [Release checklist](release.md)
+[Getting started](../README.md) / [Руководство для Windows](desktop.md) / [Проверки на русском](#что-проверяли) / [Release checklist](release.md)
+
+## 0.9.0 Windows checks
+
+The 0.9.0 source includes the 0.8 restore branch. On Windows x64 the Rust release suite passed 364 tests. The isolated Explorer suite passed 32 consecutive runs after fixes for locked shortcuts, missing metadata and trailing directory separators. A separate read-only check opened the installed 0.7.6 namespace and verified seven shell commands before the upgrade.
+
+The [pre.3 upgrade run](https://github.com/AkumaHacai/NoTelegram-file-sync/actions/runs/52366648980) covered 0.7.6, 0.8.0-pre.3 and 0.9.0-pre.2. The ARM64 runner rejected a stock notification icon even before installing NoTFS. The window stayed accessible when adding the icon failed. A successful round trip via the notification area on ARM64 is still unconfirmed.
 
 ## 0.9.0-pre.2 forum checks
 

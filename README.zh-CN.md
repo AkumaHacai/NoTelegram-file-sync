@@ -1,6 +1,6 @@
 ![NoTFS](brand/github-banner.png)
 
-[English](README.md) · [Русский](README.ru.md) · [فارسی](README.fa.md) · **简体中文**
+[English](README.md) / [Русский](README.ru.md) / [فارسی](README.fa.md) / **简体中文**
 
 # 将 Windows 文件夹同步并备份到 Telegram
 
@@ -8,13 +8,15 @@ NoTFS 可以将电脑上的文件夹连接到 Telegram 的**收藏夹**、你管
 
 [Telegram 反馈机器人](https://t.me/ReplyForMe_app)
 
-**Windows 11 x64 和 ARM64 · NoTFS 0.7.6 · Apache-2.0**
+**Windows 11 x64 和 ARM64 / NoTFS 0.9.0 / Apache-2.0**
 
-**[0.7.6 更新内容](https://github.com/AkumaHacai/NoTelegram-file-sync/releases/tag/v0.7.6)** · 连接文件夹后即可自动保存文件版本，还能在同一文件夹的设置中安排完整备份。你可以选择群组话题，也可以先核对再从聊天中删除某个文件夹的同步版本。
+**[0.9.0 更新内容](https://github.com/AkumaHacai/NoTelegram-file-sync/releases/tag/v0.9.0)**
 
-[下载 MSI 或 ZIP](https://github.com/AkumaHacai/NoTelegram-file-sync/releases/latest) · [快速上手](#快速上手) · [定时任务](#文件版本和完整备份) · [代理](#通过代理连接) · [恢复备份](#恢复加密备份) · [测试记录](docs/status.md) · [开发计划](ROADMAP.md)
+恢复前可检查密钥、分卷和磁盘空间。恢复中断后可以继续。还可以选择登录 Windows 时启动 NoTFS，或关闭窗口后继续在后台运行。
 
-[MSI x64](https://github.com/AkumaHacai/NoTelegram-file-sync/releases/download/v0.7.6/NoTFS-0.7.6-win-x64.msi) · [MSI ARM64](https://github.com/AkumaHacai/NoTelegram-file-sync/releases/download/v0.7.6/NoTFS-0.7.6-win-arm64.msi) · [ZIP x64](https://github.com/AkumaHacai/NoTelegram-file-sync/releases/download/v0.7.6/NoTFS-0.7.6-win-x64.zip) · [ZIP ARM64](https://github.com/AkumaHacai/NoTelegram-file-sync/releases/download/v0.7.6/NoTFS-0.7.6-win-arm64.zip) · [SHA-256](https://github.com/AkumaHacai/NoTelegram-file-sync/releases/download/v0.7.6/SHA256SUMS.txt)
+[下载 MSI 或 ZIP](https://github.com/AkumaHacai/NoTelegram-file-sync/releases/latest) / [快速上手](#快速上手) / [定时任务](#文件版本和完整备份) / [代理](#通过代理连接) / [恢复备份](#恢复加密备份) / [测试记录](docs/status.md) / [开发计划](ROADMAP.md)
+
+[MSI x64](https://github.com/AkumaHacai/NoTelegram-file-sync/releases/download/v0.9.0/NoTFS-0.9.0-win-x64.msi) / [MSI ARM64](https://github.com/AkumaHacai/NoTelegram-file-sync/releases/download/v0.9.0/NoTFS-0.9.0-win-arm64.msi) / [ZIP x64](https://github.com/AkumaHacai/NoTelegram-file-sync/releases/download/v0.9.0/NoTFS-0.9.0-win-x64.zip) / [ZIP ARM64](https://github.com/AkumaHacai/NoTelegram-file-sync/releases/download/v0.9.0/NoTFS-0.9.0-win-arm64.zip) / [SHA-256](https://github.com/AkumaHacai/NoTelegram-file-sync/releases/download/v0.9.0/SHA256SUMS.txt)
 
 > 请先用几个文件的副本试用，并单独保留重要数据。NoTFS 是使用 Telegram API 的非官方客户端，登录后可访问你的账号。**只有备份模式会在上传前加密数据。** 普通上传、同步和按需下载模式下，聊天成员能看到文件内容和相对路径。
 
@@ -31,7 +33,9 @@ NoTFS 可以将电脑上的文件夹连接到 Telegram 的**收藏夹**、你管
 
 关闭窗口会保留登录状态。选择 **退出登录** 结束会话，另用 **清除已保存的设置** 移除保存的 API 参数。也可在官方 Telegram 的 **设置 → 设备** 中撤销会话。[数据与隐私](PRIVACY.md)
 
-**带话题的群组。** 请在 Telegram 中创建话题。发送前，使用 NoTFS 的**话题**按钮明确选择目标话题，包括常规话题（General）。恢复时请选择同一话题。[0.7.6 的话题测试](docs/status.md#076-release-checks)使用模拟的 Telegram 响应验证发送和删除。建议先在单独的群组中用测试文件尝试。
+在**设置 → 常规**中可分别开启**登录 Windows 时启动**和**关闭窗口后继续在后台运行**。两项默认均关闭。通过托盘图标可打开窗口、暂停任务或退出。ARM64 测试机连 Windows 自带图标都无法注册。托盘不可用时，NoTFS 会保留窗口。
+
+**带话题的群组。** 请在 Telegram 中创建话题。点击 NoTFS 的**话题**，明确选择收件话题，包括 General。可按名称或编号搜索。已关闭的话题仍可浏览和恢复。[Telegram 实测结果](docs/status.md#090-pre2-forum-checks)。
 
 **删除单个文件夹。** 右键点击聊天或已同步的文件，选择**从聊天中删除文件夹**，核对文件夹和版本。确认后，所有成员都将无法再看到你为此文件夹发送的消息。本地文件和加密备份会保留。
 
@@ -41,7 +45,7 @@ NoTFS 首次上传文件夹后会监测保存操作。只有内容发生更改�
 
 要设置完整的加密备份，请选择 **同步 → 文件夹设置 → 设置完整备份**。文件夹、聊天和话题已经选好。设置时间（如每天 21:00）和密钥保存位置，然后确认计划。关闭计划后会保留文件同步和已有备份。
 
-请保持 NoTFS 打开并登录。勾选 **登录 NoTFS 时重新连接** 可在下次登录时继续监测。错过多次备份只补跑一次。旧的定时同步会继续按原计划运行，直到在文件夹设置中勾选 **文件更改时保存版本**。
+请保持 NoTFS 运行并登录。勾选 **登录 NoTFS 时重新连接** 可在下次登录时继续监测。错过多次备份只补跑一次。旧的定时同步会继续按原计划运行，直到在文件夹设置中勾选 **文件更改时保存版本**。
 
 打开 **设置 → 我的文件夹 → 任务历史**，查看任务中断的原因、部分跳过的文件和下次重试时间。选择 **重试** 可继续中断的同步或定期文件夹备份。[重试机制](CHANGELOG.md#074--job-history-and-retries)
 
@@ -111,15 +115,15 @@ NoTFS 使用 **ServerLess Telegram**，通过 Telegram API 同步和备份文件
 
 ## 恢复加密备份
 
-1. 首次备份前打开 **设置 → 备份密钥**。每次备份都有自己的密钥。请将本地 `.tfskey` 文件另行保存。如果选择在 Telegram 中保存受保护的密钥，还需保留 `.tfswrapped` 消息和单独存放的备份密码。
+1. 首次备份前打开 **设置 → 常规 → 新备份的密钥**。每次备份都有自己的密钥。请将本地 `.tfskey` 文件另行保存。如果选择在 Telegram 中保存受保护的密钥，还需保留 `.tfswrapped` 消息和单独存放的备份密码。
 2. 选择 **备份 → 备份**，指定不含云占位文件的本地文件夹。核对目标聊天、文件数和跳过项，选择 **创建并发送**。保留原聊天中的 `.tfsbackup` 目录和全部 `.tfspart` 分卷。定时备份需要保持程序运行和账号登录。
-3. 在同一账号和聊天中打开 **备份**，选择快照和 **恢复…**，提供密钥或备份密码。选择父目录，检查新建文件夹中的文件。
+3. 在原聊天和话题中打开**备份**，选择快照并点击**恢复…**。先选目标文件夹，再提供密钥或密码。核对下载量及各磁盘可用空间后点击**恢复**，检查新文件夹中的文件。
 
 缺少密钥、分卷或聊天访问权限都可能导致无法恢复。项目维护者已在全新的 Windows 用户配置下[验证从 Telegram 恢复备份](docs/recovery-test.md#results)，覆盖了三种密钥存储位置。请先用测试数据走完整个流程。
 
 启用 **上传后验证恢复** 会重新下载存档。如需完整测试，请将备份恢复到新文件夹，逐个核对原件。[Windows x64 实际测试](docs/status.md#live-telegram-test)
 
-定期备份会先保存进度，再写入本地密钥。重试时会复用密钥并核对已发送的分卷。大型备份的回执占用更少空间。如果恢复中断，NoTFS 会在下次登录时检查临时文件，并保留无法确认来源的文件。
+若连接中断，请再次选择相同备份和目标文件夹。NoTFS 会重新检查已保存的分卷，随后可点击**继续**。从传输队列打开报告。启动时会清理七天未使用的临时加密分卷，Telegram 中的备份仍保留。
 
 ![在备份中选择快照，点击恢复，输入备份密码并选择上级文件夹。](brand/restore-backup.zh-CN.gif)
 
@@ -127,12 +131,12 @@ NoTFS 使用 **ServerLess Telegram**，通过 Telegram API 同步和备份文件
 
 ## 更新与开发
 
-**升级到 0.7.6。** 在 0.7.5 或 0.7.6-pre.2 至 pre.4 中选择 **设置 → 检查更新**。请等待传输完成。GitHub 更新检查和安装包下载使用系统的 HTTP 设置。TG WS Proxy 只影响 Telegram 连接。
+**升级到 0.9.0。** 等待传输结束，然后打开**设置 → 检查更新**。手动安装 MSI 前，请彻底退出 NoTFS，包括托盘中的实例。更新使用系统的 HTTP 连接，TG WS Proxy 仅用于 Telegram。
 
-**如果使用 0.7.6-pre.1**，请等待传输完成，关闭 NoTFS，然后手动安装[适合电脑架构的 MSI](https://github.com/AkumaHacai/NoTelegram-file-sync/releases/tag/v0.7.6)。pre.1 可能无法识别版本号相同的稳定版。使用便携版时，请将 ZIP 解压到新文件夹。
+请将便携版 ZIP 解压到新目录。移动前先关闭旧版的自动启动。要切换资源管理器命令使用的程序，请在所需的 NoTFS 副本中打开资源管理器设置，点击**应用**。
 
 **从 0.7.0 升级。** NotTelegram File Sync 现已更名为 NoTFS。已有用户配置、备份和按小时间隔运行的任务会保留。回退到 0.7.0 或 0.7.1 前，请先在 0.7.3 中将指定时间的备份改为按小时间隔运行，或移除这些任务。旧版无法读取含指定时间的备份计划，也可能直接连接 Telegram。
 
 NoTFS 启动时检查 GitHub Releases，由你决定是否安装。**设置 → 检查更新** 也会显示已跳过的版本。内置更新使用 MSI。便携版请手动下载 ZIP。
 
-项目基于 WinUI 3、Rust 和 TDLib，与 Telegram 官方无关。[源码构建](CONTRIBUTING.md#build-on-windows) · [文档](docs/README.md) · [报告问题](https://github.com/AkumaHacai/NoTelegram-file-sync/issues/new/choose) · [安全政策](SECURITY.md) · [许可证](LICENSE) · [第三方组件](THIRD_PARTY_NOTICES.md)
+项目基于 WinUI 3、Rust 和 TDLib，与 Telegram 官方无关。[源码构建](CONTRIBUTING.md#build-on-windows) / [文档](docs/README.md) / [报告问题](https://github.com/AkumaHacai/NoTelegram-file-sync/issues/new/choose) / [安全政策](SECURITY.md) / [许可证](LICENSE) / [第三方组件](THIRD_PARTY_NOTICES.md)
