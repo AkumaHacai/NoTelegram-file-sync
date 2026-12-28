@@ -189,7 +189,7 @@ public sealed partial class MainWindow
         _checkingFiles=true;
         try
         {
-            if(_busy || _stopping || _transfers.Active) return;
+            if(_busy || _stopping || _transfers.Blocked || _transfers.Active) return;
             var now=DateTimeOffset.UtcNow;
             int originalCount=_pendingFiles.Count;
             var pending=_pendingFiles.Where(p=>p.Value.NextProbe<=now).Take(256).ToArray();

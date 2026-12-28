@@ -61,6 +61,13 @@ public sealed partial class MainWindow : Window
 
         AppWindow.Closing += async (_, e) =>
         {
+            if(_quitting) return;
+            if(_background && _tray?.Visible==true)
+            {
+                e.Cancel=true;
+                if(!_confirming) AppWindow.Hide();
+                return;
+            }
             if (_authenticating) { AbortAuthentication(); return; }
             if (!_busy && !_transfers.Active && _spaces.Count==0 && _trees.Count==0 && _catalogs.Count==0 &&
                 _writingWaits is not {IsCompleted:false} && _shortcutWork.IsCompleted) return;
@@ -106,6 +113,7 @@ public sealed partial class MainWindow : Window
         Status.Title = title == null ? "" : DriveClient.Display(title,120);
         Status.Message = DriveClient.Display(T(message));
         Status.IsOpen = true;
+        if(severity==InfoBarSeverity.Error) { _trayError=Status.Message; RefreshTray(); }
         if (severity is InfoBarSeverity.Success or InfoBarSeverity.Informational) _dismissStatus.Start();
     }
 
@@ -353,6 +361,7 @@ public sealed partial class MainWindow : Window
             _connectedProxy = null;
             _automatic = false;
             ShowPage(manual || saved ? Settings : Welcome);
+            _resumeLogin=_resumeLogin && !_cancelled && ex is TemporaryDriveException;
             if (!_cancelled)
             {
                 Notify(ErrorMessage(ex), InfoBarSeverity.Error);
@@ -374,6 +383,9 @@ public sealed partial class MainWindow : Window
             ClearAuthentication();
         }
 
+        _resumeLogin=false;
+        _trayError=null;
+        RefreshTray();
         _stopping=false;
         ReadHistory();
         ShowPage(Manager);
@@ -387,6 +399,7 @@ public sealed partial class MainWindow : Window
                 try { await SettingsStore.SaveAsync(pair); }
                 catch { Notify("Вход выполнен, но Windows не сохранила параметры API.", InfoBarSeverity.Warning); }
             }
+            if((_background || _signIn) && !App.Smoke && !App.Preview) SaveResumeMarker();
             await LoadJobHistory();
             await LoadWaits();
             await LoadBackupRules();
@@ -878,6 +891,8 @@ public sealed partial class MainWindow : Window
             if(await dialog.ShowAsync()!=ContentDialogResult.Primary) return;
             Progress.Visibility=Visibility.Visible;
         }
+        _resumeLogin=false;
+        File.Delete(ResumeMarker);
         File.Delete(TreeAutoStart);
         await SettingsStore.Folders(Test).Pause();
         await StopProviders();
@@ -893,6 +908,8 @@ public sealed partial class MainWindow : Window
         _client?.Dispose();
         _client = null;
         _session = null;
+        _trayError=null;
+        RefreshTray();
         _connectedProxy = null;
         _automatic = false;
         ClearListing();

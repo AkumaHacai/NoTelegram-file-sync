@@ -58,6 +58,11 @@ public sealed partial class MainWindow
         AutomationProperties.SetAutomationId(tips,"SettingsTips");
         AutomationProperties.SetAutomationId(mode,"SettingsKeyStorage");
 
+        var signIn=new CheckBox{Content=T("Запускать при входе в Windows"),IsChecked=_signIn};
+        var background=new CheckBox{Content=T("Оставлять в фоне после закрытия окна"),IsChecked=_background};
+        AutomationProperties.SetAutomationId(signIn,"SettingsStartup");
+        AutomationProperties.SetAutomationId(background,"SettingsBackground");
+
         Button Section(string id,string name,Func<Task> open)
         {
             var button=new Button{Content=T(name),HorizontalAlignment=HorizontalAlignment.Stretch,IsEnabled=!_busy};
@@ -66,7 +71,7 @@ public sealed partial class MainWindow
             {
                 // A child dialog temporarily takes the flyout's place. Only Apply commits its draft.
                 var anchor=popup.Target;
-                bool edited=language.SelectedIndex!=Locale.Current || tips.IsChecked!=_showTips ||
+                bool edited=signIn.IsChecked!=_signIn || background.IsChecked!=_background || language.SelectedIndex!=Locale.Current || tips.IsChecked!=_showTips ||
                     mode.SelectedIndex!=Array.IndexOf(Modes,_keyMode);
                 popup.Hide();
                 await open();
@@ -96,6 +101,8 @@ public sealed partial class MainWindow
             Section("SettingsFolders",FoldersTitle,ManageSchedules)));
         panel.Children.Add(ControlPair(Section("SettingsExplorer","Проводник…",OpenExplorerSettings),
             Section("SettingsProxy","Прокси",ManageConnection)));
+        panel.Children.Add(signIn);
+        panel.Children.Add(background);
         var apply=new Button{Content=T("Применить"),Style=(Style)Application.Current.Resources["Primary"],
             HorizontalAlignment=HorizontalAlignment.Stretch,Height=38,Padding=new Thickness(11,0,11,0)};
         var cancel=new Button{Content=T("Отмена"),Style=(Style)Application.Current.Resources["ManagerCommand"]};
@@ -118,6 +125,7 @@ public sealed partial class MainWindow
                 var choice = Modes[mode.SelectedIndex];
                 if (!App.Preview && !App.Smoke)
                 {
+                    ApplyStartup(signIn.IsChecked==true,background.IsChecked==true);
                     Directory.CreateDirectory(PreferencesDirectory);
                     File.WriteAllText(KeyPreference,choice);
                     if(tips.IsChecked==true) File.Delete(HideTipsFile);

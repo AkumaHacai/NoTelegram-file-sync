@@ -213,8 +213,11 @@ public sealed partial class MainWindow
 
     internal void ReceivePath(ExplorerRequest request)
     {
+        if(_quitting) return;
+        if(!AppWindow.IsVisible) AppWindow.Show();
         if(AppWindow.Presenter is OverlappedPresenter { State: OverlappedPresenterState.Minimized } p) p.Restore();
         Activate();
+        if(!App.Smoke) TrayHost.SetForegroundWindow(WinRT.Interop.WindowNative.GetWindowHandle(this));
         if(request==ExplorerRequest.Show) return;
         if(_pendingPath!=null || _busy) { Notify("Дождитесь окончания операции.",InfoBarSeverity.Warning); return; }
         _pendingPath=request;

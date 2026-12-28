@@ -229,10 +229,19 @@ public sealed partial class MainWindow
         return result==ContentDialogResult.Primary && !App.Smoke && !App.Preview;
     }
 
+    private string ResumeMarker=>Path.Combine(PreferencesDirectory,Test?"background-test.active":"background.active");
+    private void SaveResumeMarker()
+    {
+        try { Directory.CreateDirectory(PreferencesDirectory); File.WriteAllText(ResumeMarker,"1"); }
+        catch(Exception ex) when(ex is IOException or UnauthorizedAccessException) { Notify(ErrorMessage(ex),InfoBarSeverity.Error); }
+    }
+
     internal void ResumeOnLaunch()
     {
-        if((SettingsStore.Folders(Test).AutoStart || File.Exists(TreeAutoStart)) && (SettingsStore.HasSaved || Credentials.EnvironmentPair()!=null))
-            DispatcherQueue.TryEnqueue(()=>BeginLogin(this,new RoutedEventArgs()));
+        _resumeLogin=(SettingsStore.Folders(Test).AutoStart || File.Exists(TreeAutoStart) ||
+            (_background || _signIn) && File.Exists(ResumeMarker)) && (SettingsStore.HasSaved || Credentials.EnvironmentPair()!=null);
+        if(_resumeLogin && !_transfers.Blocked)
+            DispatcherQueue.TryEnqueue(()=>{ if(_resumeLogin && !_quitting && _session==null) BeginLogin(this,new RoutedEventArgs()); });
     }
 
     private async Task<bool> ResumeSpace()

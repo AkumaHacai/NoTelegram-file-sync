@@ -566,6 +566,22 @@ internal sealed partial class CloudFolder : IDisposable
         Interlocked.Exchange(ref changed,1);
     }
 
+    internal void RequestScan()=>Interlocked.Exchange(ref changed,1);
+
+    internal static bool IsOffline(string path)
+    {
+        try { return ((int)File.GetAttributes(path)&0x441000)!=0; }
+        catch(Exception ex) when(ex is IOException or UnauthorizedAccessException) { return false; }
+    }
+
+    internal async Task<bool> HasOfflineFiles()
+    {
+        // Never block a quit dialog behind a paused provider holding the lock.
+        if(!await operations.WaitAsync(0)) return false;
+        try { return files.Keys.Any(name=>IsOffline(Path.Combine(Root,name))); }
+        finally { operations.Release(); }
+    }
+
     private async Task Watch()
     {
         using var timer=new PeriodicTimer(TimeSpan.FromSeconds(2));

@@ -13,7 +13,9 @@ public partial class App : Application
     internal static readonly bool Preview = false;
 #endif
     internal static readonly bool Smoke = Environment.GetCommandLineArgs().Contains("--smoke-test");
-    private static readonly string LogPath = Path.Combine(AppContext.BaseDirectory, "startup-test.log");
+    private static readonly string LogPath = Path.Combine(AppContext.BaseDirectory,
+        Environment.GetCommandLineArgs().Contains("--forward-fixture")?"forward-test.log":
+        Environment.GetCommandLineArgs().Contains("--lifetime-test")?"lifetime-test.log":"startup-test.log");
 
     [DllImport("user32.dll", CharSet = CharSet.Unicode)]
     private static extern int MessageBox(nint owner, string message, string title, uint flags);
@@ -53,11 +55,19 @@ public partial class App : Application
         try
         {
             string[] arguments=Environment.GetCommandLineArgs();
+            if(Smoke && arguments is [_,"--smoke-test","--forward-fixture",var id])
+            {
+                using var second=new Activation(Guid.ParseExact(id,"N"));
+                if(!second.Forward(ExplorerRequest.Show)) throw new InvalidOperationException("No test owner");
+                Exit();
+                return;
+            }
             var request=ExplorerRequest.FromArgs(arguments);
+            bool signIn=arguments is [_,StartupOptions.Argument];
             if (!Smoke && !Preview)
             {
                 _activation=new Activation();
-                if (_activation.Forward(request)) { Exit(); return; }
+                if (_activation.Forward(request,signIn)) { Exit(); return; }
             }
             Record("Creating main window");
             _window = new MainWindow();
@@ -76,19 +86,24 @@ public partial class App : Application
                 timer.IsRepeating = false;
                 timer.Tick += async (_, _) =>
                 {
-                    try { await _window.CheckLayout(); }
+                    try
+                    {
+                        if(arguments.Contains("--lifetime-test")) { await _window.CheckLifetime(); return; }
+                        await _window.CheckLayout();
+                    }
                     catch (Exception ex) { StartupFailure(ex); }
                     Record("Main window ready");
                     _window.Close();
                 };
                 timer.Start();
             }
-            _window.Activate();
+            bool hidden=!Smoke && !Preview && _window.StartLifetime(signIn);
+            if(!hidden) _window.Activate();
             if(request!=ExplorerRequest.Show) _window.ReceivePath(request);
             if(!Smoke && !Preview)
             {
                 _window.ResumeOnLaunch();
-                _ = _window.CheckUpdates();
+                if(!hidden) _ = _window.CheckUpdates();
             }
             Record("Window activated");
         }

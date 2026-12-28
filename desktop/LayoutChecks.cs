@@ -1391,7 +1391,7 @@ public sealed partial class MainWindow
         if(rows.Length!=5 || !buttons.Select(b=>b.Content).SequenceEqual(labels.Select(label=>T(label))))
             throw new InvalidDataException("Missing or misplaced settings commands");
         string[] ids=["SettingsUpdates","SettingsLanguage","SettingsTips","SettingsKeyStorage","SettingsFiles",
-            "SettingsFolders","SettingsExplorer","SettingsProxy","SettingsApply","SettingsCancel","SettingsFeedback"];
+            "SettingsFolders","SettingsExplorer","SettingsProxy","SettingsStartup","SettingsBackground","SettingsApply","SettingsCancel","SettingsFeedback"];
         var commands=rows.SelectMany(row=>row.Children.OfType<Control>()).Concat(settings.Children.OfType<Control>());
         if(!commands.Select(c=>AutomationProperties.GetAutomationId(c)).Order().SequenceEqual(ids.Order()))
             throw new InvalidDataException("Missing, duplicate or localized settings automation ID");
