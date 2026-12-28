@@ -1437,9 +1437,10 @@ public sealed partial class MainWindow
         picker=new ComboBox();
         storage=StorageDialog(null,[],picker,new TextBox(),new CheckBox());
         if(picker.Items.Count!=2 || storage.IsPrimaryButtonEnabled) throw new InvalidDataException("Create from picker");
-        if(SettingsFlyout().Content is not StackPanel settings || settings.Children[^2] is not Grid {Children.Count:2})
+        if(SettingsFlyout().Content is not StackPanel settings || settings.Children[^1] is not Border {Child:Grid {Children.Count:2}})
             throw new InvalidDataException("Settings need visible actions without scrolling");
         // WinUI resolves native button templates only in a visual tree.
+        settings.VerticalAlignment=VerticalAlignment.Top;
         Grid.SetRow(settings,1);
         PageRoot.Children.Add(settings);
         try
@@ -1450,47 +1451,79 @@ public sealed partial class MainWindow
         finally { PageRoot.Children.Remove(settings); }
     }
 
+    private static Dictionary<string,Control> SettingsControls(FrameworkElement root)
+    {
+        static IEnumerable<Control> Read(FrameworkElement node)
+        {
+            if(node is Control control && AutomationProperties.GetAutomationId(control).Length>0) yield return control;
+            IEnumerable<FrameworkElement> children=node switch
+            {
+                Panel p=>p.Children.OfType<FrameworkElement>(),
+                ScrollViewer {Content:FrameworkElement inner}=>[inner],
+                Border {Child:FrameworkElement inner}=>[inner],
+                SelectorBar bar=>bar.Items,
+                _=>[]
+            };
+            foreach(var child in children)
+                foreach(var command in Read(child)) yield return command;
+        }
+        return Read(root).ToDictionary(c=>AutomationProperties.GetAutomationId(c));
+    }
+
     private static void CheckSettingsLayout(StackPanel settings)
     {
-        var link=CheckFeedback(settings.Children.Last());
-        var rows=settings.Children.OfType<Grid>().ToArray();
-        var buttons=rows.SelectMany(row=>row.Children.OfType<Button>()).ToArray();
-        string[] labels=[CheckUpdatesTitle,"Работа с файлами…",FoldersTitle,"Проводник…","Прокси","Применить","Отмена"];
-        if(rows.Length!=5 || !buttons.Select(b=>b.Content).SequenceEqual(labels.Select(label=>T(label))))
-            throw new InvalidDataException("Missing or misplaced settings commands");
-        string[] ids=["SettingsUpdates","SettingsLanguage","SettingsTips","SettingsKeyStorage","SettingsFiles",
-            "SettingsFolders","SettingsExplorer","SettingsProxy","SettingsApply","SettingsCancel","SettingsFeedback"];
-        var commands=rows.SelectMany(row=>row.Children.OfType<Control>()).Concat(settings.Children.OfType<Control>());
-        if(!commands.Select(c=>AutomationProperties.GetAutomationId(c)).Order().SequenceEqual(ids.Order()))
-            throw new InvalidDataException("Missing, duplicate or localized settings automation ID");
+        var controls=SettingsControls(settings);
+        string[] ids=["SettingsTabs","SettingsGeneral","SettingsOther","SettingsLanguage","SettingsTips","SettingsKeyStorage",
+            "SettingsFiles","SettingsFolders","SettingsExplorer","SettingsProxy","SettingsUpdates","SettingsFeedback",
+            "SettingsApply","SettingsCancel"];
+        if(!controls.Keys.Order().SequenceEqual(ids.Order()))
+            throw new InvalidDataException("Missing or duplicate settings automation ID");
+        var tabs=(SelectorBar)controls["SettingsTabs"];
+        var mode=(ComboBox)controls["SettingsKeyStorage"];
+        var apply=(Button)controls["SettingsApply"];
+        var cancel=(Button)controls["SettingsCancel"];
+        var link=(HyperlinkButton)controls["SettingsFeedback"];
+        if(tabs.SelectedItem!=controls["SettingsGeneral"] || apply.Visibility!=Visibility.Visible ||
+            ToolTipService.GetToolTip(apply)!=null || link.NavigateUri?.AbsoluteUri!="https://t.me/ReplyForMe_app" ||
+            AutomationProperties.GetName(link)!=T("Telegram-бот обратной связи") ||
+            AutomationProperties.GetHelpText(link)!="@ReplyForMe_app" || !link.IsTabStop)
+            throw new InvalidDataException("Settings tab, tooltip or bot link");
         Rect Bounds(FrameworkElement element)=>element.TransformToVisual(settings).TransformBounds(
             new Rect(0,0,element.ActualWidth,element.ActualHeight));
-        var width=(settings.ActualWidth-8)/2;
-        foreach(var row in rows)
+        var actionsTop=Bounds(apply).Top;
+        int original=mode.SelectedIndex;
+        foreach(int i in Enumerable.Range(0,Modes.Length))
         {
-            var cells=row.Children.Cast<FrameworkElement>().Select(Bounds).OrderBy(r=>r.Left).ToArray();
-            if(cells.Length!=2 || Math.Abs(cells[0].Left)>1 || Math.Abs(cells[1].Left-width-8)>1 ||
-                cells.Any(r=>r.Width<1 || r.Width>width+1) || row.ActualHeight>48 ||
-                row.Children.OfType<Button>().Any(b=>Math.Abs(b.ActualWidth-width)>1))
-                throw new InvalidDataException($"Uneven settings columns in {Locale.Codes[Locale.Current]}");
-        }
-        var footer=Bounds(link);
-        link.Measure(new Size(double.PositiveInfinity,double.PositiveInfinity));
-        if(Math.Abs(footer.Left+footer.Right-settings.ActualWidth)>2 || footer.Width+1<link.DesiredSize.Width ||
-            footer.Top<Bounds(rows[^1]).Bottom)
-            throw new InvalidDataException($"Feedback must be centered below the buttons in {Locale.Codes[Locale.Current]}");
-        var mode=settings.Children.OfType<ComboBox>().Last();
-        var actionsTop=Bounds(rows[^1]).Top;
-        foreach(var index in Enumerable.Range(0,Modes.Length))
-        {
-            mode.SelectedIndex=index;
+            mode.SelectedIndex=i;
             settings.UpdateLayout();
-            settings.Measure(new Size(settings.Width,double.PositiveInfinity));
-            if(Math.Abs(Bounds(rows[^1]).Top-actionsTop)>1 || settings.DesiredSize.Height>460 ||
-                !settings.Children.OfType<TextBlock>().Any(t=>t.Text.Contains(ModeDescription(Modes[index]))))
-                throw new InvalidDataException($"Settings overflow or missing description {settings.DesiredSize}");
+            if(Math.Abs(Bounds(apply).Top-actionsTop)>1 || Math.Abs(apply.ActualWidth-cancel.ActualWidth)>1 ||
+                !AutomationProperties.GetHelpText(mode).Contains(ModeDescription(Modes[i])))
+                throw new InvalidDataException($"Settings hint or actions moved {Locale.Codes[Locale.Current]} {i}");
         }
-        App.Record($"Folder commands and settings ready {Locale.Codes[Locale.Current]} {settings.DesiredSize.Height}");
+        mode.SelectedIndex=original;
+        tabs.SelectedItem=(SelectorBarItem)controls["SettingsOther"];
+        settings.UpdateLayout();
+        if(apply.Visibility!=Visibility.Collapsed || !Equals(cancel.Content,T("Закрыть")))
+            throw new InvalidDataException("Section list has no pending changes");
+        string[] commands=["SettingsFiles","SettingsFolders","SettingsExplorer","SettingsProxy","SettingsUpdates","SettingsFeedback"];
+        double last=0;
+        foreach(string id in commands)
+        {
+            var bounds=Bounds(controls[id]);
+            if(bounds.Top<last-.5 || bounds.Width<300 || bounds.Right>settings.ActualWidth+1 || bounds.Height<32)
+                throw new InvalidDataException($"Settings section overlap {id} {bounds}");
+            last=bounds.Bottom;
+        }
+        if(last>Bounds(cancel).Top+1) throw new InvalidDataException("Settings list overlaps footer");
+        tabs.SelectedItem=(SelectorBarItem)controls["SettingsGeneral"];
+        mode.SelectedIndex=(original+1)%Modes.Length;
+        tabs.SelectedItem=(SelectorBarItem)controls["SettingsOther"];
+        settings.UpdateLayout();
+        if(apply.Visibility!=Visibility.Visible || !Equals(cancel.Content,T("Отмена")))
+            throw new InvalidDataException("Unsaved settings lost Apply on the second tab");
+        if(settings.ActualHeight>500 || settings.ActualHeight<280)
+            throw new InvalidDataException($"Settings height {settings.ActualHeight}");
+        App.Record($"Folder commands and settings ready {Locale.Codes[Locale.Current]} {settings.ActualHeight}");
     }
 
     private async Task CheckSettingsDraft()
@@ -1500,8 +1533,8 @@ public sealed partial class MainWindow
         var saved=(_keyMode,_showTips,Locale.Current);
         var popup=SettingsFlyout();
         var panel=(StackPanel)popup.Content;
-        var controls=panel.Children.OfType<Grid>().SelectMany(row=>row.Children.OfType<Control>())
-            .Concat(panel.Children.OfType<Control>()).ToDictionary(c=>AutomationProperties.GetAutomationId(c));
+        var controls=SettingsControls(panel);
+        var tabs=(SelectorBar)controls["SettingsTabs"];
         var language=(ComboBox)controls["SettingsLanguage"];
         var tips=(CheckBox)controls["SettingsTips"];
         var mode=(ComboBox)controls["SettingsKeyStorage"];
@@ -1527,6 +1560,9 @@ public sealed partial class MainWindow
                 mode.SelectedIndex!=2 || tips.IsChecked!=nextTips || (_keyMode,_showTips,Locale.Current)!=saved)
                 throw new InvalidDataException($"Settings draft lost or committed after {source}");
         }
+        tabs.SelectedItem=(SelectorBarItem)controls["SettingsOther"];
+        panel.UpdateLayout();
+        CheckDraft("switching tabs");
         Invoke("SettingsFiles");
         ContentDialog? Child()=>VisualTreeHelper.GetOpenPopupsForXamlRoot(PageRoot.XamlRoot)
             .Select(p=>p.Child).OfType<ContentDialog>().FirstOrDefault();
@@ -1544,6 +1580,10 @@ public sealed partial class MainWindow
         checking.SetResult();
         while(opened<3) await Task.Delay(10,limit.Token);
         CheckDraft("update check");
+        if(tabs.SelectedItem!=controls["SettingsOther"]) throw new InvalidDataException("Wrong tab on return");
+        tabs.SelectedItem=(SelectorBarItem)controls["SettingsGeneral"];
+        panel.UpdateLayout();
+        CheckDraft("back to General");
         Invoke("SettingsCancel");
         while(closed<3) await Task.Delay(10,limit.Token);
         if((_keyMode,_showTips,Locale.Current)!=saved)

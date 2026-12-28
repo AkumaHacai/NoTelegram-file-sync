@@ -322,8 +322,7 @@
                             <TextBlock Text="Открыть папку NoTFS"/>
                         </StackPanel>
                     </Button>
-                    <Button x:Name="ManagerSettings" Style="{StaticResource SidebarCommand}" Click="KeySettings" AutomationProperties.Name="Настройки"
-                            ToolTipService.ToolTip="Язык, подсказки и ключи резервных копий">
+                    <Button x:Name="ManagerSettings" Style="{StaticResource SidebarCommand}" Click="KeySettings" AutomationProperties.Name="Настройки">
                         <StackPanel Orientation="Horizontal" Spacing="12">
                             <FontIcon Glyph="&#xE713;" FontSize="17" Foreground="{ThemeResource SubtleBrush}"/>
                             <TextBlock Text="Настройки"/>

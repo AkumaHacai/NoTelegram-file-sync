@@ -107,6 +107,22 @@
                 <Setter Property="Padding" Value="12,0"/>
                 <Setter Property="CornerRadius" Value="7"/>
             </Style>
+            <Style x:Key="SettingsPresenter" TargetType="FlyoutPresenter">
+                <Setter Property="Padding" Value="0"/>
+                <Setter Property="MaxWidth" Value="464"/>
+                <Setter Property="CornerRadius" Value="8"/>
+            </Style>
+            <Style x:Key="SettingsLink" TargetType="HyperlinkButton">
+                <Setter Property="Foreground" Value="{ThemeResource HeadingBrush}"/>
+                <Setter Property="HorizontalAlignment" Value="Stretch"/>
+                <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+            </Style>
+            <Style x:Key="SettingsFooter" TargetType="Border">
+                <Setter Property="Background" Value="{ThemeResource PageBrush}"/>
+                <Setter Property="Padding" Value="22,16"/>
+                <Setter Property="BorderThickness" Value="0,1,0,0"/>
+                <Setter Property="BorderBrush" Value="{ThemeResource PanelEdge}"/>
+            </Style>
             <Style x:Key="ManagerCommand" TargetType="Button" BasedOn="{StaticResource Secondary}">
                 <Setter Property="Height" Value="38"/>
                 <Setter Property="HorizontalAlignment" Value="Stretch"/>
