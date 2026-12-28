@@ -109,9 +109,7 @@ public sealed partial class MainWindow : Window
         if (severity is InfoBarSeverity.Success or InfoBarSeverity.Informational) _dismissStatus.Start();
     }
 
-    private static string ErrorMessage(Exception error) => error switch
-    {
-        _ when RestoreProblem.From(error) is {Part:>0} problem => T(problem.RestoreFailure switch
+    private static string PartError(string? reason,long part) => T(reason switch
         {
             "missing" => "Часть №{0} не найдена.",
             "changed" => "Часть №{0} изменилась.",
@@ -120,7 +118,11 @@ public sealed partial class MainWindow : Window
             "network" => "Не удалось получить часть №{0}. Повторите попытку.",
             "throttled" => "Telegram ограничил запросы. Проверьте часть №{0} позже.",
             _ => "Часть №{0} недоступна."
-        },problem.Part.Value),
+        },part);
+
+    private static string ErrorMessage(Exception error) => error switch
+    {
+        _ when RestoreProblem.From(error) is {Part:>0} problem => PartError(problem.RestoreFailure,problem.Part.Value),
         TemporaryDriveException {Message:"истекло время ожидания TDLib"} => T("Telegram не ответил. Проверьте сеть и прокси."),
         InvalidOperationException or InvalidDataException when Locale.Current==0 || Locale.Known(error.Message) => T(error.Message),
         InvalidOperationException when error.Message.StartsWith("ошибка TDLib ",StringComparison.Ordinal)

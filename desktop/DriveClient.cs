@@ -127,9 +127,26 @@ internal sealed record RestorePreview(string Status,string Plan,long Files,long 
     internal static bool ValidToken(string? value) => value is {Length:64} && value.All(char.IsAsciiHexDigit);
     internal bool Valid => Status=="partsAvailable" && ValidToken(Plan) &&
         Files>=0 && Bytes>=0 && Parts>=0 && Skipped>=0 && TransferBytes>=0 && TemporaryBytes>=0 &&
-        Retained is {Parts:>=0,Bytes:>=0} && Retained.Parts<=Parts && Retained.Bytes<=TemporaryBytes &&
+        Retained is {Parts:>=0,Bytes:>=0} && (Retained.Parts==0)==(Retained.Bytes==0) &&
+        Retained.Parts<=Parts && Retained.Bytes<=TemporaryBytes &&
         (Retained.Parts==Parts)==(TransferBytes==0) && Space is {Valid:true} &&
-        (Restricted==null ? Token==null : Restricted.Length>0 && Restricted.All(p=>!string.IsNullOrEmpty(p)) && ValidToken(Token));
+        (Restricted==null ? Token==null : Restricted.Length>0 && ValidToken(Token) &&
+            Restricted.All(p=>!string.IsNullOrEmpty(p) && p.Split('/').All(TreePlan.BackupSegment)));
+
+    internal bool Accepts(BackupResult result,bool allow)
+    {
+        // The helper can also verify a backup without writing any files.
+        // Only a restore receipt matching this check and decision is final.
+        string[] declined=allow || Restricted==null ? [] : Restricted;
+        return result.Status is "restored" or "restoredWithSkips" &&
+            result.Parts==Parts && result.Skipped==Skipped &&
+            (result.Reused ?? new RestoreProgress(0,0))==Retained &&
+            (result.Retained==null || result.Retained is {Parts:>0,Bytes:>0} left &&
+                left.Parts<=Parts && left.Bytes<=TemporaryBytes) &&
+            result.Declined==declined.LongLength && (result.DeclinedPaths ?? []).SequenceEqual(declined) &&
+            (declined.Length==0 ? result.Files==Files && result.Bytes==Bytes :
+                result.Files<=Files && Files-result.Files<=result.Declined && result.Bytes<=Bytes);
+    }
 }
 internal sealed record RestoreProblem(string? RestoreFailure,long? Part,string? Status,RestoreProgress? Retained,
     string? Retry,RestoreSpace? Space,bool CleanupPending=false)
@@ -755,9 +772,8 @@ internal sealed partial class DriveClient : IDisposable
                 new { op="restorebackup",id,key,dest,chat,decision,step=new { confirm=plan } };
             return RequestAsync(KeyRequest(request,key,mode,password),backup:progress);
         }
-        object? decision=null;
-        if(preview?.Restricted is {} restricted)
-            decision=new { token=preview.Token,allow=confirm!=null && await confirm(restricted) };
+        bool approved=preview?.Restricted is {} restricted && confirm!=null && await confirm(restricted);
+        object? decision=preview?.Restricted==null ? null : new { token=preview.Token,allow=approved };
         var reply=await Restore(decision,preview?.Plan);
         if(reply.TryGetProperty("restricted",out var list))
         {
@@ -769,7 +785,10 @@ internal sealed partial class DriveClient : IDisposable
             bool allow=confirm!=null && await confirm(paths);
             reply=await Restore(new {token,allow},plan);
         }
-        return ReadBackupResult(reply);
+        var result=ReadBackupResult(reply);
+        if(result.Status=="contentVerified" || preview!=null && !preview.Accepts(result,approved))
+            throw new InvalidDataException();
+        return result;
     }
 
     private static object KeyRequest(object command, string key, string mode, string password)

@@ -58,10 +58,7 @@ public sealed partial class MainWindow
 
         private static FrameworkElement Caption(DriveFile file)
         {
-            string label=file.DisplayName;
-            if (label.EndsWith(".tfsbackup",StringComparison.OrdinalIgnoreCase) && label.Length>10)
-                label=label[..^10];
-            var name=SingleLine(Note(label,true));
+            var name=SingleLine(Note(RestoreReport.CopyName(file),true));
             if (file.Date is <=0 or >253402300799) return name;
             var date=DateTimeOffset.FromUnixTimeSeconds(file.Date).LocalDateTime;
             string stamp=date.ToString(date.Year==DateTime.Now.Year ? "M" : "d");

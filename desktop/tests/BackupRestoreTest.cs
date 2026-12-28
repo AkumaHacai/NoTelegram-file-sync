@@ -82,7 +82,9 @@ internal static class BackupRestoreTest
             Check(sink.ToString().Trim().Split('\n').Length==1);
         }
         foreach(var invalid in new[]{plan with {plan="bad"},plan with {space=low with {ready=true}},
-            plan with {transferBytes=0L},plan with {parts=0},plan with {token="invalid"}})
+            plan with {transferBytes=0L},plan with {parts=0},plan with {token="invalid"},
+            plan with {restricted=new[]{"../secret.js"}},plan with {restricted=new[]{@"C:\x.js"}},
+            plan with {retained=new {parts=0,bytes=10L}}})
         {
             using var client=Fake(new StringWriter(),invalid);
             await Invalid(()=>client.CheckBackupAsync(101,key,dest,topic,_=>{}));
@@ -92,6 +94,65 @@ internal static class BackupRestoreTest
             using var client=Fake(new StringWriter(),invalid);
             await Invalid(()=>client.RestoreBackupAsync(101,key,dest,topic,_=>{}));
         }
+
+        // Verification alone and an incomplete or unrelated receipt may not
+        // be shown as a successful restore of the confirmed selection.
+        var full=new {ok=true,status="restored",files=2,parts=3,skipped=0,bytes=12000000000L,
+            reused=plan.retained,catalog="Backup-demo.tfsbackup"};
+        foreach(var invalid in new object[]{
+            new {ok=true,status="contentVerified",verified=true,files=2,parts=3,skipped=0,
+                bytes=12000000000L,catalog=full.catalog,reused=plan.retained},
+            full with {parts=2},full with {files=1},full with {bytes=plan.bytes-1},
+            full with {reused=new {parts=2,bytes=3000000000L}},
+            new {ok=true,status="restored",files=2,parts=3,skipped=0,bytes=plan.bytes,
+                catalog=full.catalog,reused=plan.retained,retained=new {parts=4,bytes=100}},
+            new {ok=true,status="restored",files=2,parts=3,skipped=0,bytes=plan.bytes,
+                catalog=full.catalog,reused=plan.retained,retained=new {parts=1,bytes=-1}},
+            done})
+        {
+            using var client=Fake(new StringWriter(),plan,invalid);
+            var preview=await client.CheckBackupAsync(101,key,dest,topic,_=>{});
+            await Invalid(()=>client.RestoreBackupAsync(101,key,dest,topic,_=>{},preview:preview,confirm:_=>Task.FromResult(true)));
+        }
+        foreach(var invalid in new object[]{full,done with {declinedPaths=new[]{"other.js"}},
+            done with {declinedPaths=new[]{"../private.js"}},done with {declinedPaths=new[]{@"C:\x.js"}}})
+        {
+            using var client=Fake(new StringWriter(),plan,invalid);
+            var preview=await client.CheckBackupAsync(101,key,dest,topic,_=>{});
+            await Invalid(()=>client.RestoreBackupAsync(101,key,dest,topic,_=>{},preview:preview,confirm:_=>Task.FromResult(false)));
+        }
+        using(var client=Fake(new StringWriter(),plan,full))
+        {
+            var preview=await client.CheckBackupAsync(101,key,dest,topic,_=>{});
+            Check((await client.RestoreBackupAsync(101,key,dest,topic,_=>{},preview:preview,
+                confirm:_=>Task.FromResult(true))).Status=="restored");
+        }
+        Console.WriteLine("Passed: restore receipts match the confirmed plan, consent, reused volumes and actual restore status.");
+
+        var source=new DriveFile(101,"Documents.tfsbackup",64,0);
+        var parent=Path.Combine("local","copies");
+        var output=Path.Combine(parent,"restore");
+        using var prepared=Fake(new StringWriter(),plan);
+        var checkedPlan=await prepared.CheckBackupAsync(101,key,dest,topic,_=>{});
+        var restored=new BackupResult(2,plan.bytes,3,0,source.Name,Status:"restored",Reused:checkedPlan.Retained);
+        var final=RestoreReport.Restored(source,output,restored);
+        Check(final is {Name:"Documents",HasSkips:false,Files:2,ReusedBytes:2000000000L,CleanupPending:false}
+            && final.Folder==output && final.Bytes==plan.bytes);
+        var partial=RestoreReport.Restored(source,output,restored with {Status="restoredWithSkips",Files=1,Skipped=2,
+            Declined=1,DeclinedPaths=["dir/test.js"],Retained=new(1,20)});
+        Check(partial is {HasSkips:true,Files:1,Skipped:2,Declined:[@"dir\test.js"],CleanupPending:true});
+        var queue=new TransferQueue();
+        var job=queue.Enqueue(topic,"chat","restore",item=>
+        {
+            item.Receipt=partial;
+            item.Warning="partial";
+            return Task.CompletedTask;
+        });
+        Check(job is {State:TransferState.Warning,Percent:null,Work:null,OnCancelled:null,Receipt:RestoreReport.Completed});
+        for(int i=0;i<35;i++) queue.Enqueue(topic,"chat","ordinary",_=>Task.CompletedTask);
+        Check(queue.Jobs.Count==31 && queue.Jobs[0]==job);
+        queue.ClearFinished();
+        Check(queue.Jobs.Count==0);
 
         foreach(string reason in new[]{"network","access","cancel","missing","space"})
         {
@@ -106,8 +167,21 @@ internal static class BackupRestoreTest
                 Check((e is TemporaryDriveException)==(reason=="network"));
                 Check((e is RejectedDriveException)==(reason=="access"));
                 Check((e is OperationCanceledException)==(reason=="cancel"));
+                var stop=RestoreReport.Stopped(source,output,checkedPlan,e);
+                Check(stop is {Saved.Parts:1,Part:2,CleanupPending:true,Parts:3} && stop.Folder==parent &&
+                    stop.Reason==reason && stop.Shortages.Length==(reason=="space"?1:0));
+                Check(!stop.ToString().Contains("fixture"));
             }
         }
+        var unknown=new IOException("DO_NOT_KEEP_123");
+        var interrupted=RestoreReport.Stopped(source,output,checkedPlan,unknown);
+        Check(interrupted is {Saved:null,Part:null,Reason:"unknown"} && !interrupted.ToString().Contains("DO_NOT_KEEP_123"));
+        foreach(var invalid in new[]{new RestoreProgress(4,10),new(1,-1),new(1,plan.temporaryBytes+1),new(0,0)})
+        {
+            unknown.Data[typeof(RestoreProblem)]=new RestoreProblem("network",4,"interrupted",invalid,"sameBackupAndParent",null);
+            Check(RestoreReport.Stopped(source,output,checkedPlan,unknown) is {Saved:null,Part:null});
+        }
+        Console.WriteLine("Passed: restore summary, skips, cleanup, interrupted paths, bounded ordinary history, explicit clearing and redaction.");
         // A foreground dialog can wait behind a running transfer. It must signal
         // only its own request and drain its reply before the next request.
         var pipe=new DelayedCheck(JsonSerializer.Serialize(plan));

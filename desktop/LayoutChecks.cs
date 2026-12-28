@@ -333,6 +333,7 @@ public sealed partial class MainWindow
             _transfers.ClearFinished();
             if(QueueAlert.Visibility!=Visibility.Collapsed || IdleCount.Visibility!=Visibility.Visible || QueueBadge.Visibility!=Visibility.Visible)
                 throw new InvalidDataException("Attention indicator outlived queue history");
+            RestoreDialog.CheckReports(this);
             PageRoot.UpdateLayout();
             if (_queueRows.Count != 0 || QueueEmpty.Visibility != Visibility.Visible ||
                 !files.Equals(RootBounds(Files)) || !tabs.Equals((RootBounds(FilesTab), RootBounds(BackupsTab))))

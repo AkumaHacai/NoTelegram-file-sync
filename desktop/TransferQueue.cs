@@ -15,6 +15,7 @@ internal sealed class TransferJob(long chat,string chatTitle,string title,Action
     internal string Title {get;}=title;
     internal string Detail {get;private set;}="";
     internal string? Warning {get;set;}
+    internal RestoreReport? Receipt {get;set;}
     internal double? Percent {get;private set;}
     internal TransferState State {get;set;}=TransferState.Queued;
     internal void OnOwner(Action action)
@@ -74,8 +75,9 @@ internal sealed class TransferQueue
 
     private void Update()
     {
-        while(jobs.Count>30 && jobs.Count(j=>!j.Active)>30)
-            jobs.RemoveAt(jobs.FindIndex(j=>!j.Active));
+        // Reports remain available until explicit clear or sign-out.
+        while(jobs.Count>30 && jobs.Count(j=>!j.Active && j.Receipt==null)>30)
+            jobs.RemoveAt(jobs.FindIndex(j=>!j.Active && j.Receipt==null));
         Changed?.Invoke();
     }
 
