@@ -9,7 +9,7 @@ namespace TfsDesktop;
 public sealed partial class MainWindow
 {
     private const string ScheduleTitle="Расписание";
-    private const string CalendarNote="Задания выполняются после входа в Telegram, пока открыт NoTFS. Если вы пропустили несколько запусков, NoTFS выполнит задание один раз.";
+    private const string CalendarNote="Задания выполняются после входа в Telegram, пока NoTFS работает. Если пропущено несколько запусков, задание выполнится один раз.";
     private const string DayNames="Пн Вт Ср Чт Пт Сб Вс";
     private const string PlanAction="Запланировать";
 
@@ -24,7 +24,7 @@ public sealed partial class MainWindow
     private static string NextLabel(DateTimeOffset due)
     {
         return due<=DateTimeOffset.UtcNow ? T("Ожидает запуска") :
-            T("Следующий запуск — {0}",DisplayTime.Full(due));
+            T("Следующий запуск в {0}",DisplayTime.Full(due));
     }
 
     // Both confirmation dialogs and the schedule list use the same editor.

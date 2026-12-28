@@ -18,7 +18,7 @@ public sealed partial class MainWindow
         JobStatus.Running=>"Выполняется",_=>"Ошибка"
     });
 
-    private static string LastResult(JobRun run)=>T("Последний запуск — {0}. {1}",JobTime(run.Started),JobStatusText(run.Status));
+    private static string LastResult(JobRun run)=>T("Последний запуск в {0}. {1}",JobTime(run.Started),JobStatusText(run.Status));
 
     private static string ReasonText(JobReason reason)=>T(reason switch
     {
@@ -109,7 +109,7 @@ public sealed partial class MainWindow
             JobStart.Interval=>"По интервалу",_=>"По расписанию"
         });
         panel.Children.Add(Note(trigger));
-        if(run.Retries>0) panel.Children.Add(Note(T("Повторов — {0}",run.Retries)));
+        if(run.Retries>0) panel.Children.Add(Note(T("Повторных попыток {0}",run.Retries)));
         if(run.Previous!=JobReason.None && run.Previous!=run.Reason)
             panel.Children.Add(Note(T(run.Previous switch
             {
@@ -118,7 +118,7 @@ public sealed partial class MainWindow
                 _=>"Прошлая попытка не завершилась."
             })));
         if(run.Due is {} due && run.Started-due>=TimeSpan.FromMinutes(1))
-            panel.Children.Add(Note(T("Плановое время — {0}",JobTime(due))));
+            panel.Children.Add(Note(T("Запланировано на {0}",JobTime(due))));
         if(run.Finished is {} finished && run.Status!=JobStatus.Interrupted)
             panel.Children.Add(Note(T("Завершено в {0}",JobTime(finished))));
         if(run.Reason!=JobReason.None) panel.Children.Add(Note(ReasonText(run.Reason),true));

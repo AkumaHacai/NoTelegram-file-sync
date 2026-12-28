@@ -101,7 +101,7 @@ public sealed partial class MainWindow
 
     private void QueueBackup(BackupRule rule,JobRun? previous=null)
     {
-        Schedule(rule.Target,WithName("Резервная копия",DriveClient.Display(rule.Database?.Label??Path.GetFileName(rule.Source))),async job=>
+        Schedule(rule.Target,T("Резервная копия «{0}»",DriveClient.Display(rule.Database?.Label??Path.GetFileName(rule.Source))),async job=>
         {
             if(!_rules.Contains(rule)) return;
             var start=rule.Attempts>0?JobStart.BusyFiles:rule.Calendar!=null?JobStart.Calendar:JobStart.Interval;

@@ -189,7 +189,7 @@
                                 <Border HorizontalAlignment="Center" Background="White" CornerRadius="14" Padding="12">
                                     <Image x:Name="QrImage" Width="208" Height="208" FlowDirection="LeftToRight" Stretch="Uniform" AutomationProperties.Name="QR-код для входа в Telegram"/>
                                 </Border>
-                                <TextBlock Text="Откройте Telegram → Настройки → Устройства → Подключить устройство. Не показывайте QR-код другим." Style="{StaticResource Detail}" TextAlignment="Center"/>
+                                <TextBlock Text="На телефоне откройте настройки Telegram. В разделе «Устройства» нажмите «Подключить устройство». Не показывайте QR-код другим." Style="{StaticResource Detail}" TextAlignment="Center"/>
                             </StackPanel>
                             <StackPanel x:Name="PasswordStep" Visibility="Collapsed" Spacing="14">
                                 <TextBlock Text="Облачный пароль Telegram" FontSize="19" FontWeight="SemiBold" TextWrapping="Wrap"/>
@@ -342,7 +342,7 @@
                                        Foreground="{ThemeResource SubtleBrush}"/>
                         </StackPanel>
                         <Button Grid.Column="2" x:Name="LogoutButton" Click="Logout" Width="32" Height="34" Padding="0"
-                                ToolTipService.ToolTip="Выйти" AutomationProperties.Name="Выйти" Style="{StaticResource SubtleButtonStyle}" VerticalAlignment="Center">
+                                ToolTipService.ToolTip="Выйти из Telegram" AutomationProperties.Name="Выйти из Telegram" Style="{StaticResource SubtleButtonStyle}" VerticalAlignment="Center">
                             <FontIcon Glyph="&#xF3B1;" FontSize="16"/>
                         </Button>
                     </Grid>
@@ -480,10 +480,10 @@
                         </Grid>
                         <Grid ColumnDefinitions="168,*,38" Height="38" ColumnSpacing="8">
                         <Button x:Name="UploadButton" Click="Upload" Style="{StaticResource ManagerCommand}"
-                                AutomationProperties.Name="Загрузить" ToolTipService.ToolTip="Выбрать файлы для отправки в этот чат">
+                                AutomationProperties.Name="Отправить" ToolTipService.ToolTip="Выбрать файлы для отправки в этот чат">
                             <StackPanel Orientation="Horizontal" Spacing="8">
                                 <FontIcon Glyph="&#xE898;" FontSize="16"/>
-                                <TextBlock Text="Загрузить"/>
+                                <TextBlock Text="Отправить"/>
                             </StackPanel>
                         </Button>
                         <Button x:Name="BackupButton" Click="BackupClick" Style="{StaticResource ManagerCommand}" Visibility="Collapsed"
@@ -590,8 +590,14 @@
                                 Style="{StaticResource SubtleButtonStyle}" Padding="8,4" Margin="0,0,12,0"
                                 AutomationProperties.Name="Очередь передач">
                             <StackPanel Width="155" Spacing="4">
-                                <TextBlock x:Name="TransferLabel" Foreground="{ThemeResource BrandBrush}" FontSize="12"
-                                           FontWeight="SemiBold" TextTrimming="CharacterEllipsis" MaxLines="1"/>
+                                <TextBlock x:Name="TransferContext" Foreground="{ThemeResource SubtleBrush}" FontSize="13"
+                                           Visibility="Collapsed" TextTrimming="CharacterEllipsis" MaxLines="1"/>
+                                <Grid ColumnDefinitions="Auto,*" ColumnSpacing="6">
+                                    <TextBlock x:Name="TransferPercent" Foreground="{ThemeResource BrandBrush}" FontSize="13"
+                                               FontWeight="SemiBold" Typography.NumeralAlignment="Tabular"/>
+                                    <TextBlock x:Name="TransferLabel" Grid.Column="1" Foreground="{ThemeResource BrandBrush}" FontSize="13"
+                                               FontWeight="SemiBold" TextTrimming="CharacterEllipsis" MaxLines="1"/>
+                                </Grid>
                                 <ProgressBar x:Name="TransferProgress" Height="3"/>
                             </StackPanel>
                         </Button>

@@ -42,7 +42,7 @@ public sealed partial class MainWindow
                 Microsoft.UI.Xaml.Automation.AutomationProperties.SetHelpText(Masks,"");
             });
             Panel.Children.Add(Masks);
-            Panel.Children.Add(Note(T("Разделяйте имена запятыми. Звёздочка заменяет любые символы.")));
+            Panel.Children.Add(Note(T("До 32 имён через запятую, каждое до 128 символов. Указывайте имена без путей. Звёздочка заменяет любые символы.")));
         }
 
         internal FileRules Read()=>new(scripts.IsChecked==true,programs.IsChecked==true,dots.IsChecked==true,

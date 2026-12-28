@@ -250,7 +250,7 @@ public sealed partial class MainWindow : Window
         {
             Line("1. Войдите на my.telegram.org по номеру телефона. Код придёт в Telegram. Введите его только на этом сайте.");
             Line("2. Откройте API development tools. Если приложения ещё нет, заполните форму. Скопируйте API ID и API Hash в NoTFS.");
-            Line("3. Нажмите «Продолжить вход». Для сканирования QR-кода в Telegram на телефоне выберите «Настройки → Устройства → Подключить устройство».");
+            Line("3. Нажмите «Продолжить вход». На телефоне откройте настройки Telegram. В разделе «Устройства» нажмите «Подключить устройство» и отсканируйте QR-код.");
         }
         Line("Сайт не открывается?",true);
         Line(regional
@@ -262,7 +262,7 @@ public sealed partial class MainWindow : Window
         {
             Line("Если Telegram просит подождать, повторите попытку через указанное время.");
             Line("Данные получены, но NoTFS не подключается?",true);
-            Line("Сверьте API ID и API Hash. Убедитесь, что тестовая сеть выключена. В NoTFS выберите «Прокси → Автоматически → Проверить». Это не влияет на браузер.");
+            Line("Сверьте API ID и API Hash. Выключите тестовую сеть. В разделе «Прокси» выберите «Автоматически» и нажмите «Проверить». Это не меняет настройки браузера.");
             Line("Не отправляйте никому код входа, QR-код, API Hash и пароли.");
         }
         if(scroll.IsLoaded) scroll.ChangeView(null,0,null,true);
@@ -843,7 +843,7 @@ public sealed partial class MainWindow : Window
             string? approvedSecret=identity==null?null:info.Name;
             var length=info.Length;
             var modified=info.LastWriteTimeUtc;
-            Schedule(target,WithName("Загрузить",DriveClient.Display(info.Name)),async job=>
+            Schedule(target,WithName("Отправить",DriveClient.Display(info.Name)),async job=>
             {
                 info.Refresh();
                 if(owner!=_client || !info.Exists || info.Length!=length || info.LastWriteTimeUtc!=modified ||
@@ -879,7 +879,7 @@ public sealed partial class MainWindow : Window
             panel.Children.Add(Note(T("Файлы из Telegram не откроются без подключения. Загруженные файлы и правки останутся на ПК."),true));
             if(_spaces.Count>0) panel.Children.Add(Note(T("Войдите в этот же аккаунт, чтобы подключить папку и продолжить отправку новых файлов и правок.")));
             if(_trees.Count>0) panel.Children.Add(Note(T(TreeHint)));
-            var dialog=FolderDialog("Выйти из Telegram?",panel,"Выйти");
+            var dialog=FolderDialog("Выйти из Telegram?",panel,"Выйти из Telegram");
             dialog.DefaultButton=ContentDialogButton.Close;
             if(await dialog.ShowAsync()!=ContentDialogResult.Primary) return;
             Progress.Visibility=Visibility.Visible;

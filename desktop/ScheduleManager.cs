@@ -66,13 +66,13 @@ public sealed partial class MainWindow
     private static string BackupFrequency(BackupRule backup)=>backup.Calendar is {} cal ? CalendarLabel(cal) :
         backup.Hours==0 ? T("Повторить") : T("Каждые {0} ч",backup.Hours);
 
-    private string BackupStatus(BackupRule backup)=>T("Полная копия — {0}",
+    private string BackupStatus(BackupRule backup)=>T("Полная копия ({0})",
         _pausedBackups.Contains(backup.Id)?T("Приостановлено"):BackupFrequency(backup));
 
     private string FolderStatus(ScheduleItem item)
     {
         if(item.Backup is {} backup) return BackupStatus(backup);
-        string live=item.Sync?.Calendar is {} cal ? T("Синхронизация")+" — "+CalendarLabel(cal) : SyncFrequency();
+        string live=item.Sync?.Calendar is {} cal ? T("Синхронизация ({0})",CalendarLabel(cal)) : SyncFrequency();
         if(MassPaused(item.Target.Id)) live=T("Приостановлено");
         if(AttachedBackup(item) is not {} full) return live;
         return live+"\n"+BackupStatus(full);

@@ -63,7 +63,7 @@ public sealed partial class MainWindow
                 var result=await client.SyncShadowAsync(root,chat,test,connection.Rules,names,async (stage,paths,bytes)=>
                 {
                     selected=paths.Length;
-                    job.Report(T(ShadowTitle)+"  "+DriveFile.Bytes(bytes));
+                    job.Report(T(ShadowTitle)+" ("+DriveFile.Bytes(bytes)+")");
                     time=await Task.Run(()=>ShadowSnapshot.Capture(root,stage,job.Token,paths:paths,budget:bytes),job.Token);
                     job.Token.ThrowIfCancellationRequested();
                     if(_folders.GetValueOrDefault(chat)!=root || _connections.GetValueOrDefault(chat)!=connection)

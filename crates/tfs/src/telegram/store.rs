@@ -92,7 +92,7 @@ pub(super) fn probe(
         let expected = archive.export_record(volume.blocks[idx])?;
         let sample = session.probe(message, &volume.name, offset, &expected)?;
         println!(
-            "{label}, смещение {offset}, запрос {} Б за {} мс, входящий трафик сессии {} Б, кэш {} → {} Б",
+            "{label}, смещение {offset}, запрос {} Б за {} мс, входящий трафик сессии {} Б, кэш до запроса {} Б, после {} Б",
             expected.len(),
             sample.elapsed.as_millis(),
             sample.session_bytes,

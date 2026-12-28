@@ -111,7 +111,7 @@ public sealed partial class MainWindow
         else if(SyncStatus.Text.Length==0) SyncStatus.Text=IsLive(_destination.Id)?SyncFrequency():T("По расписанию");
         StatusBadge.Visibility=VisibleIf(_space!=null || _folder!=null);
         ToolTipService.SetToolTip(StatusBadge,_space==null && _folder!=null && _comparisonBase==_folder && _comparison?.AuditTime is {} audit
-            ? folder+"\n"+T("Полная проверка — {0}",DisplayTime.Full(audit)) : folder);
+            ? folder+"\n"+T("Последняя полная проверка в {0}",DisplayTime.Full(audit)) : folder);
         StatusIcon.Glyph=_space!=null ? "\uE753" : "\uE895";
         if (_session==null) return;
         _=RefreshExplorerFolders();

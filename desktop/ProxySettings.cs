@@ -15,7 +15,7 @@ public sealed partial class MainWindow
     {
         null=>T("Без прокси"),"mtproto"=>"TG WS Proxy",_=>T("Прокси Windows")
     };
-    private static string ConnectionText(ProxyProfile? route)=>T("Текущее подключение — {0}",ConnectionName(route));
+    private static string ConnectionText(ProxyProfile? route)=>T("Текущее подключение ({0})",ConnectionName(route));
     private async void ProxyClick(object sender,RoutedEventArgs args)=>await ManageConnection();
 
     private Task ManageConnection()=>Run("Прокси",async ()=>
@@ -219,7 +219,7 @@ public sealed partial class MainWindow
                 {
                     var host=route.Server.Contains(':')?"["+route.Server+"]":route.Server;
                     var method=route.Mode switch {"http"=>"HTTP CONNECT","mtproto"=>"MTProto",_=>"SOCKS5"};
-                    _endpoint.Text=method+"   "+host+":"+route.Port.ToString(CultureInfo.InvariantCulture);
+                    _endpoint.Text=method+"\n"+host+":"+route.Port.ToString(CultureInfo.InvariantCulture);
                     _endpoint.Visibility=Visibility.Visible;
                 }
                 Ready=true;

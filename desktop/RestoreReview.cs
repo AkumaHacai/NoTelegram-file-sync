@@ -144,7 +144,7 @@ public sealed partial class MainWindow
             foreach(var disk in space.Disks)
             {
                 string role=T(disk.Role switch { "cache"=>"Кэш","output"=>"Папка",_=>"Кэш и папка" });
-                var drive=Note(disk.Disk+"  "+role);
+                var drive=Note(disk.Disk+" "+role);
                 var (need,free)=SpaceValues(disk);
                 if (space.Ready)
                 {

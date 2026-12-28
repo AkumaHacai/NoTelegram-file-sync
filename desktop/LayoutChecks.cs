@@ -288,6 +288,8 @@ public sealed partial class MainWindow
                     throw new InvalidDataException("Active transfer summary is clipped");
                 running = QueueCount.Text == "2" && QueueAccent.Visibility==Visibility.Visible &&
                     TransferSummary.Visibility==Visibility.Visible && TransferProgress.Value==50 && !TransferProgress.IsIndeterminate &&
+                    TransferPercent.Text=="50%" && TransferLabel.Text=="label" &&
+                    AutomationProperties.GetItemStatus(TransferSummary).Contains("example.txt") &&
                     ReferenceEquals(first, _queueRows[0]) &&
                     first.Title == "example.txt" && first.Chat == "Test" && first.Detail == "label" &&
                     first.Value == 50 && !first.Indeterminate && first.ShowCancel == Visibility.Visible &&
@@ -1042,7 +1044,7 @@ public sealed partial class MainWindow
             get.Items.OfType<MenuFlyoutItem>().Any(item=>item.Text==T(RemoveTitle)))
             throw new InvalidDataException("The plus menu must only offer connect and download");
         foreach(var label in new[]{AddFolderTitle,DownloadFolderTitle,FolderSettingsTitle,ResumeFolder,SetBackup,DisableBackup,
-            "Версии при изменениях","Полная копия — {0}","Сохранять версии при изменениях","Дополнительная сверка папок"})
+            "Версии при изменениях","Полная копия ({0})","Сохранять версии при изменениях","Дополнительная сверка папок"})
             if(!Locale.Known(label)) throw new InvalidDataException("Missing label "+label);
         const string root=@"D:\Documents";
         const string identity="documents";
@@ -1444,8 +1446,9 @@ public sealed partial class MainWindow
         _syncRules[-9]=new(choices[2],path,"test",FileRules.Sync,new(540,127),DateTimeOffset.UtcNow,"new");
         picker=new ComboBox();
         storage=StorageDialog(path,choices,picker,new TextBox(),new CheckBox());
-        if(picker.Items[4] is not ComboBoxItem {IsEnabled:false,Content:string reason} ||
-            !reason.Contains(T("По расписанию"),StringComparison.Ordinal))
+        if(picker.Items[4] is not ComboBoxItem {IsEnabled:false,Content:StackPanel reason} disabled ||
+            !reason.Children.OfType<TextBlock>().Any(label=>label.Text==T("По расписанию")) ||
+            !AutomationProperties.GetName(disabled).Contains(T("По расписанию"),StringComparison.Ordinal))
             throw new InvalidDataException("A scheduled chat needs a visible reason");
         _syncRules.Remove(-9);
         UpdateAccount();
@@ -1484,7 +1487,7 @@ public sealed partial class MainWindow
         _comparison=new([],0,1797959842);
         UpdateAccount();
         if(ToolTipService.GetToolTip(StatusBadge) is not string status ||
-            !status.Contains(T("Полная проверка — {0}",_comparison.AuditTime!.Value.ToString("g")),StringComparison.Ordinal))
+            !status.Contains(T("Последняя полная проверка в {0}",_comparison.AuditTime!.Value.ToString("g")),StringComparison.Ordinal))
             throw new InvalidDataException("Full content check time missing");
         if(LocalFolderLabel.Text!=T("Синхронизация") || AddFolderButton.Visibility!=Visibility.Visible)
             throw new InvalidDataException("Cannot connect another folder during sync");

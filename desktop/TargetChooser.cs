@@ -53,7 +53,7 @@ public sealed partial class MainWindow
         ToolTipService.SetToolTip(TopicButton,T(ChooseTopic));
         LocalFolderButton.IsEnabled=active && !_busy && (!_destination.WholeForum || _folder!=null);
         UploadButton.IsEnabled=writable && !_busy;
-        ToolTipService.SetToolTip(UploadButton,!active || writable ? T("Загрузить") : T(_destination.Closed?ClosedTopic:TopicRequired));
+        ToolTipService.SetToolTip(UploadButton,!active || writable ? T("Отправить") : T(_destination.Closed?ClosedTopic:TopicRequired));
         SpaceButton.IsEnabled=!_busy && (writable || _space!=null || _resumePending);
         BackupButton.IsEnabled = AddFolderButton.IsEnabled = !_busy;
         Manager.AllowDrop=writable;

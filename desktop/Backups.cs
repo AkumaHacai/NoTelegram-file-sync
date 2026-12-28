@@ -58,7 +58,7 @@ public sealed partial class MainWindow
     {
         var panel = new StackPanel { Spacing = 12 };
         panel.Children.Add(PathText(path));
-        panel.Children.Add(Note(T("Копия — один зашифрованный архив. Для восстановления нужен ключ.")));
+        panel.Children.Add(Note(T("Файлы сохранятся в зашифрованном архиве. Для восстановления нужен ключ.")));
         panel.Children.Add(Note(T("NoTFS отправит файлы из этой папки и подпапок. Участники чата увидят их содержимое и пути.")));
         panel.Children.Add(Note(SyncFrequency()));
         var dialog = FolderDialog("Что сделать с папкой?", panel, "Создать копию");
@@ -154,7 +154,7 @@ public sealed partial class MainWindow
             "restore" => "Восстанавливаем файлы…",
             _ => "Резервная копия…"
         });
-        job.Report(stage+"  "+Counts(progress.Files,progress.Bytes,progress.Parts),
+        job.Report(stage+"\n"+Counts(progress.Files,progress.Bytes,progress.Parts),
             total>0 && progress.Stage=="pack" ? 100d*progress.Bytes/total : null);
     }
 
@@ -412,7 +412,7 @@ public sealed partial class MainWindow
                 throw new InvalidOperationException("Папка или лимит изменились. Проверьте состав копии заново.");
             plan=captured with {PreSkipped=omitted.Count,Skipped=captured.Skipped+omitted.Count,
                 Exclusions=[..plan.Exclusions??[],..captured.Exclusions??[]]};
-            description+="  "+T(ShadowTitle);
+            description+="\n"+T(ShadowTitle);
         }
         if(!App.Preview && (_session.Limit!=plan.Limit || _session.Premium!=plan.Premium))
         {
@@ -425,7 +425,7 @@ public sealed partial class MainWindow
         panel.Children.Add(Note(description,true));
         panel.Children.Add(PathText(database?.Label??source));
         ShowSecrets(panel,selection);
-        panel.Children.Add(Note(T("Файлов в копии — {0} ({1})",plan.Files, DriveFile.Bytes(plan.Bytes)),true));
+        panel.Children.Add(Note(T("Файлов в копии {0} ({1})",plan.Files, DriveFile.Bytes(plan.Bytes)),true));
         if(plan.Sqlite is {Length:>0} databases)
         {
             panel.Children.Add(new Expander {Header=Note(T("Снимки SQLite ({0})",databases.Length)),
@@ -510,7 +510,7 @@ public sealed partial class MainWindow
             return;
         }
         var selectedRoot=review?.Choice.Scope.Identity??throw new InvalidOperationException(ReviewSchedule);
-        Schedule(target,WithName("Резервная копия",DriveClient.Display(Path.GetFileName(source))),async job=>
+        Schedule(target,T("Резервная копия «{0}»",DriveClient.Display(Path.GetFileName(source))),async job=>
         {
             try
             {

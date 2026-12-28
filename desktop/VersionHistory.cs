@@ -55,7 +55,7 @@ public sealed partial class MainWindow
         body.Children.Add(Note($"{source.FullDate} ({source.SizeLabel})",true));
         body.Children.Add(Note(T("NoTFS отправит выбранную копию как новую версию. Предыдущие версии сохранятся.")));
         bool restricted=head.Restricted || source.Restricted;
-        if(restricted) body.Children.Add(Note(T("Файлов с потенциально опасными расширениями — {0}. При открытии они могут запустить программу или изменить настройки Windows.",1),true));
+        if(restricted) body.Children.Add(Note(T("При открытии этот файл может запустить программу или изменить настройки Windows."),true));
         if((cloud?.Root ?? folder) is {} local)
         {
             body.Children.Add(Note(T("Если файл синхронизирован, его копия на этом ПК тоже обновится.")));

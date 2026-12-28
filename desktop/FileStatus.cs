@@ -159,7 +159,7 @@ public sealed partial class MainWindow
         Files.SelectedIndex=-1;
         Filter();
         if(_comparison?.Skipped>0)
-            Notify(T("Пропущено — {0}",_comparison.Skipped),InfoBarSeverity.Informational);
+            Notify(T("Пропущено файлов {0}",_comparison.Skipped),InfoBarSeverity.Informational);
     }
 
     private Task RevealLocal(DriveFile file)=>Run("Показать в папке",async ()=>
@@ -205,7 +205,7 @@ public sealed partial class MainWindow
             AddMenu(menu,"Показать в папке",()=>RevealLocal(file));
             if(_session!=null && file.Size>_session.Limit)
                 AddMenu(menu,"Начать синхронизацию",()=>Run("Синхронизация папки",()=>ConfirmFolder(_comparisonFolder!,direct:true)),_folder==null);
-            else AddMenu(menu,"Синхронизировать с NoTFS",()=>Run("Загрузить",async ()=>
+            else AddMenu(menu,"Синхронизировать с NoTFS",()=>Run("Отправить",async ()=>
                 await ConfirmUpload([await StorageFile.GetFileFromPathAsync(path)])),!file.VerifiedMatch);
         }
         else if(!file.IsBackup)

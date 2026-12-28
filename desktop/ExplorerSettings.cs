@@ -67,7 +67,7 @@ public sealed partial class MainWindow
         sidebar.Unchecked+=(_,_)=>chats.IsEnabled=false;
         panel.Children.Add(Note(T("При открытии документа из Telegram NoTFS скачает его целиком. «Избранное» настраивается отдельно в разделе «Работа с файлами».")));
         Toggle(commands,MenuOption,settings.Menu);
-        panel.Children.Add(Note(T("В Windows 11 откройте «Показать дополнительные параметры» → NoTFS.")));
+        panel.Children.Add(Note(T("В Windows 11 нажмите «Показать дополнительные параметры» и выберите NoTFS.")));
         if(otherCopy)
         {
             panel.Children.Add(Note(T("Проводник связан с другой копией NoTFS. После применения настроек команды будет открывать эта версия."),true));

@@ -23,7 +23,7 @@ use tfs_archive::Archive;
 #[command(
     name = "tfs",
     version,
-    about = "NoTFS — неофициальный файловый менеджер для Telegram с резервным копированием"
+    about = "Неофициальный файловый менеджер NoTFS для Telegram с резервным копированием"
 )]
 struct Options {
     /// Каталог независимого архива
@@ -101,7 +101,7 @@ static PAUSE: AtomicBool = AtomicBool::new(false);
 fn controls() -> Result<()> {
     ctrlc::set_handler(|| CANCEL.store(true, Ordering::Relaxed))?;
     if io::stdin().is_terminal() {
-        eprintln!("P + Enter — пауза или продолжение, Ctrl+C — остановка.");
+        eprintln!("Для паузы или продолжения нажмите P и Enter, для остановки Ctrl+C.");
         std::thread::spawn(|| {
             for line in io::stdin().lines().map_while(Result::ok) {
                 if line.trim().eq_ignore_ascii_case("p") {

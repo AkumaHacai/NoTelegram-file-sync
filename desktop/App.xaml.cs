@@ -78,6 +78,7 @@ public partial class App : Application
                 {
                     try { await _window.CheckLayout(); }
                     catch (Exception ex) { StartupFailure(ex); }
+                    Locale.RecordCoverage();
                     Record("Main window ready");
                     _window.Close();
                 };

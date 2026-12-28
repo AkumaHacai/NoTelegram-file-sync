@@ -133,7 +133,7 @@ public sealed partial class MainWindow
             {
                 if(_spaces.GetValueOrDefault(job.Chat)!=folder) throw new OperationCanceledException();
                 int count=await Task.Run(()=>folder.Scan(true,plan));
-                Notify(T("Освобождено файлов — {0}",count));
+                Notify(T("Теперь только в облаке ({0})",count));
             });
         });
 
@@ -173,7 +173,7 @@ public sealed partial class MainWindow
                     await Task.Run(()=>folder.ReturnAndPause(download?plan:null,(i,name)=>
                     {
                         current=DriveClient.Display(Path.GetFileName(name),48);
-                        job.Report(T("Скачано {0} из {1}",i-1,plan!.Remote.Length)+"   "+current);
+                        job.Report(T("Скачано {0} из {1}",i-1,plan!.Remote.Length)+"\n"+current);
                     },()=>
                     {
                         job.Token.ThrowIfCancellationRequested();
@@ -183,7 +183,7 @@ public sealed partial class MainWindow
                 }
                 catch(Exception ex) when(current.Length>0 && ex is not OperationCanceledException)
                 {
-                    Notify(current+"  "+T(ErrorMessage(ex)),InfoBarSeverity.Error,T("Облако подключено"));
+                    Notify(current+"\n"+T(ErrorMessage(ex)),InfoBarSeverity.Error,T("Облако подключено"));
                     throw;
                 }
                 if(_space==folder) ResetCloudView();

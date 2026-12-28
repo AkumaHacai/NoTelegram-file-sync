@@ -21,6 +21,24 @@ public sealed partial class MainWindow
         _folders.ContainsKey(id) ? "Синхронизация" : null;
     private bool Connected(long id)=>ConnectionReason(id)!=null;
 
+    private ComboBoxItem StorageChoice(Target target,string? reason)
+    {
+        var title=ChatIdentity(target);
+        var status=reason!=null?T(reason):target.WholeForum?T(ChooseTopic):null;
+        var body=new StackPanel{Spacing=2};
+        var name=Note(title);
+        name.MaxLines=1;
+        name.TextTrimming=TextTrimming.CharacterEllipsis;
+        body.Children.Add(name);
+        if(status!=null) body.Children.Add(SecondaryText(status));
+        var row=new ComboBoxItem{Content=body,Tag=target,IsEnabled=reason==null,
+            HorizontalContentAlignment=HorizontalAlignment.Stretch};
+        var label=status==null?title:title+"\n"+status;
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(row,label);
+        ToolTipService.SetToolTip(row,label);
+        return row;
+    }
+
     // Explorer has no selected chat of its own. Offer destinations in the
     // confirmation instead of silently relying on the last open conversation.
     private ContentDialog UploadConfirmation(IReadOnlyList<string> paths,Target proposed,
@@ -38,9 +56,7 @@ public sealed partial class MainWindow
             picker.HorizontalAlignment=HorizontalAlignment.Stretch;
             foreach(var target in choices.Where(t=>t.Allowed).DistinctBy(t=>t.Id))
             {
-                string text=ChatIdentity(target)+(target.WholeForum?" — "+T(ChooseTopic):"");
-                var row=new ComboBoxItem{Content=text,Tag=target,IsEnabled=!target.Closed};
-                ToolTipService.SetToolTip(row,text);
+                var row=StorageChoice(target,target.Closed?"Закрыта":null);
                 picker.Items.Add(row);
                 if(row.IsEnabled && proposed.SameDestination(target)) picker.SelectedItem=row;
             }
@@ -53,7 +69,7 @@ public sealed partial class MainWindow
             picker.SelectionChanged+=(_,_)=>Update();
             Update();
             box.Children.Add(picker);
-            if(_session!=null) box.Children.Add(Note((Test ? Network+"\n" : "")+T("Аккаунт")+$"  ID {_session.Account}"));
+            if(_session!=null) box.Children.Add(Note((Test ? Network+"\n" : "")+T("Аккаунт")+$" ID {_session.Account}"));
         }
         else box.Children.Add(Note(Destination(proposed)));
         box.Children.Add(Note(T("Имена и файлы будут доступны Telegram и участникам чата.")));
@@ -77,10 +93,7 @@ public sealed partial class MainWindow
         {
             if(!target.Allowed) continue;
             string? reason=target.Closed?"Закрыта":backup || target.WholeForum?null:ConnectionReason(target.Id);
-            var label=reason==null?ChatIdentity(target):T(reason)+" — "+ChatIdentity(target);
-            if(target.WholeForum) label+=" — "+T(ChooseTopic);
-            var item=new ComboBoxItem{Content=label,Tag=target,IsEnabled=reason==null};
-            ToolTipService.SetToolTip(item,label);
+            var item=StorageChoice(target,reason);
             picker.Items.Add(item);
             if(target.Id==reviewed?.Id || reviewed==null && backup && target.Id==_destination.Id)
                 picker.SelectedItem=item;
@@ -117,7 +130,7 @@ public sealed partial class MainWindow
                 _=>"Для смены папки откройте занятый чат и отключите синхронизацию или режим облака."
             });
             link.Visibility=VisibleIf(warning is "existing" or "removed");
-            link.Content=Note(T(warning=="removed"?"Загрузить эту папку в Telegram снова.":"Это та же папка. Продолжить её историю."));
+            link.Content=Note(T(warning=="removed"?"Снова отправить эту папку в Telegram.":"Это та же папка. Продолжить её историю."));
             dialog.PrimaryButtonText=T(create?"Создать чат":selected?.WholeForum==true?ChooseTopic:"Далее");
             dialog.IsPrimaryButtonEnabled=create ? Target.ValidTitle(title.Text.Trim()) :
                 selected!=null && !selected.Closed && (selected.WholeForum || backup || !Connected(selected.Id)) &&

@@ -209,7 +209,7 @@ public sealed partial class MainWindow
         if(source!=null && target.CanWrite)
         {
             var name=DriveClient.Display(Path.GetFileName(Path.TrimEndingDirectorySeparator(source)),36);
-            AddMenu(menu,WithName("Резервная копия",name),
+            AddMenu(menu,T("Резервная копия «{0}»",name),
                 ()=>Run("Резервная копия",()=>CreateBackup(source,connected:target)),!_transfers.Active,hint:source);
         }
         AddMenu(menu,"Выбрать папку…",()=>Run("Резервная копия",async ()=>
