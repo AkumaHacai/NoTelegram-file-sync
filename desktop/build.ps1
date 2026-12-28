@@ -67,6 +67,10 @@ try {
     $startup = Start-Process -FilePath $gui -ArgumentList '--smoke-test' -PassThru -WindowStyle Hidden
     # Use the same startup budget as the installed and portable Windows checks.
     if (!$startup.WaitForExit(30000) -or $startup.ExitCode -ne 0) {
+        # The packaging work directory is temporary on Actions. Keep the
+        # failing control and the synthetic smoke-test stack in the job log.
+        Get-Content -LiteralPath "$output\startup-test.log" -Tail 30 -ErrorAction Continue |
+            Where-Object { $_ -notlike 'Built-in labels *' } | Write-Host
         throw "WinUI startup failed. See $output\startup-test.log"
     }
     dotnet run --project (Join-Path $PSScriptRoot 'tests/AdapterSmoke.csproj') -c Release
