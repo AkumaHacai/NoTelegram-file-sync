@@ -440,14 +440,14 @@ internal sealed partial class DriveClient : IDisposable
     // The WinUI thread and Windows Cloud Files callbacks share one TDLib
     // session. Serialize complete commands including multi-event responses.
     private readonly SemaphoreSlim _commands = new(1,1);
-    internal Func<long,string,bool,Task<TransferJob>>? ObserveProvider {get;set;}
+    internal Func<long,string,bool,CancellationToken,Task<TransferJob>>? ObserveProvider {get;set;}
 
     // A provider operation includes validating and delivering the bytes and
     // releasing the lease. A successful pipe reply alone is not completion.
-    private async Task<T> Provider<T>(long chat,string name,bool sending,Func<Task<T>> work)
+    private async Task<T> Provider<T>(long chat,string name,bool sending,CancellationToken cancel,Func<Task<T>> work)
     {
         if(TransferJob.Current.Value!=null || ObserveProvider==null) return await work().ConfigureAwait(false);
-        var job=await ObserveProvider(chat,name,sending).ConfigureAwait(false);
+        var job=await ObserveProvider(chat,name,sending,cancel).ConfigureAwait(false);
         TransferJob.Current.Value=job;
         try
         {
@@ -457,7 +457,7 @@ internal sealed partial class DriveClient : IDisposable
         }
         catch(Exception ex)
         {
-            job.OnOwner(()=>job.Finish(ex is OperationCanceledException?TransferState.Cancelled:TransferState.Failed));
+            job.OnOwner(()=>job.Finish(ex is OperationCanceledException?TransferState.Cancelled:TransferState.Failed,Display(ex.Message)));
             throw;
         }
         finally { TransferJob.Current.Value=null; }

@@ -51,6 +51,8 @@ internal static class ExplorerTest
             listener=primary.Listen(request=>inbox.Writer.TryWrite(request));
             Task.Factory.StartNew(()=>
             {
+                using(var login=new Activation(channel))
+                    Check(login.Forward(ExplorerRequest.Show,signIn:true),"duplicate sign-in launch");
                 const string folder=@"D:\2026\Проект 你好";
                 foreach(var request in new ExplorerRequest[]{ExplorerRequest.Show,new(ExplorerRequest.Choose,""),
                     new(ExplorerRequest.Backup,folder),new(ExplorerRequest.Upload,folder+@"\данные.txt"),
@@ -77,6 +79,16 @@ internal static class ExplorerTest
         try
         {
             using var user=Registry.CurrentUser.CreateSubKey(sandbox,true,RegistryOptions.Volatile);
+            var startup=new StartupOptions(user,@"C:\Program Files\NoTFS\TfsDesktop.exe",RegistryOptions.Volatile);
+            Check(!startup.SignIn && !startup.Background,"opt-in defaults");
+            startup.Save(true,false);
+            Check(startup.SignIn && !startup.Background,"startup only");
+            startup.Save(true,true);
+            Check(startup.SignIn && startup.Background,"both options");
+            startup.Save(false,true);
+            Check(!startup.SignIn && startup.Background,"background only");
+            startup.Save(false,false);
+            Check(!startup.SignIn && !startup.Background,"disable both");
             object? Read(string key,string? name=null)
             {
                 using var item=user.OpenSubKey(key);

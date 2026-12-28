@@ -333,16 +333,16 @@ public sealed partial class MainWindow : Window
             (_session,_connectedProxy)=await store.SignIn(choice,Login,()=>prompted,check.Token);
             if (_cancelled) throw new OperationCanceledException();
             var dispatcher=DispatcherQueue;
-            _client!.ObserveProvider=(chat,name,sending)=>
+            _client!.ObserveProvider=(chat,name,sending,cancel)=>
             {
-                var ready=new TaskCompletionSource<TransferJob>(TaskCreationOptions.RunContinuationsAsynchronously);
+                var ready=new TaskCompletionSource<Task<TransferJob>>(TaskCreationOptions.RunContinuationsAsynchronously);
                 if(!dispatcher.TryEnqueue(()=>
                 {
                     var target=_targets.FirstOrDefault(t=>t.Id==chat);
-                    ready.SetResult(_transfers.Observe(chat,target==null?CurrentChatLabel(chat):TargetLabel(target),
-                        WithName(sending?"Отправляется":"Скачать",DriveClient.Display(name))));
+                    ready.SetResult(_transfers.AdmitProvider(chat,target==null?CurrentChatLabel(chat):TargetLabel(target),
+                        WithName(sending?"Отправляется":"Скачать",DriveClient.Display(name)),cancel));
                 })) ready.SetCanceled();
-                return ready.Task;
+                return ready.Task.Unwrap();
             };
         }
         catch (Exception ex)

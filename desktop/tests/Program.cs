@@ -723,7 +723,7 @@ var attention=new TransferQueue().Enqueue(0,"Saved","Backup",job=>
 });
 Check(attention is { State: TransferState.Warning,Detail:"unverified",Active:false,Percent:null });
 var observed=new TransferQueue();
-protocol.ObserveProvider=(chat,name,_)=>Task.FromResult(observed.Observe(chat,"Group",name));
+protocol.ObserveProvider=(chat,name,_,_)=>Task.FromResult(observed.Observe(chat,"Group",name));
 var remote=new DriveClient.CloudStore(protocol,-4,false);
 var listing=await remote.List(null);
 var firstDoc=listing.Files.Single();
@@ -821,6 +821,32 @@ internal static class QueueTests
 
     internal static async Task Run()
     {
+        var suspended=new TransferQueue();
+        int starts=0;
+        suspended.SetAvailability(true,false);
+        using var cancelledRead=new CancellationTokenSource();
+        var read=suspended.AdmitProvider(1,"","",cancelledRead.Token);
+        cancelledRead.Cancel();
+        try { await read; throw new Exception("Read passed pause"); }
+        catch(OperationCanceledException) {}
+        var provider=suspended.AdmitProvider(1,"","",default);
+        var held=suspended.Enqueue(1,"","",_=>{starts++;return Task.CompletedTask;});
+        suspended.SetAvailability(true,true);
+        suspended.SetAvailability(true,false);
+        suspended.SetAvailability(false,true);
+        if(starts!=0 || suspended.Waiting!=2 || provider.IsCompleted) throw new Exception("Pause lost on reconnect");
+        suspended.SetAvailability(false,false);
+        suspended.SetAvailability(false,false);
+        var admitted=await provider.WaitAsync(TimeSpan.FromSeconds(2));
+        if(admitted.State!=TransferState.Running) throw new Exception("Provider did not resume");
+        admitted.Finish(TransferState.Succeeded);
+        if(starts!=1 || held.State!=TransferState.Succeeded) throw new Exception("Duplicate resume");
+        suspended.SetAvailability(true,false);
+        var pending=suspended.Enqueue(1,"","",_=>throw new Exception());
+        suspended.Stop();
+        suspended.SetAvailability(false,false);
+        if(pending.State!=TransferState.Cancelled || suspended.Active) throw new Exception("Shutdown started queued work");
+
         var queue=new TransferQueue();
         using var signal=new EventWaitHandle(false,EventResetMode.ManualReset);
         var pipe=new DelayedReply();

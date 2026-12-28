@@ -251,7 +251,7 @@ internal sealed partial class DriveClient
     }
 
     internal Task ReadTreeFile(long chat,TreeItem item,Func<string,Task> consume,CancellationToken token,string folder,bool allowRestricted) =>
-        Provider(chat,item.Name,false,async ()=>
+        Provider(chat,item.Name,false,token,async ()=>
     {
         bool restricted=item.Restricted;
         if(restricted && !allowRestricted || !Path.IsPathFullyQualified(folder)) throw new InvalidDataException();

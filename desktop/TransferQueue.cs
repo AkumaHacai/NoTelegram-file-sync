@@ -67,6 +67,33 @@ internal sealed class TransferQueue
 {
     private readonly List<TransferJob> jobs=[];
     private bool pumping;
+    internal bool Paused {get;private set;}
+    internal bool Offline {get;private set;}
+    internal bool Stopping {get;private set;}
+    internal bool Blocked=>Paused || Offline || Stopping;
+    internal int Waiting=>jobs.Count(j=>j.State==TransferState.Queued);
+
+    // Keep the user's pause independent from transient network changes.
+    internal void SetAvailability(bool paused,bool offline)
+    {
+        if(Stopping || (paused==Paused && Offline==offline)) return;
+        Paused=paused;
+        Offline=offline;
+        Update();
+        if(!Blocked)
+        {
+            foreach(var ready in providers.Values.ToArray()) ready.TrySetResult();
+            if(!pumping) _=Pump();
+        }
+    }
+
+    internal void Stop()
+    {
+        Stopping=true;
+        foreach(var job in jobs.ToArray()) job.Cancel();
+        Update();
+    }
+
     internal IReadOnlyList<TransferJob> Jobs=>jobs;
     internal bool Active=>jobs.Any(j=>j.Active);
     internal event Action? Changed;
@@ -81,6 +108,38 @@ internal sealed class TransferQueue
 
     // Explorer callbacks may already hold a folder lock needed by a queued
     // action. They join the same pipe semaphore without waiting on the UI pump.
+    private readonly Dictionary<TransferJob,TaskCompletionSource> providers=[];
+
+    internal async Task<TransferJob> AdmitProvider(long chat,string label,string title,CancellationToken cancel)
+    {
+        cancel.ThrowIfCancellationRequested();
+        if(Stopping) throw new OperationCanceledException();
+        if(!Blocked) return Observe(chat,label,title);
+        var job=new TransferJob(chat,label,title,Update);
+        jobs.Add(job);
+        Update();
+        using var linked=CancellationTokenSource.CreateLinkedTokenSource(cancel,job.Token);
+        try
+        {
+            while(Blocked && !Stopping)
+            {
+                var ready=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                providers[job]=ready;
+                await ready.Task.WaitAsync(linked.Token);
+            }
+            linked.Token.ThrowIfCancellationRequested();
+            job.State=TransferState.Running;
+            Update();
+            return job;
+        }
+        catch(OperationCanceledException)
+        {
+            job.Cancel();
+            throw;
+        }
+        finally { providers.Remove(job); }
+    }
+
     internal TransferJob Observe(long chat,string chatTitle,string title)
     {
         var job=new TransferJob(chat,chatTitle,title,Update){State=TransferState.Running};
@@ -94,7 +153,8 @@ internal sealed class TransferQueue
         var job=new TransferJob(chat,chatTitle,title,Update){Work=work,OnCancelled=onCancelled};
         jobs.Add(job);
         Update();
-        if(!pumping) _=Pump();
+        if(Stopping) job.Cancel();
+        else if(!Blocked && !pumping) _=Pump();
         return job;
     }
 
@@ -103,7 +163,7 @@ internal sealed class TransferQueue
         pumping=true;
         try
         {
-            while(jobs.FirstOrDefault(j=>j.State==TransferState.Queued) is {} job)
+            while(!Blocked && jobs.FirstOrDefault(j=>j.State==TransferState.Queued && j.Work!=null) is {} job)
             {
                 job.State=TransferState.Running;
                 Update();

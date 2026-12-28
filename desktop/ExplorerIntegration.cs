@@ -164,15 +164,16 @@ internal sealed class Activation : IDisposable
 
     internal Activation(Guid? testId=null)
     {
-        _name=$"TFS-{WindowsIdentity.GetCurrent().User?.Value}-{System.Diagnostics.Process.GetCurrentProcess().SessionId}";
+        _name=$"TFS-{WindowsIdentity.GetCurrent().User?.Value}";
         if(testId!=null) _name+="-offline-"+testId.Value.ToString("N");
-        _mutex=new(false,@"Local\"+_name,out _);
+        _mutex=new(false,@"Global\"+_name,out _);
     }
 
-    internal bool Forward(ExplorerRequest request)
+    internal bool Forward(ExplorerRequest request,bool signIn=false)
     {
         try { if (_mutex.WaitOne(0)) return false; }
         catch (AbandonedMutexException) { return false; }
+        if(signIn) return true; // A delayed login launch must not reveal a hidden window.
         using var pipe = new NamedPipeClientStream(".", _name, PipeDirection.Out,
             PipeOptions.CurrentUserOnly, TokenImpersonationLevel.Identification);
         pipe.Connect(3000);

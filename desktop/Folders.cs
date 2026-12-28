@@ -450,7 +450,7 @@ public sealed partial class MainWindow
 
     private void SyncTick(DispatcherQueueTimer timer,object args)
     {
-        if(timer!=_syncTimer || _stopping || _session==null) return;
+        if(timer!=_syncTimer || _transfers.Blocked || _stopping || _session==null) return;
         DispatchChanges(Environment.TickCount64,DateTimeOffset.UtcNow);
     }
 
