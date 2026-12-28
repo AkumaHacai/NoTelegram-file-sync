@@ -148,7 +148,7 @@ public sealed partial class MainWindow
         foreach(var label in _labels) label();
         if(AppIdError.Visibility==Visibility.Visible) FieldError(AppId,AppIdError,true);
         if(AppHashError.Visibility==Visibility.Visible) FieldError(AppHash,AppHashError,true);
-        WelcomeInfo.Child=FeedbackLink();
+        WelcomeInfo.Child=FeedbackLink(compact:true);
         UpdateSettingsRow.Children.Clear();
         UpdateSettingsRow.Children.Add(UpdateSettingsControl());
         RenderQueue();

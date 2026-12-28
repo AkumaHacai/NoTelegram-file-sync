@@ -18,6 +18,12 @@
                     <TextBlock Grid.Column="1" Text="{Binding}" TextWrapping="Wrap" VerticalAlignment="Center"/>
                 </Grid>
             </DataTemplate>
+            <Style x:Key="WelcomeFeedbackStyle" TargetType="HyperlinkButton" BasedOn="{StaticResource DefaultHyperlinkButtonStyle}">
+                <Setter Property="Foreground" Value="{ThemeResource SubtleBrush}"/>
+                <Setter Property="Padding" Value="6,5"/>
+                <Setter Property="MinHeight" Value="36"/>
+                <Setter Property="TabIndex" Value="2"/>
+            </Style>
             <Style x:Key="RecoveryFolderContainer" TargetType="ListViewItem" BasedOn="{StaticResource DefaultListViewItemStyle}">
                 <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
             </Style>
@@ -74,20 +80,20 @@
                                Foreground="{ThemeResource HeadingBrush}" TextTrimming="CharacterEllipsis"/>
                 </Grid>
             </Grid>
+            <Border x:Name="WelcomeInfo" Grid.Column="1" Margin="0,0,6,0" VerticalAlignment="Center"/>
         </Grid>
         <ScrollViewer Grid.Row="1" x:Name="Viewport" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" HorizontalScrollMode="Disabled" HorizontalContentAlignment="Stretch">
             <Grid x:Name="ContentShell" Width="820" Padding="28,12,28,24" HorizontalAlignment="Center">
                 <Grid x:Name="Welcome" MinHeight="507" RowDefinitions="*,Auto">
                     <Grid ColumnDefinitions="*,352" ColumnSpacing="8" Margin="0,0,0,16">
                         <StackPanel Spacing="14" VerticalAlignment="Center">
-                            <TextBlock x:Name="WelcomeTitle" Text="NoTFS" Style="{StaticResource Heading}" FontSize="64" LineHeight="76" CharacterSpacing="-30" FlowDirection="LeftToRight" TextAlignment="Left"/>
+                            <TextBlock x:Name="WelcomeTitle" Text="NoTFS" Style="{StaticResource Heading}" FontSize="51" LineHeight="61" CharacterSpacing="-30" FlowDirection="LeftToRight" TextAlignment="Left"/>
                             <TextBlock Text="Неофициальный клиент для синхронизации папок с Telegram" Style="{StaticResource Detail}" FontSize="17"/>
                             <StackPanel Orientation="Horizontal" Spacing="10" Margin="0,17,0,0">
-                                <Button x:Name="SignIn" Style="{StaticResource Primary}" Click="BeginLogin" Content="Войти в Telegram" MinHeight="46" FontSize="15" Padding="23,9"/>
-                                <Button x:Name="Configure" Style="{StaticResource Secondary}" Click="SettingsClick" Content="Настройки" MinHeight="46"/>
+                                <Button x:Name="SignIn" TabIndex="0" Style="{StaticResource Primary}" Click="BeginLogin" Content="Войти в Telegram" MinHeight="46" FontSize="15" Padding="23,9"/>
+                                <Button x:Name="Configure" TabIndex="1" Style="{StaticResource Secondary}" Click="SettingsClick" Content="Настройки" MinHeight="46"/>
                             </StackPanel>
                             <TextBlock x:Name="EnvironmentLabel" Style="{StaticResource Detail}" FontSize="13"/>
-                            <Border x:Name="WelcomeInfo"/>
                         </StackPanel>
                         <Viewbox x:Name="Artwork" Grid.Column="1" Width="352" Height="258" IsHitTestVisible="False"
                                  AutomationProperties.AccessibilityView="Raw" FlowDirection="LeftToRight">
@@ -115,14 +121,6 @@
                                     <Ellipse Canvas.Left="209" Canvas.Top="115" Width="86" Height="86" Fill="{ThemeResource AccentFillColorDefaultBrush}" Stroke="#DDDDDD" StrokeThickness="4"/>
                                     <Path Stroke="White" StrokeThickness="5" StrokeLineJoin="Round" StrokeStartLineCap="Round" StrokeEndLineCap="Round"
                                           Data="M252,137 L252,166 M240,154 L252,166 L264,154 M234,175 L270,175"/>
-                                </Canvas>
-                                <Canvas x:Name="Particles" Width="342" Height="244">
-                                    <Path Stroke="{ThemeResource BrandBrush}" StrokeThickness="3" StrokeStartLineCap="Round" StrokeEndLineCap="Round" Data="M51,69 L51,89 M41,79 L61,79"/>
-                                    <Ellipse Canvas.Left="300" Canvas.Top="101" Width="7" Height="7" Fill="{ThemeResource BrandBrush}"/>
-                                    <Path Stroke="{ThemeResource BrandBrush}" StrokeThickness="3" StrokeStartLineCap="Round" StrokeEndLineCap="Round" Data="M282,43 L282,57 M275,50 L289,50"/>
-                                    <Ellipse Canvas.Left="33" Canvas.Top="168" Width="8" Height="8" Fill="{ThemeResource BrandBrush}"/>
-                                    <Ellipse Canvas.Left="83" Canvas.Top="36" Width="5" Height="5" Fill="{ThemeResource BrandBrush}"/>
-                                    <Ellipse Canvas.Left="314" Canvas.Top="176" Width="4" Height="4" Fill="{ThemeResource BrandBrush}"/>
                                 </Canvas>
                             </Canvas>
                         </Viewbox>

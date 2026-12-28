@@ -7,7 +7,6 @@
 Не удалось завершить операцию. Проверьте доступ к файлам и соединение с NoTFS.|Check file access and your NoTFS connection.|دسترسی به فایل‌ها و اتصال به NoTFS را بررسی کنید.|请检查文件权限和 NoTFS 连接。
 Не удалось выполнить операцию. Повторите попытку.|Operation failed. Please try again.|عملیات ناموفق بود. دوباره تلاش کنید.|操作失败。请重试。
 Параметры из окружения|Using environment settings|تنظیمات محیط|使用环境变量
-Параметры сохранены в Windows|Settings saved in Windows|تنظیمات در ویندوز ذخیره شده است|设置已保存在 Windows 中
 Сначала укажите API ID и API Hash, затем войдите по QR-коду.|Enter your API ID and API Hash, then scan a QR code to sign in.|ابتدا API ID و API Hash را وارد کنید، سپس با کد QR وارد شوید.|先输入 API ID 和 API Hash，再扫码登录。
 Параметры API заданы в окружении.|API credentials are set in the environment.|مشخصات API در محیط تنظیم شده‌اند.|已通过环境变量设置 API 凭据。
 Для входа используются переменные окружения. Кнопка ниже удалит только данные, сохранённые в Windows.|Sign-in uses environment variables. The button below only removes credentials saved in Windows.|برای ورود از متغیرهای محیطی استفاده می‌شود. دکمهٔ زیر فقط اطلاعات ذخیره‌شده در ویندوز را حذف می‌کند.|登录使用环境变量。下方按钮只会删除保存在 Windows 中的凭据。

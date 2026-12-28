@@ -82,12 +82,10 @@ public sealed partial class MainWindow
         // timer, XAML layout work or repeated allocation on the UI thread.
         var compositor = CompositionTarget.GetCompositorForCurrentThread();
         var gentle = compositor.CreateCubicBezierEasingFunction(new(.42f, 0), new(.58f, 1));
-        void Track(UIElement element, KeyFrameAnimation animation, string target, double seconds, double delay = 0)
+        void Track(UIElement element, KeyFrameAnimation animation, string target, double seconds)
         {
             animation.Target = target;
             animation.Duration = TimeSpan.FromSeconds(seconds);
-            animation.DelayTime = TimeSpan.FromSeconds(delay);
-            animation.DelayBehavior = AnimationDelayBehavior.SetInitialValueBeforeDelay;
             animation.IterationBehavior = AnimationIterationBehavior.Forever;
             animation.StopBehavior = AnimationStopBehavior.SetToInitialValue;
             element.StartAnimation(animation);
@@ -105,28 +103,6 @@ public sealed partial class MainWindow
         }
         Lift(FolderLayer, 6, .46f);
         Lift(DocumentLayer, 8, .57f);
-
-        for (int i = 0; i < Particles.Children.Count; i++)
-        {
-            var particle = Particles.Children[i];
-            var drift = compositor.CreateVector3KeyFrameAnimation();
-            float side = i % 2 == 0 ? 1 : -1;
-            drift.InsertKeyFrame(0, new Vector3(-3 * side, 12, 0));
-            drift.InsertKeyFrame(.52f, new Vector3(3 * side, -1, 0), gentle);
-            drift.InsertKeyFrame(1, new Vector3(6 * side, -16, 0), gentle);
-
-            var fade = compositor.CreateScalarKeyFrameAnimation();
-            fade.InsertKeyFrame(0, 0);
-            fade.InsertKeyFrame(.32f, .98f, gentle);
-            fade.InsertKeyFrame(.54f, .83f, gentle);
-            fade.InsertKeyFrame(.92f, 0, gentle);
-            fade.InsertKeyFrame(1, 0);
-
-            double seconds = 4.1 + (i % 3) * .68;
-            double delay = i * .48;
-            Track(particle, drift, "Translation", seconds, delay);
-            Track(particle, fade, "Opacity", seconds, delay);
-        }
     }
 
     private void StopMotion()
