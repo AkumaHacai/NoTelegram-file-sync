@@ -7,7 +7,8 @@ internal abstract record RestoreReport(string Name,string Folder)
     internal sealed record Completed(string Name,string Folder,long Files,long Bytes,long Skipped,
         string[] Declined,long ReusedBytes,bool CleanupPending) : RestoreReport(Name,Folder)
     {
-        internal bool HasSkips => Skipped>0 || Declined.Length>0;
+        // Source exclusions stay in the report, but were never in the backup.
+        internal bool HasSkips => Declined.Length>0;
     }
 
     internal sealed record Interrupted(string Name,string Folder,string Reason,long? Part,long Parts,

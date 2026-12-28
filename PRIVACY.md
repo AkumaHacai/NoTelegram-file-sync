@@ -54,6 +54,8 @@ An unfinished recurring folder backup may also retain an encrypted receipt. It i
 
 When another program locks an upload file, a marked `backup-stage-…` directory can remain under the local Telegram profile. NoTFS tries to clean it up at the next backup or sign-in.
 
+An interrupted restore can leave verified encrypted volumes named `restore-part-…` in the same profile. NoTFS rechecks them before reuse and removes them after a successful restore. Each verified use renews the seven-day retention period. On the next opening of that profile after expiry, NoTFS removes only matching, inactive files. Locked, linked or unrecognized files may remain. This cleanup leaves the backup in Telegram intact. Continuing later downloads the missing volumes again.
+
 On Windows, a restore uses a private `.tfs-restore-…` folder next to the destination. It may contain unencrypted files. Before writing file contents, NoTFS records the stage in the local profile. The `.tfs-restore-…dpapi` file contains a Windows user-protected header with the stage path, destination name, volume and directory identifiers and verification data, followed by fixed-size fingerprints of the entries. It contains no file contents or backup keys.
 
 If a stage disappears from its original path, NoTFS checks for a completed restore or queries the original volume for the directory ID. It never uses this ID to delete a moved folder. Earlier records without this ID can stay pending if the original path is missing.

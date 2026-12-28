@@ -423,6 +423,42 @@ fn existing_tree_created_during_transfer_wins_publication_race() -> Result<()> {
 }
 
 #[test]
+fn part_removed_externally_after_last_use_is_not_pending_cleanup() -> Result<()> {
+    let mut f = Sample::new(None, true)?;
+    let profile = f.profile.clone();
+    let mut removed = false;
+    let result = reader(&f.profile).restore(
+        &mut f.remote,
+        &f.root,
+        f.key.clone(),
+        &f.dest,
+        None,
+        &mut |event| {
+            if !removed && event["stage"] == "restore" && event["parts"] == 3 {
+                for item in fs::read_dir(&profile)? {
+                    let item = item?;
+                    if item
+                        .file_name()
+                        .to_string_lossy()
+                        .starts_with("restore-part-")
+                    {
+                        fs::remove_file(item.path())?;
+                        removed = true;
+                        break;
+                    }
+                }
+            }
+            Ok(())
+        },
+    )?;
+    assert!(removed);
+    f.verify(&result)?;
+    // The folder is published and nothing is left to clean up.
+    assert!(result.get("retained").is_none(), "{result}");
+    Ok(())
+}
+
+#[test]
 fn cache_is_bound_to_physical_parent_and_ignores_hard_linked_files() -> Result<()> {
     let mut f = Sample::new(None, true)?;
     f.remote.fail_during = Some(2);
@@ -643,6 +679,138 @@ fn unavailable_last_volume_preserves_reason_before_first_download() -> Result<()
     }
     f.remote.fault = None;
     let result = f.run(None)?;
+    f.verify(&result)
+}
+
+#[test]
+fn failed_preflight_after_resume_reports_only_revalidated_parts() -> Result<()> {
+    let mut f = Sample::new(None, true)?;
+    f.remote.fail_during = Some(2);
+    assert!(f.run(None).is_err());
+    f.remote.fail_during = None;
+    let plan = f.run(check())?;
+    assert_eq!(plan["retained"]["parts"], 1);
+    for (fault, reason) in [(Fault::Timeout, "network"), (Fault::Missing, "missing")] {
+        f.remote.log.clear();
+        f.remote.fault = Some((2, 1, fault));
+        let err = reply(f.run(confirm(&plan)).unwrap_err());
+        assert_eq!(err["restoreFailure"], reason);
+        assert_eq!(err["status"], "interrupted");
+        assert_eq!(err["retry"], "sameBackupAndParent");
+        assert_eq!(err["retained"], plan["retained"]);
+        assert!(f.remote.payloads().is_empty());
+        f.no_result()?;
+    }
+    f.remote.log.clear();
+    f.remote.fault = None;
+    let result = f.run(confirm(&plan))?;
+    assert_eq!(f.remote.payloads(), [2, 3]);
+    f.verify(&result)
+}
+
+#[cfg(windows)]
+#[test]
+fn a_busy_ciphertext_is_not_classified_as_corrupt_or_redownloaded() -> Result<()> {
+    use std::os::windows::fs::OpenOptionsExt;
+    let mut f = Sample::new(None, true)?;
+    f.remote.fail_during = Some(2);
+    assert!(f.run(None).is_err());
+    f.remote.fail_during = None;
+    f.remote.log.clear();
+    let part = fs::read_dir(&f.profile)?.next().unwrap()?.path();
+    let held = fs::OpenOptions::new()
+        .write(true)
+        .share_mode(0)
+        .open(&part)?;
+    let busy = f.run(check()).unwrap_err();
+    assert_eq!(busy.to_string(), "Файл занят другой программой");
+    assert!(f.remote.payloads().is_empty() && part.is_file());
+    drop(held);
+    let lock = File::open(&part)?;
+    lock.try_lock()?;
+    let busy = f.run(check()).unwrap_err();
+    assert_eq!(busy.to_string(), "Файл занят другой программой");
+    assert!(f.remote.payloads().is_empty() && part.is_file());
+    drop(lock);
+    let plan = f.run(check())?;
+    assert_eq!(plan["retained"]["parts"], 1);
+    let result = f.run(confirm(&plan))?;
+    assert_eq!(f.remote.payloads(), [2, 3]);
+    f.verify(&result)
+}
+
+#[test]
+fn startup_expires_only_inactive_receipts_and_resume_renews_verified_parts() -> Result<()> {
+    use crate::drive::cleanup_profile;
+    use std::time::{Duration, SystemTime};
+    let mut f = Sample::new(None, true)?;
+    let mut interrupt = |parent: &str| -> Result<PathBuf> {
+        let before = fs::read_dir(&f.profile)?
+            .map(|entry| entry.map(|e| e.path()))
+            .collect::<std::io::Result<Vec<_>>>()?;
+        f.dest = f.dir.path().join(parent).join("restored");
+        fs::create_dir(f.dest.parent().unwrap())?;
+        fs::write(
+            f.dest.parent().unwrap().join("untouched.txt"),
+            b"already here",
+        )?;
+        f.remote.fail_during = Some(2);
+        assert_eq!(reply(f.run(None).unwrap_err())["retained"]["parts"], 1);
+        fs::read_dir(&f.profile)?
+            .flatten()
+            .map(|e| e.path())
+            .find(|path| !before.contains(path))
+            .context("missing receipt")
+    };
+    let old = interrupt("old")?;
+    let recent = interrupt("recent")?;
+    let linked = interrupt("linked")?;
+    let locked = interrupt("locked")?;
+    let changed = interrupt("replaced")?;
+    let renewed = interrupt("renewed")?;
+    let other = f.dir.path().join("another-link");
+    fs::hard_link(&linked, &other)?;
+    // Keep the original under another name so its ID cannot be reused.
+    fs::rename(&changed, f.dir.path().join("original"))?;
+    fs::write(&changed, b"unrelated file")?;
+    let lookalike = f.profile.join("restore-part-backup-0-invalid.part");
+    fs::write(&lookalike, b"keep")?;
+    let now = SystemTime::now();
+    let day = Duration::from_secs(86_400);
+    let age = |path: &Path, days| -> Result<()> {
+        File::options()
+            .write(true)
+            .open(path)?
+            .set_modified(now - day * days)?;
+        Ok(())
+    };
+    for path in [&old, &linked, &locked, &changed, &lookalike] {
+        age(path, 7)?;
+    }
+    age(&recent, 6)?;
+    age(&renewed, 6)?;
+    let lock = File::open(&locked)?;
+    lock.try_lock()?;
+    f.remote.fail_during = None;
+    let plan = f.run(check())?;
+    assert_eq!(plan["retained"]["parts"], 1);
+    assert!(!cleanup_profile(&f.profile));
+    assert!(!old.try_exists()?);
+    assert!(fs::metadata(&renewed)?.modified()? >= now - Duration::from_secs(1));
+    for path in [
+        &recent, &renewed, &linked, &other, &changed, &locked, &lookalike,
+    ] {
+        assert!(path.is_file(), "{path:?}");
+    }
+    assert_eq!(fs::read(&changed)?, b"unrelated file");
+    assert_eq!(fs::read(&lookalike)?, b"keep");
+    drop(lock);
+    assert!(!cleanup_profile(&f.profile));
+    assert!(!locked.try_exists()?);
+    f.remote.log.clear();
+    let result = f.run(confirm(&plan))?;
+    assert_eq!(f.remote.payloads(), [2, 3]);
+    assert!(!renewed.try_exists()?);
     f.verify(&result)
 }
 

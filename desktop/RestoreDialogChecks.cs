@@ -30,7 +30,7 @@ public sealed partial class MainWindow
                     Expect(owner._queueRows.Single().ShowReport==Visibility.Collapsed);
                     return Task.CompletedTask;
                 });
-                bool warning=report.HasSkips || report.CleanupPending;
+                bool warning=report.Declined.Length>0 || report.CleanupPending;
                 Expect(finished.State==(warning ? TransferState.Warning : TransferState.Succeeded));
                 var row=owner._queueRows.Single();
                 Expect(row.ShowReport==Visibility.Visible && row.SummarySpan==1 && row.ReportLabel==T("Отчёт"));

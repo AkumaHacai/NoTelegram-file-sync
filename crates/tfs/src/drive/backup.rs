@@ -22,7 +22,7 @@ use delivery::{Delivery, Upload};
 #[cfg(test)]
 mod large;
 mod restore;
-pub(super) use restore::{RestoreRequest, RestoreStep, report_failure};
+pub(super) use restore::{RestoreRequest, RestoreStep, cleanup_cache, report_failure};
 pub(super) mod sqlite;
 #[cfg(test)]
 mod tests;
