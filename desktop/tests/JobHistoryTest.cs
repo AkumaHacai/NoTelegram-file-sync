@@ -95,6 +95,17 @@ internal static class JobHistoryTest
         }
         await history.Retire(sync.Key);
         Check(!history.Last(sync.Key)!.Retryable,"explicitly stop retrying");
+        var stopping=await history.Begin(sync,JobStart.Calendar,now,true);
+        await stopping.Suspend();
+        history=new JobHistory(storage,"one");
+        await history.Load();
+        var deferredExit=history.Last(sync.Key)!;
+        Check(deferredExit is {Status:JobStatus.Interrupted,RetryAt:not null} && deferredExit.RetryAt<=DateTimeOffset.UtcNow,
+            "orderly shutdown preserves scheduled work");
+        var resumedExit=await history.Begin(sync,JobStart.Calendar,now,true,deferredExit);
+        await resumedExit.Finish(JobStatus.Completed);
+        Check(history.Last(sync.Key) is {RetryAt:null,Retryable:false} && resumedExit.Run.Id==stopping.Run.Id,
+            "resume once with original identity");
         var cancelled=await history.Begin(sync,JobStart.Manual,null,true);
         await cancelled.Finish(JobStatus.Cancelled,JobReason.Stopped);
         Check(cancelled.Run is {RetryAt:null,Retryable:true},"no automatic replay of cancelled work");

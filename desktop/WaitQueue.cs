@@ -15,7 +15,7 @@ public sealed partial class MainWindow
         if(_retrying.Count==0) return;
         foreach(var job in _retrying.Keys.Where(j=>!j.Active).ToArray())
         {
-            if(job.State==TransferState.Failed) _unmounted.AddRange(_retrying[job]);
+            if(job.State==TransferState.Failed || _transfers.Stopping && job.State==TransferState.Cancelled) _unmounted.AddRange(_retrying[job]);
             _retrying.Remove(job);
             WaitsChanged();
         }

@@ -63,7 +63,8 @@ internal sealed record JobRun(Guid Id,JobBinding Binding,JobStart Start,DateTime
         Totals is {Sent:>=0,Downloaded:>=0,Skipped:>=0,Conflicts:>=0,Parts:>=0} &&
         Examples is {Length:<=SampleLimit} && Examples.All(e=>e is {Path.Length:>0 and <=201,Reason.Length:>0 and <32}) &&
         (Receipt==null || Binding.Kind==JobKind.Backup && Resumable && Receipt.Length is >0 and <=BackupCheckpoint.MaxBytes) &&
-        (RetryAt==null || Retryable && Retries<3 && Reason is JobReason.Offline or JobReason.Unconfirmed);
+        (RetryAt==null || Retryable && Retries<3 && (Reason is JobReason.Offline or JobReason.Unconfirmed ||
+            Status==JobStatus.Interrupted && Reason==JobReason.Stopped && Start!=JobStart.Manual));
 
     internal JobRun End(JobStatus status,JobReason reason,DateTimeOffset now)
     {
@@ -238,6 +239,17 @@ internal sealed class JobAttempt(JobHistory history,JobRun run)
         Summary(new(result.Files,Skipped:result.Skipped,Parts:result.Parts,Verified:verify?result.Verified==true:null),skipped,
             verify && result.Verified!=true?JobReason.Verification:result.Busy?.Length>0?JobReason.Busy:
             result.Skipped>0?JobReason.Skipped:JobReason.None);
+    }
+
+    // Only an acknowledged cancellation on an orderly quit can be replayed.
+    // A crash, manual cancellation or uncertain delivery still requires review.
+    internal async Task Suspend()
+    {
+        var now=DateTimeOffset.UtcNow;
+        Run=Run.End(JobStatus.Interrupted,JobReason.Stopped,now);
+        if(Run.Retryable && Run.Start!=JobStart.Manual && Run.Retries<3)
+            Run=Run with {RetryAt=now};
+        await history.Save(Run);
     }
 
     internal async Task Finish(JobStatus status,JobReason? reason=null)

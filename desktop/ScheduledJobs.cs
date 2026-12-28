@@ -85,6 +85,11 @@ public sealed partial class MainWindow
             // an upload. Never offer to publish a committed backup again.
             var status=trace.CompletedWork?JobStatus.Warning:
                 ex is OperationCanceledException?JobStatus.Cancelled:JobStatus.Failed;
+            if(_transfers.Stopping && status==JobStatus.Cancelled)
+            {
+                await trace.Suspend();
+                throw;
+            }
             await trace.Finish(status,JobFailure(ex));
             if(trace.Run.RetryAt is {} retryAt)
             {

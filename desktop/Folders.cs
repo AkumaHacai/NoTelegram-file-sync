@@ -572,7 +572,7 @@ public sealed partial class MainWindow
                 var start=scheduled!=null?JobStart.Calendar:manual?JobStart.Manual:JobStart.Interval;
                 await TrackJob(job,binding,start,scheduled?.DueAt,true,previous,trace=>Execute(job,trace));
             }
-        },()=>{ if(IsLive(id)) Pause(); });
+        },()=>{ if(!_transfers.Stopping && IsLive(id)) Pause(); });
 
         async Task Execute(TransferJob job,JobAttempt? trace)
         {

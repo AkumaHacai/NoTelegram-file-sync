@@ -47,6 +47,10 @@ internal static class ScheduleTest
         var now=DateTimeOffset.UtcNow;
         var calendar=new WeeklySchedule(1010,21);
         var backup=original.WithSchedule(0,calendar).Next(now)!;
+        var wake=backup.DueAt.AddDays(17);
+        var claimed=backup.Next(wake)!;
+        Check(claimed.DueAt>wake && claimed.DueAt==calendar.Next(wake) && claimed.DueAt>wake.AddHours(-1),
+            "one catch-up after sleep and no second claim after clock rollback");
         var retry=backup.Retry(now,["busy.db"])!;
         Check(backup.Recurring && backup.ValidSchedule && backup.DueAt==calendar.Next(now),"scheduled backup");
         Check(retry.DueAt==now.AddMinutes(1) && retry.ValidSchedule,"retry uses elapsed time");
