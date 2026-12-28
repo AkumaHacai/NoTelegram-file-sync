@@ -87,16 +87,17 @@ public sealed partial class MainWindow
         else if(_session==null) yield return T("Сначала войдите в Telegram.");
     }
 
-    private TransferJob? _lastFailure;
+    private string? _lastFailure;
     private void RefreshTray()
     {
-        if(_tray?.Visible!=true) return;
-        var failure=_transfers.Jobs.LastOrDefault(j=>j.State==TransferState.Failed);
-        if(failure!=null && failure!=_lastFailure)
+        // The tray must never retain a cleared job and its restore receipt.
+        var failure=_transfers.Jobs.LastOrDefault(j=>j.State==TransferState.Failed)?.Detail;
+        if(failure!=_lastFailure)
         {
+            if(failure!=null || _trayError==_lastFailure) _trayError=failure;
             _lastFailure=failure;
-            _trayError=failure.Detail;
         }
+        if(_tray?.Visible!=true) return;
         _tray.Update(string.Join("\n",TrayLines()));
     }
 

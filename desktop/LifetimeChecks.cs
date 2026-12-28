@@ -73,6 +73,13 @@ public sealed partial class MainWindow
             Check(_startup.SignIn && _tray?.Visible==true,"registered isolated login and shell icon");
             ApplyStartup(false,true);
             Check(!_startup.SignIn && _startup.Background,"login disabled independently");
+            var receipt=new RestoreReport.Interrupted("fixture","fixture","network",1,2,null,[],false);
+            var failed=_transfers.Enqueue(1,"fixture","restore",job=>
+            {
+                job.Receipt=receipt;
+                return Task.FromException(new IOException("fixture"));
+            });
+            Check(failed.State==TransferState.Failed && _lastFailure!=null,"tray records transfer failure");
             TrayCommand(2);
             int runs=0;
             var work=_transfers.Enqueue(1,"fixture","pending",_=>{ runs++;return Task.CompletedTask; });
@@ -91,6 +98,9 @@ public sealed partial class MainWindow
             await received.Task.WaitAsync(TimeSpan.FromSeconds(3));
             Check(other.ExitCode==0 && deliveries==1 && AppWindow.IsVisible && runs==0,"second process reopened one owner");
             Check(_pendingPath==new ExplorerRequest(ExplorerRequest.Sync,Path.TrimEndingDirectorySeparator(AppContext.BaseDirectory)),"Explorer request retained during sign-in");
+            Check(_transfers.Jobs.Single(j=>j.Receipt!=null).Receipt==receipt,"receipt retained across hide and second launch");
+            _transfers.ClearFinished();
+            Check(_lastFailure==null && _transfers.Jobs.SequenceEqual([work]),"clear removes receipt and preserves paused work");
             _pendingPath=null;
             _busy=false;
             var handle=WindowNative.GetWindowHandle(this);
