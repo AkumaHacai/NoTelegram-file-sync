@@ -775,9 +775,17 @@ internal sealed partial class DriveClient : IDisposable
         return state is "new" or "known" or "existing" or "shared" or "conflict" or "removed" ? state : throw new InvalidDataException();
     }
 
-    internal async Task<Comparison> CompareAsync(string folder,long chat,FileRules? selection=null,string[]? paths=null) =>
-        (await RequestAsync(new { op="comparefolder",folder=SourceRequest(folder,chat,SelectionMode.Compare),chat,paths,rules=(selection??FileRules.Sync).Wire(false) })).Deserialize<Comparison>(Json)
-            ?? throw new InvalidDataException();
+    internal async Task<Comparison> CompareAsync(string folder,long chat,FileRules? selection=null,string[]? paths=null)
+    {
+        var response=await RequestAsync(new {op="comparefolder",folder=SourceRequest(folder,chat,SelectionMode.Compare),
+            chat,paths,rules=(selection??FileRules.Sync).Wire(false)});
+        var comparison=response.Deserialize<Comparison>(Json);
+        // Reject incomplete replies before replacing the last usable file list.
+        if(comparison?.Entries==null || comparison.Skipped<0 || comparison.Entries.Any(e=>
+            e==null || string.IsNullOrEmpty(e.Relative) || e.Relative.Contains('\0') || string.IsNullOrEmpty(e.State)))
+            throw new InvalidDataException();
+        return comparison;
+    }
 
     internal async Task<SyncResult> SyncAsync(string folder,long chat,Action<SyncUpdate>? progress=null,bool repair=false,string? approval=null,string[]? retry=null,FileRules? selection=null,bool receive=false,ResendChoice? resend=null)
     {

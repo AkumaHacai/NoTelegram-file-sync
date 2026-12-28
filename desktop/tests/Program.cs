@@ -594,6 +594,16 @@ using var comparer=new DriveClient(new StringReader("""
 var comparison=await comparer.CompareAsync(@"C:\Тест",group.Id);
 Check(comparison.Skipped==1 && comparison.Entries.Single()==new LocalEntry("док/一.txt",12,123,22,"synced"));
 Check(JsonSerializer.Deserialize<JsonElement>(compareOut.ToString()).GetProperty("op").GetString()=="comparefolder");
+foreach(var invalidPage in new[]{
+    """{"ok":true,"files":[]}""",
+    """{"ok":true,"entries":null}""",
+    """{"ok":true,"entries":[null]}""",
+    """{"ok":true,"entries":[{"state":"synced"}]}"""})
+{
+    using var invalidClient=new DriveClient(new StringReader(invalidPage),TextWriter.Null);
+    try { await invalidClient.CompareAsync(@"C:\Тест",group.Id); throw new Exception("incomplete comparison reached the file list"); }
+    catch(InvalidDataException) {}
+}
 using(var subsetOut=new StringWriter())
 using(var subsetClient=new DriveClient(new StringReader("""
     {"ok":true,"entries":[{"relative":"док/一.txt","size":14,"date":124,"message":27,"state":"synced"}],"skipped":1,"lastAudit":1797959842}
