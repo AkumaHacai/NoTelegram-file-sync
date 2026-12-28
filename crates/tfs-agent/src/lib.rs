@@ -202,10 +202,14 @@ pub fn file_identity(file: &File) -> Result<FileIdentity> {
 
 /// Discard one previously identified ciphertext file in the locked profile.
 /// Never follow a replacement link or recursively clean a cache directory.
-pub fn discard_part(path: &Path, expected: FileIdentity) -> Result<()> {
+pub fn discard_part(
+    path: &Path,
+    expected: FileIdentity,
+    expired_by: Option<std::time::SystemTime>,
+) -> Result<()> {
     #[cfg(windows)]
     {
-        recovery::discard_part(path, expected)
+        recovery::discard_part(path, expected, expired_by)
     }
     #[cfg(unix)]
     {
@@ -215,7 +219,9 @@ pub fn discard_part(path: &Path, expected: FileIdentity) -> Result<()> {
             md.is_file() && md.nlink() == 1 && file_identity(&File::open(path)?)? == expected,
             "cache identity changed"
         );
-        fs::remove_file(path)?;
+        if expired_by.is_none_or(|limit| md.modified().is_ok_and(|stamp| stamp <= limit)) {
+            fs::remove_file(path)?;
+        }
         Ok(())
     }
 }

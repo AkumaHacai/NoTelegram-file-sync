@@ -79,6 +79,7 @@ mod space;
 
 use crate::drive::{Decision, cloud::restricted_path};
 use cache::Cache;
+pub(in crate::drive) use cache::cleanup_cache;
 pub(in crate::drive) use failure::report_failure;
 use failure::{Interrupted, PartFailure, Progress};
 use space::{Destination, Need};
@@ -266,7 +267,13 @@ impl Job<'_> {
         let dest = Destination::select(dest, self.profile)?;
         let tmp = sync::backup_scratch(&self.profile.canonicalize()?)?;
         let snapshot = self.open_snapshot(transport, root, key, tmp.path(), false, report)?;
-        snapshot.preflight(transport)?;
+        // Check a fresh request before reading the potentially large cache.
+        // On confirmation validate the plan first, so that a failed remote
+        // check can report only the parts that are still safe to resume.
+        let RestoreRequest { step, decision } = request.into();
+        if !matches!(step, RestoreStep::Confirm(_)) {
+            snapshot.preflight(transport)?;
+        }
         dest.check(self.profile)?;
         let catalog = &snapshot.catalog;
         let scope = dest.scope(root, &snapshot.digest)?;
@@ -281,9 +288,20 @@ impl Job<'_> {
             .filter(|e| restricted_path(&e.path))
             .map(|e| e.path.as_str())
             .collect();
-        let RestoreRequest { step, decision } = request.into();
+        let interrupted = |error: anyhow::Error, retained| {
+            let reason = error.to_string();
+            error.context(Interrupted {
+                retained,
+                cleanup_pending: Restore::cleanup_pending(self.profile).unwrap_or(true),
+                reason,
+            })
+        };
         if let RestoreStep::Confirm(token) = &step {
             ensure!(*token == fingerprint, "{PLAN_CHANGED}");
+            snapshot
+                .preflight(transport)
+                .map_err(|error| interrupted(error, initial))?;
+            dest.check(self.profile)?;
         }
         let check = matches!(step, RestoreStep::Check);
         let prompt = !restricted.is_empty() && decision.is_none();
@@ -323,16 +341,9 @@ impl Job<'_> {
             self.stream(transport, &snapshot, tmp.path(), Some(&mut output), report)
         });
         match restored {
-            Err(error) => {
-                let reason = error.to_string();
-                Err(error.context(Interrupted {
-                    retained: output.cache.progress(catalog),
-                    cleanup_pending: Restore::cleanup_pending(self.profile).unwrap_or(true),
-                    reason,
-                }))
-            }
+            Err(error) => Err(interrupted(error, output.cache.progress(catalog))),
             Ok(mut result) => {
-                let pending = output.cache.retire();
+                let pending = output.cache.retire(catalog);
                 if pending.parts > 0 {
                     result["retained"] = json!(pending);
                 }

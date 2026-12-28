@@ -127,6 +127,15 @@ internal static class BackupRestoreTest
             Check((await client.RestoreBackupAsync(101,key,dest,topic,_=>{},preview:preview,
                 confirm:_=>Task.FromResult(true))).Status=="restored");
         }
+        // The folder is already published. An unreadable cache size is a cleanup
+        // notice and must not turn the committed restore into an interruption.
+        using(var client=Fake(new StringWriter(),plan,new {ok=true,status="restored",files=2,parts=3,skipped=0,bytes=plan.bytes,
+            catalog=full.catalog,reused=plan.retained,retained=new {parts=1,bytes=0L}}))
+        {
+            var preview=await client.CheckBackupAsync(101,key,dest,topic,_=>{});
+            Check((await client.RestoreBackupAsync(101,key,dest,topic,_=>{},preview:preview,
+                confirm:_=>Task.FromResult(true))).Status=="restored");
+        }
         Console.WriteLine("Passed: restore receipts match the confirmed plan, consent, reused volumes and actual restore status.");
 
         var source=new DriveFile(101,"Documents.tfsbackup",64,0);
@@ -138,6 +147,10 @@ internal static class BackupRestoreTest
         var final=RestoreReport.Restored(source,output,restored);
         Check(final is {Name:"Documents",HasSkips:false,Files:2,ReusedBytes:2000000000L,CleanupPending:false}
             && final.Folder==output && final.Bytes==plan.bytes);
+        var sourceExclusions=RestoreReport.Restored(source,output,restored with {Status="restoredWithSkips",Skipped=3});
+        Check(sourceExclusions is {HasSkips:false,Files:2,Skipped:3,Declined.Length:0});
+        Check(!checkedPlan.Accepts(restored with {Retained=new(1,-1)},true));
+        Check(!checkedPlan.Accepts(restored with {Retained=new(4,0)},true));
         var partial=RestoreReport.Restored(source,output,restored with {Status="restoredWithSkips",Files=1,Skipped=2,
             Declined=1,DeclinedPaths=["dir/test.js"],Retained=new(1,20)});
         Check(partial is {HasSkips:true,Files:1,Skipped:2,Declined:[@"dir\test.js"],CleanupPending:true});

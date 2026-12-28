@@ -935,6 +935,13 @@ impl Library {
     }
 }
 
+// Called only after taking the exclusive SessionDir lock.
+fn cleanup_profile(profile: &std::path::Path) -> bool {
+    backup::cleanup_cache(profile);
+    let staging_pending = sync::cleanup_staging(profile).is_err();
+    tfs_agent::Restore::recover_pending(profile).is_err() || staging_pending
+}
+
 fn serve(test: bool, pipe: &mut Pipe<impl BufRead, impl Write>) -> Result<()> {
     let Some(first) = pipe.read()? else {
         return Ok(());
@@ -948,9 +955,7 @@ fn serve(test: bool, pipe: &mut Pipe<impl BufRead, impl Write>) -> Result<()> {
     };
     let path = paths::resolve(&telegram::profile_path(!test)?)?;
     let profile = SessionDir::open(&path)?;
-    let staging_pending = sync::cleanup_staging(profile.path()).is_err();
-    let cleanup_pending =
-        tfs_agent::Restore::recover_pending(profile.path()).is_err() || staging_pending;
+    let cleanup_pending = cleanup_profile(profile.path());
     let mut login = LoginChannel { pipe, verify };
     let mut session = match &proxy {
         Some(route) => Session::connect_via(profile.path(), test, &mut login, route)?,

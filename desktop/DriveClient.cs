@@ -141,7 +141,9 @@ internal sealed record RestorePreview(string Status,string Plan,long Files,long 
         return result.Status is "restored" or "restoredWithSkips" &&
             result.Parts==Parts && result.Skipped==Skipped &&
             (result.Reused ?? new RestoreProgress(0,0))==Retained &&
-            (result.Retained==null || result.Retained is {Parts:>0,Bytes:>0} left &&
+            // The folder is already published. An older helper may not know
+            // the size of a part it could not clean up.
+            (result.Retained==null || result.Retained is {Parts:>0,Bytes:>=0} left &&
                 left.Parts<=Parts && left.Bytes<=TemporaryBytes) &&
             result.Declined==declined.LongLength && (result.DeclinedPaths ?? []).SequenceEqual(declined) &&
             (declined.Length==0 ? result.Files==Files && result.Bytes==Bytes :

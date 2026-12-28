@@ -147,10 +147,18 @@ fn dispose(file: &File) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn discard_part(path: &Path, expected: super::FileIdentity) -> Result<()> {
+pub(super) fn discard_part(
+    path: &Path,
+    expected: super::FileIdentity,
+    expired_by: Option<std::time::SystemTime>,
+) -> Result<()> {
     let file = OpenOptions::new()
         .access_mode(DELETE | FILE_READ_ATTRIBUTES)
-        .share_mode(FILE_SHARE_READ)
+        .share_mode(if expired_by.is_some() {
+            0
+        } else {
+            FILE_SHARE_READ
+        })
         .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
         .open(path)?;
     ensure!(
@@ -158,6 +166,12 @@ pub(super) fn discard_part(path: &Path, expected: super::FileIdentity) -> Result
         "{INVALID}"
     );
     checked_info(&file)?;
+    // On startup, check age on the same exclusive handle used for deletion.
+    if let Some(limit) = expired_by
+        && file.metadata()?.modified()? > limit
+    {
+        return Ok(());
+    }
     dispose(&file)
 }
 
