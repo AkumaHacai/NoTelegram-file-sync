@@ -77,8 +77,8 @@ internal sealed partial class CloudFolder : IDisposable
         if(File.Exists(Checkpoint))
         {
             ReadManifest(Checkpoint);
-            File.Delete(Mirror);
-            File.Move(Checkpoint,manifest,true);
+            CommitIndex(()=>File.Delete(Mirror));
+            MoveIndex(Checkpoint,manifest);
         }
         bool recover=false, migrate=false;
         if(File.Exists(manifest) || File.Exists(Mirror) || resume)
@@ -119,9 +119,9 @@ internal sealed partial class CloudFolder : IDisposable
         connection=new CloudConnection(root,scope,Fetch,e=>status(e),selected || catalog,resume || selected && files.Count>0);
         try
         {
-            if(recover) ReplaceFile(manifest,JsonSerializer.SerializeToUtf8Bytes(files.Values));
+            if(recover) ReplaceFile(manifest,JsonSerializer.SerializeToUtf8Bytes(files.Values),MoveIndex);
             if(migrate || !File.Exists(manifest)) Persist();
-            else if(!File.Exists(Mirror)) ReplaceFile(Mirror,File.ReadAllBytes(manifest));
+            else if(!File.Exists(Mirror)) ReplaceFile(Mirror,File.ReadAllBytes(manifest),MoveIndex);
             // A crash can leave a committed catalog before Windows created its files.
             if(catalog)
                 foreach(var entry in files.Values)
@@ -174,7 +174,26 @@ internal sealed partial class CloudFolder : IDisposable
         return entries;
     }
 
-    internal static void ReplaceFile(string path,byte[] bytes,bool journal=false)
+    // A reader without delete sharing can briefly block replacement on
+    // NTFS. Retry only the local rename or delete, never an upload. A
+    // lasting lock must still fail before the file can be marked clean.
+    private static void CommitIndex(Action commit)
+    {
+        for(int delay=15;;delay*=2)
+        {
+            try { commit(); return; }
+            catch(Exception e) when(delay<=120 &&
+                (e is UnauthorizedAccessException || e is IOException io && CloudNative.Busy(io)))
+            {
+                Thread.Sleep(delay);
+            }
+        }
+    }
+
+    private static void MoveIndex(string source,string destination)=>
+        CommitIndex(()=>File.Move(source,destination,true));
+
+    internal static void ReplaceFile(string path,byte[] bytes,Action<string,string>? publish=null)
     {
         string tmp=path+"."+Guid.NewGuid().ToString("N")+".tmp";
         try
@@ -184,8 +203,8 @@ internal sealed partial class CloudFolder : IDisposable
                 stream.Write(bytes);
                 stream.Flush(true);
             }
-            if(journal) CloudNative.ReplaceJournal(tmp,path);
-            else File.Move(tmp,path,true);
+            if(publish==null) File.Move(tmp,path,true);
+            else publish(tmp,path);
         }
         finally { File.Delete(tmp); }
     }
@@ -197,11 +216,11 @@ internal sealed partial class CloudFolder : IDisposable
         // Never allow an older mirror to roll back a pending revision. If
         // interrupted between moves the primary is authoritative on restart.
         // Keep the receipt across a restart even if another program locks the index.
-        if(checkpoint) ReplaceFile(Checkpoint,bytes);
-        File.Delete(Mirror);
-        if(checkpoint) File.Move(Checkpoint,manifest,true);
-        else ReplaceFile(manifest,bytes);
-        ReplaceFile(Mirror,bytes);
+        if(checkpoint) ReplaceFile(Checkpoint,bytes,MoveIndex);
+        CommitIndex(()=>File.Delete(Mirror));
+        if(checkpoint) MoveIndex(Checkpoint,manifest);
+        else ReplaceFile(manifest,bytes,MoveIndex);
+        ReplaceFile(Mirror,bytes,MoveIndex);
         unsaved=false;
     }
 

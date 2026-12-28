@@ -56,7 +56,7 @@ internal sealed class WorkJournal<T>(string directory,string profile,string name
             finally { CryptographicOperations.ZeroMemory(data); }
             if(encoded.Length>MaxSize) throw new InvalidDataException();
             var bytes=encoded.ToArray();
-            await RetryWrite(()=>CloudFolder.ReplaceFile(path,bytes,journal:true));
+            await RetryWrite(()=>CloudFolder.ReplaceFile(path,bytes,CloudNative.ReplaceJournal));
         }
         finally { writer.Release(); }
     }

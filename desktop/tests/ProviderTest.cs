@@ -463,6 +463,15 @@ internal sealed class ProviderTest(string temp) : ICloudStore
         finally { CloudNative.Check(CloudNative.CfUnregisterSyncRoot(root)); temp.Delete(true); }
     }
 
+    private static async Task WithShortReader(string path,Func<Task> operation)
+    {
+        using var reader=File.OpenRead(path);
+        var release=new Thread(()=>{ Thread.Sleep(55); reader.Dispose(); });
+        release.Start();
+        try { await operation(); }
+        finally { release.Join(); }
+    }
+
     private static async Task LockedIndex()
     {
         var temp=Directory.CreateTempSubdirectory("tfs-journal-");
@@ -493,17 +502,18 @@ internal sealed class ProviderTest(string temp) : ICloudStore
                 }
                 await folder.StopAsync();
             }
-            using(var retry=new CloudFolder(root,temp.FullName,"locked",fake,1000,Console.WriteLine,true,true))
+            await WithShortReader(index,async ()=>
             {
+                using var retry=new CloudFolder(root,temp.FullName,"locked",fake,1000,Console.WriteLine,true,true);
                 await retry.Scan();
                 if(fake.uploads!=1 || await retry.Scan(true,await retry.PreviewEviction())!=1)
                     throw new Exception("lost pending receipt");
                 await retry.StopAsync();
-            }
+            });
             using var again=new CloudFolder(root,temp.FullName,"locked",fake,1000,Console.WriteLine,true,true);
             if(await File.ReadAllTextAsync(file)!="first revision") throw new Exception("restart hydration failed");
             File.WriteAllText(file,"second revision");
-            await again.Scan();
+            await WithShortReader(index+".recovery",()=>again.Scan());
             if(fake.uploads!=2 || !CloudNative.Inspect(file).InSync) throw new Exception("edit after restart missed");
             await again.StopAsync();
             Console.WriteLine("Passed: index locked twice, restart, no duplicate, eviction, reopen and edit.");
@@ -696,13 +706,19 @@ internal sealed class ProviderTest(string temp) : ICloudStore
                 catch(UnconfirmedUpload) {}
                 if(File.ReadAllText(moved)!="busy" || !CloudNative.Inspect(moved).InSync)
                     throw new Exception("unconfirmed receipt changed local bytes");
-                await again.RestoreVersion(Current(),()=>
-                {
-                    fake.content="restored"u8.ToArray();
-                    fake.head=fake.head with{Id=fake.head.Id+1,Parent=fake.head.Id,Size=fake.content.Length,
-                        Version="restored",Digest=new string('d',64)};
-                    return Task.FromResult(Current());
-                });
+                // A reader without delete sharing can delay publishing the index
+                // after Telegram has already accepted the restored version.
+                int published=0;
+                await WithShortReader(Path.Combine(temp.FullName,"cloud-rename-edit.json"),()=>
+                    again.RestoreVersion(Current(),()=>
+                    {
+                        if(++published!=1) throw new Exception("index retry repeated the restore upload");
+                        fake.content="restored"u8.ToArray();
+                        fake.head=fake.head with{Id=fake.head.Id+1,Parent=fake.head.Id,Size=fake.content.Length,
+                            Version="restored",Digest=new string('d',64)};
+                        return Task.FromResult(Current());
+                    }));
+                if(published!=1) throw new Exception("lost restore after a short index lock");
                 await again.Refresh();
                 if(File.ReadAllText(moved)!="restored" || File.Exists(file)) throw new Exception("history used old path");
                 string temporary=moved+".bak";
