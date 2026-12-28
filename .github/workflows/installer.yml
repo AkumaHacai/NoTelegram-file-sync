@@ -46,7 +46,10 @@ jobs:
         run: |
           $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products '*' -property installationPath
           & "$vs\Common7\Tools\Launch-VsDevShell.ps1" -SkipAutomaticLocation -Arch $env:ARCH | Out-Null
-          $probe = Join-Path $env:RUNNER_TEMP tray-probe
+          # Use the same user volume as the per-user MSI.
+          $fixture = New-Item -ItemType Directory -Path (Join-Path $env:LOCALAPPDATA ("NoTFS-QA-" + [guid]::NewGuid().ToString("N")))
+          "NOTFS_QA=$($fixture.FullName)" >> $env:GITHUB_ENV
+          $probe = Join-Path $fixture.FullName tray-probe
           cl.exe /nologo /W4 /WX /O2 /EHsc "/Fo:$probe.obj" "/Fe:$probe.exe" tools/tray-probe.cpp User32.lib Shell32.lib
           if ($LASTEXITCODE) { throw 'Cannot compile the native shell probe' }
           & "$probe.exe" (Resolve-Path brand/NoTFS.ico).Path
@@ -58,8 +61,8 @@ jobs:
             # Test a normal folder view on this disposable machine. Do not
             # restart the shell or change machine or notification settings.
             foreach ($hive in 'HKCU:', 'HKLM:') {
-              $policy = Get-ItemPropertyValue "$hive\Software\Microsoft\Windows\CurrentVersion\Policies\Explorer" -Name NoTrayItemsDisplay -ErrorAction SilentlyContinue
-              Write-Host "Native tray policy $hive hidden=$($policy -eq 1)"
+              $policy = Get-ItemProperty -LiteralPath "$hive\Software\Microsoft\Windows\CurrentVersion\Policies\Explorer" -ErrorAction SilentlyContinue
+              Write-Host "Native tray policy $hive hidden=$($policy.NoTrayItemsDisplay -eq 1)"
             }
             if ($env:RUNNER_ENVIRONMENT -eq 'github-hosted') {
               $empty = New-Item -ItemType Directory -Path (Join-Path $env:RUNNER_TEMP NoTFS-Tray-Fixture)
@@ -187,9 +190,9 @@ jobs:
             }
           }
           if (!$env:TAG) {
-            Expand-Archive -LiteralPath (Get-Item current/*.zip).FullName -DestinationPath portable
+            $portable = Join-Path $env:NOTFS_QA portable
+            Expand-Archive -LiteralPath (Get-Item current/*.zip).FullName -DestinationPath $portable
             # Capture only distributed files, before the startup test writes its log.
-            $portable = (Resolve-Path -LiteralPath portable).Path
             $payload = @{}
             foreach ($file in Get-ChildItem -LiteralPath $portable -Recurse -File -Force) {
               $path = [IO.Path]::GetRelativePath($portable, $file.FullName)
@@ -290,12 +293,13 @@ jobs:
           }
           Write-Host "Taskbar before the real Shell_NotifyIcon test: $tray"
           # Cross-check WinUI against native Windows SDK calls in this same session.
-          & "$env:RUNNER_TEMP/tray-probe.exe" (Resolve-Path portable/Brand/NoTFS.ico).Path
+          $portable = Join-Path $env:NOTFS_QA portable
+          & "$env:NOTFS_QA/tray-probe.exe" (Resolve-Path "$portable/Brand/NoTFS.ico").Path
           $shellResult = $LASTEXITCODE
           Write-Host "Windows SDK shell probe exit $shellResult"
           if ($shellResult -eq 3 -and $env:INITIAL_TRAY -eq '3') {
-            ./tools/check-lifetime.ps1 -OutputPath (Resolve-Path portable).Path -ExpectUnavailableTray
+            ./tools/check-lifetime.ps1 -OutputPath $portable -ExpectUnavailableTray
             throw 'The Windows shell rejected both test icons before and after the install'
           }
           if ($shellResult) { throw 'Windows SDK tray probe did not register both icons' }
-          ./tools/check-lifetime.ps1 -OutputPath (Resolve-Path portable).Path
+          ./tools/check-lifetime.ps1 -OutputPath $portable
