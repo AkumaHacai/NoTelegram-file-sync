@@ -6,8 +6,59 @@
 #include <shellapi.h>
 #include <cstdio>
 
+#ifdef NOTFS_HOSTED_DESKTOP
+#include <restartmanager.h>
+#pragma comment(lib, "Rstrtmgr.lib")
+
+// Only built on GitHub's disposable desktop. Ask Windows to gracefully
+// restart the single registered Explorer instance that owns the taskbar.
+// Never force termination or touch another session or an application.
+static int refreshHostedDesktop(HWND bar) {
+    wchar_t kind[32]{}, actions[16]{};
+    if (GetEnvironmentVariableW(L"RUNNER_ENVIRONMENT", kind, ARRAYSIZE(kind)) != 13 ||
+        GetEnvironmentVariableW(L"GITHUB_ACTIONS", actions, ARRAYSIZE(actions)) != 4 ||
+        wcscmp(kind, L"github-hosted") || wcscmp(actions, L"true") || !bar) return 2;
+    RM_UNIQUE_PROCESS target{};
+    DWORD desktop{}, currentSession{}, otherSession{};
+    if (!GetWindowThreadProcessId(bar, &target.dwProcessId) ||
+        !GetWindowThreadProcessId(GetShellWindow(), &desktop) || desktop != target.dwProcessId ||
+        !ProcessIdToSessionId(GetCurrentProcessId(), &currentSession) ||
+        !ProcessIdToSessionId(desktop, &otherSession) || currentSession != otherSession) return 2;
+    HANDLE process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, desktop);
+    if (!process) return 2;
+    FILETIME end{}, kernel{}, user{};
+    const BOOL identified = GetProcessTimes(process, &target.ProcessStartTime, &end, &kernel, &user);
+    CloseHandle(process);
+    if (!identified) return 2;
+    DWORD session{};
+    wchar_t key[CCH_RM_SESSION_KEY + 1]{};
+    if (RmStartSession(&session, 0, key) != ERROR_SUCCESS) return 2;
+    RM_PROCESS_INFO info{};
+    UINT needed{}, count = 1;
+    DWORD reasons{};
+    DWORD code = RmRegisterResources(session, 0, nullptr, 1, &target, 0, nullptr);
+    if (!code) code = RmGetList(session, &needed, &count, &info, &reasons);
+    int result = 2;
+    std::printf("Native tray registered shell check=%lu count=%u type=%d restartable=%d\n",
+                code, count, int(info.ApplicationType), int(info.bRestartable));
+    if (!code && count == 1 && info.ApplicationType == RmExplorer && info.bRestartable &&
+        info.Process.dwProcessId == desktop && info.TSSessionId == currentSession &&
+        CompareFileTime(&info.Process.ProcessStartTime, &target.ProcessStartTime) == 0) {
+        const DWORD stop = RmShutdown(session, RmShutdownOnlyRegistered, nullptr);
+        const DWORD start = RmRestart(session, 0, nullptr);
+        std::printf("Native tray Restart Manager shutdown=%lu restart=%lu\n", stop, start);
+        if (!stop && !start) result = 0;
+    }
+    RmEndSession(session);
+    return result;
+}
+#endif
+
 int wmain(int argc, wchar_t** argv) {
     HWND bar = FindWindowW(L"Shell_TrayWnd", nullptr);
+#ifdef NOTFS_HOSTED_DESKTOP
+    if (argc == 2 && !wcscmp(argv[1], L"--refresh-hosted-shell")) return refreshHostedDesktop(bar);
+#endif
     HWND area = bar ? FindWindowExW(bar, nullptr, L"TrayNotifyWnd", nullptr) : nullptr;
     DWORD_PTR reply{};
     const bool ready = bar && SendMessageTimeoutW(bar, WM_NULL, 0, 0, SMTO_ABORTIFHUNG, 2000, &reply);
