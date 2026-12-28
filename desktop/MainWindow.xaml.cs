@@ -95,6 +95,8 @@ public sealed partial class MainWindow : Window
         Viewport.Visibility = VisibleIf(page != Manager);
         Status.IsOpen = false;
         if (changed && page != Manager) Viewport.ChangeView(0, 0, null, true);
+        if (changed && page == Manager && PageRoot.ActualWidth>0)
+            ArrangeWorkspace(PageRoot.ActualWidth,PageRoot.ActualHeight);
     }
 
     private void Notify(string message, InfoBarSeverity severity = InfoBarSeverity.Success, string? title = null)
