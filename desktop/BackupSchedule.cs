@@ -87,6 +87,15 @@ public sealed partial class MainWindow
         if(rule!=null) QueueBackup(rule);
     }
 
+    private async Task CheckScheduledAccess(Target target)
+    {
+        if(target.Id==0) return;
+        if(target.TopicId>0) { await Client.VerifyTopic(target,writing:true); return; }
+        var allowed=await Client.TargetsAsync();
+        if(!allowed.Any(item=>item.CanWrite && item.SameDestination(target)))
+            throw new InvalidOperationException(AccessChanged);
+    }
+
     private void QueueBackup(BackupRule rule,JobRun? previous=null)
     {
         Schedule(rule.Target,WithName("Резервная копия",DriveClient.Display(rule.Database?.Label??Path.GetFileName(rule.Source))),async job=>
@@ -105,6 +114,8 @@ public sealed partial class MainWindow
             job.Token.ThrowIfCancellationRequested();
             try
             {
+                await CheckScheduledAccess(rule.Target);
+                job.Token.ThrowIfCancellationRequested();
                 using var root=rule.Database==null?CloudNative.LockRoot(rule.Source):null;
                 using var keys=rule.Mode=="local"?CloudNative.LockRoot(rule.Keys):null;
                 var key=rule.NewKey(trace?.Run.Receipt is {} state?BackupCheckpoint.KeyId(state):null);

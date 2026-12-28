@@ -14,6 +14,8 @@ public partial class App : Application
 #endif
     internal static readonly bool Smoke = Environment.GetCommandLineArgs().Contains("--smoke-test");
     private static readonly string LogPath = Path.Combine(AppContext.BaseDirectory,
+        Environment.GetCommandLineArgs().Contains("--idle-open")?"idle-open.log":
+        Environment.GetCommandLineArgs().Contains("--idle-hidden")?"idle-hidden.log":
         Environment.GetCommandLineArgs().Contains("--forward-fixture")?"forward-test.log":
         Environment.GetCommandLineArgs().Contains("--lifetime-test")?"lifetime-test.log":"startup-test.log");
 
@@ -88,6 +90,11 @@ public partial class App : Application
                 {
                     try
                     {
+                        if(arguments is [_,"--smoke-test","--idle-open" or "--idle-hidden"])
+                        {
+                            await _window.CheckIdle(arguments[2]=="--idle-hidden");
+                            return;
+                        }
                         if(arguments.Contains("--lifetime-test")) { await _window.CheckLifetime(); return; }
                         await _window.CheckLayout();
                     }

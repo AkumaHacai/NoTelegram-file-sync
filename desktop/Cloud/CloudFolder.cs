@@ -566,6 +566,13 @@ internal sealed partial class CloudFolder : IDisposable
         Interlocked.Exchange(ref changed,1);
     }
 
+    private volatile bool suspended;
+    internal void SuspendMonitoring(bool suspend)
+    {
+        if(suspended==suspend) return;
+        suspended=suspend;
+        if(!suspend) RequestScan();
+    }
     internal void RequestScan()=>Interlocked.Exchange(ref changed,1);
 
     internal static bool IsOffline(string path)
@@ -590,6 +597,7 @@ internal sealed partial class CloudFolder : IDisposable
             long nextScan=0;
             while(await timer.WaitForNextTickAsync(stop.Token))
             {
+                if(suspended) continue;
                 long now=Environment.TickCount64;
                 // Wait for a quiet interval after an editor's rename/write burst.
                 // A periodic sweep also recovers missed events and offline edits.
@@ -662,7 +670,7 @@ internal sealed partial class CloudFolder : IDisposable
         try
         {
             FlushJournal();
-            if(automatic && paused) return 0;
+            if(automatic && (suspended || paused)) return 0;
             if(automatic && files.Count>=20 && BulkEdits())
             {
                 paused=true;
@@ -674,6 +682,7 @@ internal sealed partial class CloudFolder : IDisposable
             var selected=retry?.Distinct(StringComparer.OrdinalIgnoreCase).Select(path=>files.GetValueOrDefault(path)).OfType<Entry>();
             foreach(var entry in selected ?? confirmed ?? files.Values.ToArray())
             {
+                if(automatic && suspended) return completed;
                 if(schedule!=null && !ReferenceEquals(schedule,freeing)) break;
                 if(schedule!=null && !Candidate(entry.Doc.Name)) continue;
                 TransferJob.Current.Value?.Token.ThrowIfCancellationRequested();
@@ -726,7 +735,7 @@ internal sealed partial class CloudFolder : IDisposable
                     failure??=e;
                 }
             }
-            if(SelectedFolder && !free) completed+=await ImportNew(retry);
+            if(SelectedFolder && !free && !(automatic && suspended)) completed+=await ImportNew(retry);
             if(failure!=null) throw failure;
             return completed;
         }

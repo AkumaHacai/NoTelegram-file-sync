@@ -596,6 +596,7 @@ public sealed partial class MainWindow
             try
             {
                 if(scheduled!=null) await SaveSyncRule(id,scheduled.Next(DateTimeOffset.UtcNow));
+                if(scheduled!=null || previous!=null) await CheckScheduledAccess(target);
                 job.Token.ThrowIfCancellationRequested();
                 using var rootPin=CloudNative.LockRoot(path);
                 string identity=CloudNative.RootIdentity(rootPin);

@@ -108,8 +108,14 @@ public sealed partial class MainWindow
     private void SetPaused(bool paused)
     {
         if(_transfers.Paused==paused) return;
-        _transfers.SetAvailability(paused,_transfers.Offline);
+        AvailabilityChanged(paused,_transfers.Offline);
         if(!paused) Wake(true);
+    }
+
+    private void AvailabilityChanged(bool paused,bool offline)
+    {
+        foreach(var space in _spaces.Values) space.SuspendMonitoring(paused || offline);
+        _transfers.SetAvailability(paused,offline);
     }
 
     private static bool Online()
@@ -142,7 +148,7 @@ public sealed partial class MainWindow
     private void Recheck()
     {
         if(_quitting || _visualsClosed) return;
-        if(!App.Smoke) _transfers.SetAvailability(_transfers.Paused,!Online());
+        if(!App.Smoke) AvailabilityChanged(_transfers.Paused,!Online());
         if(_transfers.Blocked) return;
         if(_busy) { _wakeTimer?.Start(); return; }
         if(_resumeLogin && _session==null) { ResumeOnLaunch(); return; }
@@ -213,6 +219,7 @@ public sealed partial class MainWindow
         _scheduleClock?.Stop();
         _updateLifetime.Cancel();
         if(_authenticating) AbortAuthentication();
+        foreach(var space in _spaces.Values) space.SuspendMonitoring(true);
         _transfers.Stop();
         StopWatches();
         using var limit=new CancellationTokenSource(TimeSpan.FromSeconds(8));

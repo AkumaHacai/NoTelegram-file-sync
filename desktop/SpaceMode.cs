@@ -412,6 +412,7 @@ public sealed partial class MainWindow
         });
         var target=_destination;
         current.FileBusy+=(name,entry,schedule)=>queue.TryEnqueue(()=>ReportBusy(target,path,name,current,entry,schedule));
+        current.SuspendMonitoring(_transfers.Blocked);
         current.Start();
         TrackCloud();
         await PrimeStates(current);

@@ -1436,6 +1436,10 @@ public sealed partial class MainWindow
             .Concat(panel.Children.OfType<Control>()).ToDictionary(c=>AutomationProperties.GetAutomationId(c));
         var language=(ComboBox)controls["SettingsLanguage"];
         var tips=(CheckBox)controls["SettingsTips"];
+        var startup=(CheckBox)controls["SettingsStartup"];
+        var background=(CheckBox)controls["SettingsBackground"];
+        if(startup.IsChecked!=false || background.IsChecked!=false) throw new InvalidDataException("Startup must be opt-in");
+        startup.IsChecked=background.IsChecked=true;
         var mode=(ComboBox)controls["SettingsKeyStorage"];
         void Invoke(string id)
         {
@@ -1456,6 +1460,7 @@ public sealed partial class MainWindow
         void CheckDraft(string source)
         {
             if(!popup.IsOpen || !panel.IsLoaded || language.SelectedIndex!=nextLanguage ||
+                startup.IsChecked!=true || background.IsChecked!=true || _background || _signIn ||
                 mode.SelectedIndex!=2 || tips.IsChecked!=nextTips || (_keyMode,_showTips,Locale.Current)!=saved)
                 throw new InvalidDataException($"Settings draft lost or committed after {source}");
         }

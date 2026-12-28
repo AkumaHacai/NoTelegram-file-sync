@@ -9,6 +9,37 @@ public sealed partial class MainWindow
 {
     [DllImport("user32.dll")] private static extern bool PostMessageW(nint window,uint message,nuint wp,nint lp);
 
+    internal async Task CheckIdle(bool hidden)
+    {
+        if(!App.Smoke || _client!=null || _session!=null) throw new InvalidOperationException();
+        StartLifetime(false,synthetic:true);
+        // Exercise the same dispatch path without suspending the host or
+        // changing its time, then allow startup allocations to settle.
+        for(int i=0;i<3;i++)
+        {
+            AppWindow.Hide();
+            Wake(true);
+            Wake(false);
+            AppWindow.Show(false);
+            await Task.Delay(1300);
+        }
+        if(hidden) AppWindow.Hide();
+        using var process=Process.GetCurrentProcess();
+        await Task.Delay(3000);
+        process.Refresh();
+        var cpu=process.TotalProcessorTime;
+        var clock=Stopwatch.StartNew();
+        for(int minute=0;minute<=10;minute++)
+        {
+            if(minute!=0) await Task.Delay(TimeSpan.FromMinutes(1));
+            process.Refresh();
+            if(AppWindow.IsVisible==hidden || _transfers.Jobs.Count!=0 || _client!=null || _watches.Count!=0)
+                throw new InvalidOperationException("Unexpected idle activity");
+            App.Record(FormattableString.Invariant($"minute={minute} elapsed={clock.Elapsed.TotalSeconds:F2} cpu_ms={(process.TotalProcessorTime-cpu).TotalMilliseconds:F0} working_set={process.WorkingSet64} private={process.PrivateMemorySize64} cached_pages={_recentPages.Count} jobs={_transfers.Jobs.Count} adapter=0"));
+        }
+        Close();
+    }
+
     // Explicit Windows integration test. Never use the production activation
     // channel, startup registration, preferences or Telegram transport.
     internal async Task CheckLifetime()
@@ -58,6 +89,16 @@ public sealed partial class MainWindow
             await other.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(8));
             await received.Task.WaitAsync(TimeSpan.FromSeconds(3));
             Check(other.ExitCode==0 && deliveries==1 && AppWindow.IsVisible && runs==0,"second process reopened one owner");
+            var cancelQuit=QuitFromTray();
+            using var timeout=new CancellationTokenSource(TimeSpan.FromSeconds(5));
+            Microsoft.UI.Xaml.Controls.ContentDialog? dialog;
+            while((dialog=Microsoft.UI.Xaml.Media.VisualTreeHelper.GetOpenPopupsForXamlRoot(PageRoot.XamlRoot)
+                .Select(p=>p.Child).OfType<Microsoft.UI.Xaml.Controls.ContentDialog>().FirstOrDefault()) is not {IsLoaded:true})
+                await Task.Delay(20,timeout.Token);
+            Check(dialog.DefaultButton==Microsoft.UI.Xaml.Controls.ContentDialogButton.Close,"cancel is the default");
+            dialog.Hide();
+            await cancelQuit;
+            Check(!_quitting && runs==0,"cancel preserves paused queue");
             TrayCommand(2);
             Check(runs==1 && work.State==TransferState.Succeeded,"resumed once");
             TrayCommand(2);

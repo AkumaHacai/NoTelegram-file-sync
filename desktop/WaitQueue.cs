@@ -25,6 +25,7 @@ public sealed partial class MainWindow
 
     private void WaitsChanged()
     {
+        RefreshTray();
         if(_waitJournal==null) return;
         _waitDirty=true;
         if(_writingWaits is not {IsCompleted:false}) _writingWaits=WriteWaits();
