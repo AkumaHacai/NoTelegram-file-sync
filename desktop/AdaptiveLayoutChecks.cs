@@ -155,11 +155,13 @@ public sealed partial class MainWindow
     private async Task WaitForInlinePane()
     {
         // SplitView moves its pane on the compositor after the measure pass.
-        using var limit=new CancellationTokenSource(2500);
+        var elapsed=System.Diagnostics.Stopwatch.StartNew();
         int settled=0;
         while(settled<3)
         {
-            await Task.Delay(20,limit.Token);
+            await Task.Delay(20);
+            if(elapsed.ElapsedMilliseconds>=2500)
+                throw new InvalidDataException($"Chat panel did not settle on {PageRoot.Language}: {Workspace.DisplayMode}, open={Workspace.IsPaneOpen}, {BoundsOf(Sidebar)}, {BoundsOf(FileCard)}");
             settled=Math.Abs(BoundsOf(Sidebar).Left-Manager.Padding.Left)<1 ? settled+1 : 0;
         }
     }
