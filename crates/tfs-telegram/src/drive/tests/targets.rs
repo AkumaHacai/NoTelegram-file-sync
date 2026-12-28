@@ -478,6 +478,83 @@ fn existing_private_channel_requires_posting_as_self_and_rechecks_rights() -> Re
 }
 
 #[test]
+fn newly_created_group_can_join_a_late_chat_list_without_creating_twice() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let (chat, owner) = private_chat(false);
+    let mut unlisted = chat.clone();
+    unlisted["chat_lists"] = json!([]);
+    let page = json!({"@type":"chats","total_count":1,"chat_ids":[GROUP]});
+    let (mut client, sent) = fake(vec![
+        unlisted.clone(),
+        unlisted,
+        page.clone(),
+        chat.clone(),
+        owner.clone(),
+        json!({"@type":"error","code":400,"message":"Chat not found"}),
+        page,
+        chat,
+        owner,
+    ]);
+    client.cache = dir.path().join("cache");
+    let created = client.drive_create_private("Документы", false)?;
+    assert_eq!(created.id, GROUP);
+    assert_eq!(client.drive_target_id(), 0);
+    assert_eq!(client.drive_select(GROUP)?.id, GROUP);
+    let calls = sent.borrow();
+    let operations: Vec<_> = calls.iter().map(kind).collect();
+    assert_eq!(
+        operations,
+        [
+            "createNewSupergroupChat",
+            "getChat",
+            "getChats",
+            "getChat",
+            "getSupergroup",
+            "getChat",
+            "getChats",
+            "getChat",
+            "getSupergroup"
+        ]
+    );
+    for call in calls.iter().filter(|q| kind(q) == "getChat") {
+        assert_eq!(call["chat_id"], GROUP);
+    }
+    Ok(())
+}
+
+#[test]
+fn late_chat_list_never_grants_write_access_or_retries_denied_requests() -> Result<()> {
+    let (chat, mut owner) = private_chat(false);
+    owner["usernames"] = json!({"active_usernames":["published"]});
+    let mut unlisted = chat.clone();
+    unlisted["chat_lists"] = json!([]);
+    let page = json!({"@type":"chats","total_count":1,"chat_ids":[GROUP]});
+    for after in [vec![unlisted.clone()], vec![chat.clone(), owner]] {
+        let dir = tempfile::tempdir()?;
+        let mut replies = vec![chat.clone(), unlisted.clone(), page.clone()];
+        replies.extend(after);
+        let (mut client, sent) = fake(replies);
+        client.cache = dir.path().join("cache");
+        assert!(client.drive_create_private("Документы", false).is_err());
+        assert_eq!(client.drive_target_id(), 0);
+        let calls = sent.borrow();
+        assert_eq!(calls.iter().filter(|q| kind(q) == "getChats").count(), 1);
+        assert!(calls[1..].iter().all(|q| kind(q).starts_with("get")));
+    }
+    for code in [403, 429, 500] {
+        let dir = tempfile::tempdir()?;
+        let (mut client, sent) = fake(vec![
+            chat.clone(),
+            json!({"@type":"error","code":code,"message":"denied"}),
+        ]);
+        client.cache = dir.path().join("cache");
+        assert!(client.drive_create_private("Документы", false).is_err());
+        assert_eq!(sent.borrow().len(), 2);
+    }
+    Ok(())
+}
+
+#[test]
 fn failed_creation_never_retries_or_redirects_uploads() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let (mut client, sent) = fake(vec![

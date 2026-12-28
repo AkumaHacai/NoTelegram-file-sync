@@ -183,6 +183,34 @@ impl Session {
         Ok(())
     }
 
+    fn target_chat(&mut self, id: i64) -> Result<Value> {
+        let read =
+            |client: &mut Client| client.call(json!({"@type":"getChat","chat_id":id}), REQUEST);
+        let first = read(&mut self.client);
+        // A newly created group can be missing from TDLib's local chat
+        // list, including on the next login. Refresh metadata once. The
+        // marker is account-bound and never substitutes for the checks below.
+        let cold = match &first {
+            Ok(chat) => {
+                kind(chat) == "chat"
+                    && chat["id"] == id
+                    && chat["chat_lists"].as_array().is_some_and(Vec::is_empty)
+            }
+            Err(error) => {
+                !error.is::<protocol::SyncStop>()
+                    && matches!(
+                        error.downcast_ref::<protocol::Unavailable>(),
+                        Some(protocol::Unavailable::Request { code: 400, .. })
+                    )
+            }
+        };
+        if id < 0 && cold && self.private_marker(id).try_exists()? {
+            self.client.chat_page("chatListMain", 256)?;
+            return read(&mut self.client);
+        }
+        first
+    }
+
     pub(crate) fn target_for(
         &mut self,
         key: i64,
@@ -191,9 +219,7 @@ impl Session {
         let route = self.topics.resolve(key)?;
         let id = route.chat;
         ensure!(id == self.saved || id < 0, "Недопустимый чат");
-        let chat = self
-            .client
-            .call(json!({"@type":"getChat","chat_id":id}), REQUEST)?;
+        let chat = self.target_chat(id)?;
         ensure!(
             kind(&chat) == "chat" && chat["id"] == id,
             "Неверный ответ о чате"
