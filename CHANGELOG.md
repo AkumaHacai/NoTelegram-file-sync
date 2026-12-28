@@ -1,5 +1,16 @@
 # NoTFS changes
 
+## 0.9.0-pre.2 for Windows 11
+
+This preview includes the shared restore work from the 0.8 branch. The current stable release is [0.7.6](https://github.com/AkumaHacai/NoTelegram-file-sync/releases/tag/v0.7.6).
+
+- Resize the window and use Ctrl+F to search. In compact mode the menu next to the chat title opens the chat list. Settings now has separate tabs for preferences and additional tools.
+- Review which restore parts were confirmed before an interruption. If Telegram is unavailable, retry the check. A local read problem and a damaged backup have different messages.
+- Keep scheduled work due when a destination is temporarily unavailable. The app checks the selected group or topic, including General, and Saved Messages before starting the job.
+- Reconcile cloud writes after a lost response. An ambiguous send stays pending until the server result is known. Repeated idle checks preserve useful entries in job history.
+- Keep other jobs running while a file needs a decision. A pending question takes priority in the tray. Quit NoTFS and sign out of Telegram are separate actions.
+- Windows Installer now orders previews within the same release. The upgrade tests compare installed files with the portable package and verify a synthetic profile.
+
 ## 0.9.0-pre.1 for Windows 11
 
 [Preview branch](https://github.com/AkumaHacai/NoTelegram-file-sync/tree/codex/0.9-background) / [Windows guide in Russian](docs/desktop.md) / [Test plan](docs/technical-plan.md#09)
