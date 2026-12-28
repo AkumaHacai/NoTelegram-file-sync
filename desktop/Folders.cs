@@ -180,31 +180,6 @@ public sealed partial class MainWindow
         }
     }
 
-    private async Task LoadTargets()
-    {
-        var available=await Client.TargetsAsync();
-        _targets.Clear();
-        _targets.Add(Saved);
-        _targets.AddRange(available.Where(t=>t.Id<0 && t.Allowed));
-        if (_targets.Find(t=>t.Id==_destination.Id) is { } current) _destination=current;
-        else
-        {
-            StopSync();
-            if(_space is {} cloud)
-            {
-                _pendingSpaces[_destination.Id]=new(Profile,_destination.Id,cloud.Root,cloud.SelectedFolder,
-                    FreeMinutes:cloud.FreeMinutes,Identity:cloud.RootId);
-                PlanRecovery();
-            }
-            await StopSpace();
-            ResetComparison();
-            ClearListing();
-            RebuildPicker();
-            throw new InvalidOperationException(AccessChanged);
-        }
-        RebuildPicker();
-    }
-
     private void ClearListing()
     {
         InvalidateListing();

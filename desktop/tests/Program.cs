@@ -427,6 +427,40 @@ Check(second.Files.Single().Id == 75 && second.Files.Single().Name == "прим�
         request.GetProperty("id").GetInt64()==77 && request.GetProperty("source").GetInt64()==75 &&
         !request.GetProperty("allow_restricted").GetBoolean());
     Console.WriteLine("Passed: file history, latest projection, chat and parent binding.");
+    var ticket=new string('a',64);
+    string Receipt(object value)=>JsonSerializer.Serialize(value)+"\n";
+    var missing=Receipt(new {ok=true,unconfirmed=ticket});
+    var stored=Receipt(new {ok=true,file=latest with{Id=82,Parent=77,Version="v3"}});
+    using var attempts=new StringWriter();
+    using var retry=new DriveClient(new StringReader(missing+stored+missing+
+        Receipt(new {ok=true,unconfirmed=ticket,file=latest})+Receipt(new {ok=true,unconfirmed="bad"})+
+        Receipt(new {ok=true,unconfirmed=23})),attempts);
+    try
+    {
+        await retry.RestoreVersionAsync(-7,latest,file,null);
+        throw new Exception("missing receipt accepted");
+    }
+    catch(UnconfirmedUpload pending)
+    {
+        Check(pending.Choice==new ResendChoice(latest.DisplayPath,ticket));
+        Check(attempts.ToString().Trim().Split('\n').Length==1);
+        Check((await retry.RestoreVersionAsync(-7,latest,file,null,resend:pending.Choice.Ticket)).Id==82);
+    }
+    var sentRequests=attempts.ToString().Trim().Split('\n').Select(x=>JsonSerializer.Deserialize<JsonElement>(x)).ToArray();
+    Check(sentRequests.Length==2 && sentRequests[1].GetProperty("resend").GetString()==ticket &&
+        sentRequests.All(r=>r.GetProperty("chat").GetInt64()==-7 && r.GetProperty("id").GetInt64()==77 &&
+            r.GetProperty("source").GetInt64()==75));
+    foreach(var approval in new string?[]{"bad",ticket,null,null,null})
+    {
+        try
+        {
+            await retry.RestoreVersionAsync(-7,latest,file,null,resend:approval);
+            throw new Exception("invalid consent or receipt accepted");
+        }
+        catch(InvalidDataException) {}
+    }
+    Check(attempts.ToString().Trim().Split('\n').Length==6);
+    Console.WriteLine("Passed: history restore consent is explicit, scoped and cannot loop on invalid receipts.");
 }
 const string path = @"C:\Мои файлы\файл & тест.txt";
 Check((await client.UploadAsync(path)).Id == 100);

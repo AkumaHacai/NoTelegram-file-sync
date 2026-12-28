@@ -150,6 +150,41 @@ public sealed partial class MainWindow
             await checking;
             Check(mounts==1,"disconnect wins over cloud retry");
             _client.Dispose();
+            // Exercise a disappearing volume with an actual temporary NTFS
+            // directory. The fixture never registers a provider in smoke mode.
+            var removable=dir.CreateSubdirectory("removable").FullName;
+            string originalId;
+            using(var h=CloudNative.LockRoot(removable)) originalId=CloudNative.RootIdentity(h);
+            var missing=cloudBinding with {Root=removable,Identity=originalId};
+            var away=Path.Combine(dir.FullName,"away");
+            Directory.Move(removable,away);
+            _pendingSpaces[target.Id]=missing;
+            using var returnWire=new StringWriter();
+            _client=new DriveClient(new StringReader(cloudAccess+"\n"+cloudAccess),returnWire);
+            int connected=0;
+            Task AttachReturned(CloudBindings.Binding b,Target live)
+            {
+                if(b!=missing || !target.SameDestination(live)) throw new InvalidDataException();
+                using var restored=b.LockSavedRoot();
+                connected++;
+                _pendingSpaces.Remove(b.Chat);
+                return Task.CompletedTask;
+            }
+            await RetrySpaces(_client,AttachReturned);
+            Check(returnWire.ToString().Length==0 && connected==0 && SpaceRecoveryNeeded,
+                "absent cloud directory waits without requesting chat access");
+            Directory.CreateDirectory(removable);
+            await RetrySpaces(_client,AttachReturned);
+            Check(connected==0 && SpaceRecoveryNeeded && TrayLines().Contains(T("Требуется внимание")),
+                "different directory at the same path does not inherit permission");
+            Directory.Delete(removable);
+            Directory.Move(away,removable);
+            await RetrySpaces(_client,AttachReturned);
+            await RetrySpaces(_client,AttachReturned);
+            Check(connected==1 && !SpaceRecoveryNeeded && _destination==openChat &&
+                !returnWire.ToString().Contains("\"op\":\"select\""),
+                "returning cloud directory reconnects exactly once without switching chat");
+            _client.Dispose();
             _targets.RemoveAll(t=>t.Id==target.Id);
             _client=new DriveClient(new StringReader(response+"\n"+response),output);
             _syncRules[target.Id]=rule;

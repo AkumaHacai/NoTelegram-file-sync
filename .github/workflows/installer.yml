@@ -131,10 +131,14 @@ jobs:
             if (!$older) { throw 'No previous stable release found' }
             . ./tools/msi-version.ps1
             $candidate = [version](Get-NoTFSMsiVersion $version $project.VersionSuffix)
-            # Stable patch releases may not have their own preview.
-            # Exercise the last public preview of the preceding stable, too.
+            # Consecutive patches may have no preview. Keep checking upgrades
+            # from the public preview of the current minor release.
             $bases = @($version)
-            if (!$project.VersionSuffix) { $bases += $older.Substring(1) }
+            if (!$project.VersionSuffix) {
+              $bases += $older.Substring(1)
+              $bases += ([version]$version).ToString(2) + '.0'
+              $bases = $bases | Select-Object -Unique
+            }
             foreach ($base in $bases) {
               $pattern = '^v' + [regex]::Escape($base) + '-(pre\.[1-9][0-9]?)$'
               $preview = $releases | Where-Object {

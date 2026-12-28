@@ -4,14 +4,15 @@
 
 Windows 11 x64 and ARM64 / Updated 28 December 2026
 
-## Available in 0.9.1
+## Available in 0.9.2
 
-**[Stable 0.9.1](https://github.com/AkumaHacai/NoTelegram-file-sync/releases/tag/v0.9.1)** includes the restore work from [0.8](docs/technical-plan.md#08). There is no separate 0.8 release.
+**[Stable 0.9.2](https://github.com/AkumaHacai/NoTelegram-file-sync/releases/tag/v0.9.2)** includes the restore work from [0.8](docs/technical-plan.md#08). There is no separate 0.8 release.
 
 - Check your key, backup parts, download size and space on each drive before restoring. Resume in the same folder and open the report from Transfers. Verified temporary parts expire after seven days of inactivity and are cleaned up on startup.
 - Choose [startup and background mode](docs/technical-plan.md#09) independently. Both are off by default. Pause, resume or quit from the notification area.
 - Choose an existing Telegram topic, including General. See the [private forum checks](docs/status.md#090-pre2-forum-checks). Create new topics in Telegram.
 - After a lost upload reply, NoTFS checks the chat for the previous version before sending a newer edit. If the first upload is still missing, you can approve a retry for that file.
+- After a local rename, cloud edits keep the original Telegram filename and version history when Windows retains the placeholder identity. Restoring a version uses the same delivery checks.
 - NoTFS retries unavailable cloud folders and unfinished File Explorer shortcuts. It keeps existing shortcuts to disconnected drives.
 
 **ARM64.** The Windows test desktop rejected even the standard tray icon before installation. NoTFS kept its window available. Opening it from the tray still needs a check on another ARM64 desktop.
@@ -34,12 +35,13 @@ A mobile app, a separate drive letter and a media player are outside these Windo
 
 ## План на русском
 
-**[Стабильная 0.9.1](https://github.com/AkumaHacai/NoTelegram-file-sync/releases/tag/v0.9.1)** включает восстановление из [0.8](docs/technical-plan.md#08). Отдельного выпуска 0.8 нет.
+**[Стабильная 0.9.2](https://github.com/AkumaHacai/NoTelegram-file-sync/releases/tag/v0.9.2)** включает восстановление из [0.8](docs/technical-plan.md#08). Отдельного выпуска 0.8 нет.
 
 - До восстановления проверьте ключ, части копии, объём загрузки и место на каждом диске. Прерванное восстановление можно продолжить в той же папке. Откройте отчёт из очереди передач. После семи дней без использования NoTFS при запуске удалит временные части.
 - Включите [автозапуск и работу в фоне](docs/technical-plan.md#09) по отдельности. По умолчанию обе настройки выключены. Из трея можно приостановить работу, продолжить её или выйти.
 - Выберите существующую тему Telegram, включая General. Новые темы создаются в Telegram. [Как проверяли темы в закрытой группе](docs/status.md#090-pre2-forum-checks).
 - Если подтверждение отправки потерялось, NoTFS проверит предыдущую версию в чате перед отправкой новых правок. Если файл не найден, можно разрешить повтор для него.
+- Если при переименовании в Windows сохранился облачный идентификатор, правки остаются в истории документа под исходным именем. При восстановлении версии NoTFS также проверяет доставку.
 - NoTFS повторно подключает временно недоступные облачные папки и завершает создание ярлыков в Проводнике. Ярлыки отключённых дисков сохраняются.
 
 **ARM64.** На тестовом рабочем столе Windows отклонила даже системный значок до установки NoTFS. Окно приложения осталось доступно. Возврат из трея ещё нужно проверить на другом компьютере с ARM64.

@@ -118,6 +118,98 @@ impl Drive for Fake {
 }
 
 #[test]
+fn late_history_receipt_is_reused_instead_of_resending() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path();
+    let mut drive = fake();
+    let mut ws = Workspace::default();
+    let staged = stage(&mut ws, &mut drive, root)?;
+    let sent = ws.put(&mut drive, root, 1, "remote-one", &staged)?.1;
+    ws.release(&staged)?;
+    drop(ws);
+    let head = (sent.id, sent.unique_id.as_str());
+    let old = (1, "remote-one");
+    drive.lose_reply = true;
+    assert!(restore_version(&mut drive, root, head, old, None, false, None).is_err());
+    assert_eq!(drive.sends, 2);
+    assert_eq!(drive.files.len(), 3);
+    drive.lose_reply = false;
+    let Restore::Published(recovered) =
+        restore_version(&mut drive, root, head, old, None, false, None)?
+    else {
+        panic!("expected a receipt")
+    };
+    assert_eq!(recovered.id, 3);
+    assert_eq!(drive.sends, 2);
+    Ok(())
+}
+
+#[test]
+fn restore_requires_specific_consent_and_rechecks_late_delivery() -> Result<()> {
+    for case in ["retry", "refused", "other", "late", "corrupt"] {
+        let dir = tempfile::tempdir()?;
+        let root = dir.path();
+        let mut drive = fake();
+        let mut ws = Workspace::default();
+        let staged = stage(&mut ws, &mut drive, root)?;
+        let sent = ws.put(&mut drive, root, 1, "remote-one", &staged)?.1;
+        ws.release(&staged)?;
+        let head = (sent.id, sent.unique_id.as_str());
+        let old = (1, "remote-one");
+        drive.fail = !matches!(case, "other" | "late" | "corrupt");
+        drive.lose_reply = !drive.fail;
+        drive.recent = false;
+        let attempt = |drive: &mut Fake, consent: Option<&str>| {
+            restore_version(drive, root, head, old, None, false, consent)
+        };
+        assert!(attempt(&mut drive, None).is_err());
+        drive.fail = false;
+        drive.lose_reply = false;
+        let Restore::Unconfirmed(ticket) = attempt(&mut drive, None)? else {
+            panic!("missing consent request");
+        };
+        assert!(matches!(attempt(&mut drive, None)?, Restore::Unconfirmed(t) if t==ticket));
+        assert!(attempt(&mut drive, Some("wrong")).is_err());
+        // A ticket cannot authorize a different snapshot.
+        drive.files[0].1 = b"bad".to_vec();
+        assert!(attempt(&mut drive, Some(&ticket)).is_err());
+        drive.files[0].1 = b"one".to_vec();
+        assert_eq!(drive.sends, 2);
+        drive.recent = true;
+        match case {
+            "other" => {
+                drive.files[2].0.caption = drive.files[2].0.caption.replace(
+                    &blake3::hash(b"one").to_string(),
+                    &blake3::hash(b"two").to_string(),
+                );
+                drive.files[2].1 = b"two".to_vec();
+            }
+            "corrupt" => drive.files[2].1 = b"bad".to_vec(),
+            "refused" => drive.refused = true,
+            _ => {}
+        }
+        let result = attempt(&mut drive, Some(&ticket));
+        if matches!(case, "retry" | "late") {
+            assert!(matches!(result?, Restore::Published(file) if file.id==3));
+            assert_eq!(drive.files[2].1, b"one");
+            assert!(!pending(&drive, root, 1, 3)?);
+        } else {
+            assert!(result.is_err());
+            assert!(pending(&drive, root, 1, 2)?);
+        }
+        assert_eq!(
+            drive.sends,
+            if matches!(case, "retry" | "refused") {
+                3
+            } else {
+                2
+            }
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn history_is_scoped_paginated_and_restores_by_appending() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let mut drive = fake();
@@ -144,21 +236,25 @@ fn history_is_scoped_paginated_and_restores_by_appending() -> Result<()> {
     let head = (5, "uid5");
     let old = (1, "remote-one");
     for wrong in [(2, "uid2"), (3, "uid3"), (4, "uid4"), (1, "changed"), head] {
-        assert!(restore_version(&mut drive, dir.path(), head, wrong, None, false).is_err());
+        assert!(restore_version(&mut drive, dir.path(), head, wrong, None, false, None).is_err());
     }
     drive.files[0].1 = b"bad".to_vec();
-    assert!(restore_version(&mut drive, dir.path(), head, old, None, false).is_err());
+    assert!(restore_version(&mut drive, dir.path(), head, old, None, false, None).is_err());
     drive.files[0].1 = b"one".to_vec();
     assert_eq!(drive.sends, 0);
     let before = drive.files.clone();
-    let sent = restore_version(&mut drive, dir.path(), head, old, None, false)?;
+    let Restore::Published(sent) =
+        restore_version(&mut drive, dir.path(), head, old, None, false, None)?
+    else {
+        panic!("expected a receipt")
+    };
     assert_eq!(sent.id, 6);
     assert_eq!(drive.files[..5], before);
     assert_eq!(drive.files[5].1, b"one");
     assert_eq!(drive.last_fresh, Some(true));
     drive.recent = true;
     assert_eq!(history(&mut drive, 1, "remote-one")?["files"][0]["id"], 6);
-    assert!(restore_version(&mut drive, dir.path(), head, old, None, false).is_err());
+    assert!(restore_version(&mut drive, dir.path(), head, old, None, false, None).is_err());
     assert!(
         restore_version(
             &mut drive,
@@ -166,7 +262,8 @@ fn history_is_scoped_paginated_and_restores_by_appending() -> Result<()> {
             (6, &sent.unique_id),
             old,
             None,
-            false
+            false,
+            None,
         )
         .is_err()
     );
@@ -191,12 +288,11 @@ fn restricted_history_needs_consent_before_any_download_or_send() -> Result<()> 
     drive.files.push((next, b"two".to_vec()));
     let head = (2, "second");
     let old = (1, "remote-one");
-    assert!(restore_version(&mut drive, dir.path(), head, old, None, false).is_err());
+    assert!(restore_version(&mut drive, dir.path(), head, old, None, false, None).is_err());
     assert_eq!(drive.last_fresh, None);
     assert_eq!(drive.sends, 0);
-    assert_eq!(
-        restore_version(&mut drive, dir.path(), head, old, None, true)?.id,
-        3
+    assert!(
+        matches!(restore_version(&mut drive, dir.path(), head, old, None, true, None)?, Restore::Published(file) if file.id==3)
     );
     Ok(())
 }
@@ -226,11 +322,37 @@ fn standalone_history_does_not_merge_equal_names_or_accept_a_broken_parent() -> 
             .len(),
         2
     );
-    assert!(restore_version(&mut drive, dir.path(), head, (2, "different"), None, false).is_err());
+    assert!(
+        restore_version(
+            &mut drive,
+            dir.path(),
+            head,
+            (2, "different"),
+            None,
+            false,
+            None
+        )
+        .is_err()
+    );
     drive.files[0].0.unique_id = "changed".into();
-    assert!(restore_version(&mut drive, dir.path(), head, (1, "changed"), None, false).is_err());
+    assert!(
+        restore_version(
+            &mut drive,
+            dir.path(),
+            head,
+            (1, "changed"),
+            None,
+            false,
+            None
+        )
+        .is_err()
+    );
     drive.files[0].0.unique_id = old.1.into();
-    let sent = restore_version(&mut drive, dir.path(), head, old, None, false)?;
+    let Restore::Published(sent) =
+        restore_version(&mut drive, dir.path(), head, old, None, false, None)?
+    else {
+        panic!("expected a receipt")
+    };
     assert_eq!(sent.id, 4);
     assert_eq!(revision(&sent, -7).unwrap().parent, 3);
     assert_eq!(drive.files[3].1, b"one");

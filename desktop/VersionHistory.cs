@@ -44,8 +44,12 @@ public sealed partial class MainWindow
 
     private async Task RestoreVersion(Target target,DriveFile head,DriveFile source,TransferJob job)
     {
+        var profile=Profile;
         var cloud=_spaces.GetValueOrDefault(target.Id);
-        var folder=_folders.GetValueOrDefault(target.Id);
+        var connected=_folders.GetValueOrDefault(target.Id);
+        bool Current()=>profile==Profile && cloud==_spaces.GetValueOrDefault(target.Id) &&
+            connected==_folders.GetValueOrDefault(target.Id);
+        var folder=connected;
         if(folder!=null && head.Tree?.StartsWith(Path.GetFileName(folder)+"/",StringComparison.Ordinal)!=true)
             folder=null;
         if(folder!=null && FolderSafety.SourceOnly(folder)) throw new InvalidOperationException(FolderSafety.ReadOnly);
@@ -64,14 +68,32 @@ public sealed partial class MainWindow
         var confirm=FolderDialog("Восстановить версию?",body,"Восстановить");
         confirm.DefaultButton=ContentDialogButton.Close;
         if(await confirm.ShowAsync()!=ContentDialogResult.Primary) return;
-        job.Token.ThrowIfCancellationRequested();
-        if(_spaces.GetValueOrDefault(target.Id)!=cloud || folder!=null && _folders.GetValueOrDefault(target.Id)!=folder)
-            throw new InvalidOperationException("Обновите список файлов.");
         job.Report($"{T("Восстановить")} ({source.FullDate})");
-        await VerifySelection(target,head);
-        await VerifySelection(target,source);
-        Task<DriveFile> Publish()=>Client.RestoreVersionAsync(target.Id,head,source,folder,restricted);
-        var sent=cloud==null ? await Publish() : await Task.Run(()=>cloud.RestoreVersion(head,Publish));
+        async Task<DriveFile> Attempt(string? ticket)
+        {
+            job.Token.ThrowIfCancellationRequested();
+            if(!Current()) throw new InvalidOperationException("Обновите список файлов.");
+            await VerifySelection(target,head);
+            await VerifySelection(target,source);
+            job.Token.ThrowIfCancellationRequested();
+            if(!Current()) throw new InvalidOperationException("Обновите список файлов.");
+            var client=Client;
+            Task<DriveFile> Publish()=>client.RestoreVersionAsync(target.Id,head,source,folder,restricted,ticket);
+            return cloud==null ? await Publish() : await Task.Run(()=>cloud.RestoreVersion(head,Publish));
+        }
+        DriveFile sent;
+        try { sent=await Attempt(null); }
+        catch(UnconfirmedUpload pending)
+        {
+            // The folder gate is released before asking. On consent the full
+            // check runs again, including local changes made under the dialog.
+            if(!await ConfirmResend(target,pending.Choice,job,Current))
+            {
+                job.Warning=T(pending.Message);
+                return;
+            }
+            sent=await Attempt(pending.Choice.Ticket);
+        }
         Published(target,sent);
         if(_destination.Id==target.Id && _comparisonFolder!=null) await UpdateComparison();
         Notify("Новая версия проверена в Telegram.");

@@ -699,13 +699,16 @@ internal sealed partial class DriveClient : IDisposable
         return versions;
     }
 
-    internal async Task<DriveFile> RestoreVersionAsync(long chat,DriveFile head,DriveFile source,string? folder,bool allowRestricted=false)
+    internal async Task<DriveFile> RestoreVersionAsync(long chat,DriveFile head,DriveFile source,string? folder,bool allowRestricted=false,
+        string? resend=null)
     {
         if(chat>0 || !head.HasHistory || !source.HasHistory || !allowRestricted && (source.Restricted || head.Restricted) ||
+            resend!=null && !new ResendChoice(head.DisplayPath,resend).Valid ||
             source.Id>=head.Id || source.Name!=head.Name ||
             source.Root!=head.Root && (head.Tree==null || source.Tree!=head.Tree)) throw new InvalidDataException();
         var reply=await RequestAsync(new {op="restoreversion",chat,id=head.Id,version=head.Version,
-            source=source.Id,previous=source.Version,folder,allow_restricted=allowRestricted});
+            source=source.Id,previous=source.Version,folder,allow_restricted=allowRestricted,resend});
+        CheckReceipt(reply,head.DisplayPath,resend);
         var sent=reply.GetProperty("file").Deserialize<DriveFile>(Json);
         if(sent?.HasHistory!=true || sent.Root!=head.Root || sent.Parent!=head.Id || sent.Name!=head.Name ||
             sent.Tree!=head.Tree || sent.Size!=source.Size || source.Digest!="" && sent.Digest!=source.Digest)

@@ -43,6 +43,16 @@ internal interface ICloudStore
 
 internal sealed partial class DriveClient
 {
+    private static void CheckReceipt(JsonElement reply,string relative,string? resend,CloudDoc? doc=null)
+    {
+        if(!reply.TryGetProperty("unconfirmed",out var token)) return;
+        if(token.ValueKind!=JsonValueKind.String || resend!=null || reply.TryGetProperty("file",out _))
+            throw new InvalidDataException();
+        var choice=new ResendChoice(relative,token.GetString()??"");
+        if(!choice.Valid) throw new InvalidDataException();
+        throw new UnconfirmedUpload(choice,doc);
+    }
+
     internal sealed class CloudStore(DriveClient owner,long chat,bool test) : ICloudStore
     {
         public Task<CloudImports> Import(string folder,string[] paths,CancellationToken cancel,Action<SyncUpdate> progress,bool repair=false,ResendChoice? resend=null) =>
@@ -115,12 +125,7 @@ internal sealed partial class DriveClient
                 cancel.ThrowIfCancellationRequested();
                 await produce(path);
                 var response=await owner.RequestAsync(new {op="cloudput",chat,id=doc.Id,version=doc.Version,path,resend},cancel);
-                if(response.TryGetProperty("unconfirmed",out var token))
-                {
-                    var choice=new ResendChoice(doc.Name,token.GetString()??"");
-                    if(!choice.Valid || resend!=null || response.TryGetProperty("file",out _)) throw new InvalidDataException();
-                    throw new UnconfirmedUpload(choice,doc);
-                }
+                CheckReceipt(response,doc.Name,resend,doc);
                 var sent=Document(response);
                 bool earlier=response.TryGetProperty("earlier",out var prior) && prior.GetBoolean();
                 if(sent.Name!=doc.Name || sent.Root!=doc.Root || sent.Parent!=doc.Id || !earlier && sent.Size!=new FileInfo(path).Length)

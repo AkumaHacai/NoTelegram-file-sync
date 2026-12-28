@@ -31,9 +31,6 @@ public sealed partial class MainWindow
         PlanRecovery();
         _pausedSyncReasons.Clear();
         _pausedBackups.Clear();
-        _awaitingDirectory.Clear();
-        _waitingForAccess.Clear();
-        PlanRecovery();
         _ruleStore=null;
         _rules.Clear();
         if(_writingWaits!=null) await _writingWaits;

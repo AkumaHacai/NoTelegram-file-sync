@@ -97,8 +97,9 @@ internal sealed partial class CloudFolder : IDisposable
                 var entry=stored;
                 if(stored.Advancing is {} next)
                 {
-                    using var parents=new Parents(Root,stored.Name);
-                    var state=CloudNative.Inspect(Path.Combine(Root,stored.Name));
+                    var name=catalog ? stored.Name : Locate(stored,FindRenamed(entries)) ?? throw new InvalidDataException();
+                    using var parents=new Parents(Root,name);
+                    var state=CloudNative.Inspect(Path.Combine(Root,name));
                     if(state.Identity==Key(next)) entry=new(stored.Name,next);
                     else if(state.Identity==Key(stored.Doc)) entry=stored with {Advancing=null};
                     else throw new InvalidDataException();
@@ -265,44 +266,74 @@ internal sealed partial class CloudFolder : IDisposable
         return CloudNative.InUse(Path.Combine(root,relative),cloud);
     }
 
-    // Renames retain the placeholder identity. Walk metadata only, without
-    // opening file data, descending into junctions or adopting the new name.
-    private Rename? FindRenamed()
+    // A rename keeps the placeholder identity, including for online-only
+    // files. Match metadata once per pass. Do not follow directory junctions
+    // or change the name recorded in the document's version history.
+    private Dictionary<string,Rename> FindRenamed(ICollection<Entry>? entries=null)
     {
+        Dictionary<string,Rename> found=new(StringComparer.OrdinalIgnoreCase);
+        entries??=files.Values;
+        if(entries.Count==0 || catalog) return found;
         Dictionary<string,string> known=new(StringComparer.Ordinal);
-        foreach(var entry in files.Values)
+        foreach(var entry in entries)
         {
             known[Key(entry.Doc)]=entry.Name;
             if(entry.Pending!=null) known[Key(entry.Pending)]=entry.Name;
+            if(entry.Advancing!=null) known[Key(entry.Advancing)]=entry.Name;
         }
-        var pending=new Stack<string>();
-        pending.Push(Root);
+        var pending=new Stack<(string Path,bool Allowed)>();
+        pending.Push((Root,true));
         while(pending.TryPop(out var dir))
         {
             stop.Token.ThrowIfCancellationRequested();
             try
             {
-                using var pins=new Parents(Root,Path.GetRelativePath(Root,Path.Combine(dir,"leaf")).Replace('\\','/'));
-                foreach(var info in new DirectoryInfo(dir).EnumerateFileSystemInfos())
+                using var pins=new Parents(Root,Path.GetRelativePath(Root,Path.Combine(dir.Path,"leaf")).Replace('\\','/'));
+                foreach(var info in new DirectoryInfo(dir.Path).EnumerateFileSystemInfos())
                 {
+                    stop.Token.ThrowIfCancellationRequested();
+                    bool allowed=dir.Allowed && (info.Attributes & (FileAttributes.Hidden|FileAttributes.System))==0;
                     if(info is DirectoryInfo)
                     {
-                        if(!info.Attributes.HasFlag(FileAttributes.ReparsePoint)) pending.Push(info.FullName);
+                        if(!info.Attributes.HasFlag(FileAttributes.ReparsePoint)) pending.Push((info.FullName,allowed));
                         continue;
                     }
                     if(!info.Attributes.HasFlag(FileAttributes.ReparsePoint)) continue;
                     string relative=Path.GetRelativePath(Root,info.FullName).Replace('\\','/');
                     try
                     {
-                        if(CloudNative.Inspect(info.FullName).Identity is {} key && known.TryGetValue(key,out var name)
-                            && !StringComparer.OrdinalIgnoreCase.Equals(name,relative)) return new(relative,name);
+                        if(CloudNative.Inspect(info.FullName).Identity is not {} key || !known.TryGetValue(key,out var name)
+                            || StringComparer.OrdinalIgnoreCase.Equals(name,relative)) continue;
+                        allowed&=relative.Length<=950 && relative.Split('/').All(Candidate);
+                        if(!found.TryAdd(name,new(relative,name,allowed)))
+                            found[name]=found[name] with {Ambiguous=true};
                     }
                     catch(Exception ex) when(ex is IOException or UnauthorizedAccessException) {}
                 }
             }
             catch(Exception ex) when(ex is IOException or UnauthorizedAccessException) {}
         }
-        return null;
+        return found;
+    }
+
+    private const string NameConflict="Конфликт имён. Локальные файлы сохранены.";
+    private bool Matches(Entry entry,string? key)=>key==Key(entry.Doc) || entry.Pending!=null && key==Key(entry.Pending);
+    private bool RemoteOnly(Entry entry,CloudNative.State state)=>state.Offline && !state.Modified &&
+        entry.Pending==null && state.Size==entry.Doc.Size && state.Identity==Key(entry.Doc);
+
+    private string? Locate(Entry entry,Dictionary<string,Rename> moves)
+    {
+        if(!moves.TryGetValue(entry.Name,out var move)) return entry.Name;
+        if(move.Ambiguous || files.ContainsKey(move.Current)) throw new InvalidOperationException(NameConflict);
+        using var parents=Parents.Existing(Root,entry.Name);
+        if(parents!=null && Path.Exists(Path.Combine(Root,entry.Name)))
+        {
+            // Editors can park the old placeholder as a backup while replacing
+            // the document. Never treat a second eligible path as that backup.
+            if(!move.Allowed) return entry.Name;
+            throw new InvalidOperationException(NameConflict);
+        }
+        return move.Allowed ? move.Current : null;
     }
 
     // A watcher is only a wakeup. Re-enumeration also handles directory moves,
@@ -318,7 +349,7 @@ internal sealed partial class CloudFolder : IDisposable
         delayed[name]=(Environment.TickCount64+seconds*1000L,seconds);
     }
     private bool Waiting(string name)=>delayed.TryGetValue(name,out var retry) && Environment.TickCount64<retry.Due;
-    internal sealed record Rename(string Current,string Original);
+    internal sealed record Rename(string Current,string Original,bool Allowed=true,bool Ambiguous=false);
     private volatile Rename? renamed;
     internal Rename? Renamed=>renamed;
     internal event Action<Rename>? RenameFound;
@@ -423,7 +454,7 @@ internal sealed partial class CloudFolder : IDisposable
                     FileBusy?.Invoke(name,null,null);
                 }
             if(response.Issues is {Length:>0}) status(new InvalidOperationException("Не удалось проверить некоторые файлы. Оригиналы остались на компьютере."));
-            if(response.Conflicts>0) status(new InvalidOperationException("Конфликт имён. Локальные файлы сохранены."));
+            if(response.Conflicts>0) status(new InvalidOperationException(NameConflict));
             foreach(var item in response.Files)
             {
                 var doc=item.Doc;
@@ -550,9 +581,12 @@ internal sealed partial class CloudFolder : IDisposable
             // A search should not probe every previously indexed path on disk.
             IEnumerable<Entry> requested=projection==null ? files.Values :
                 projection.Where(d=>catalogEntries.GetValueOrDefault(d.Id)?.Doc.Matches(d)==true).Select(d=>catalogEntries[d.Id]);
+            Dictionary<string,Rename>? moves=null;
             foreach(var file in requested)
             {
                 stop.Token.ThrowIfCancellationRequested();
+                if(!catalog && !additions.ContainsKey(file.Name) && !Path.Exists(Path.Combine(Root,file.Name)) &&
+                    (moves??=FindRenamed()).ContainsKey(file.Name)) continue;
                 EnsurePlaceholder(file);
             }
         }
@@ -588,16 +622,24 @@ internal sealed partial class CloudFolder : IDisposable
         try
         {
             var result=new Dictionary<long,string>();
+            Dictionary<string,Rename>? moves=null;
             foreach(var entry in files.Values.Where(f=>ids.Contains(f.Doc.Id)))
             {
                 try
                 {
-                    using var parents=new Parents(Root,entry.Name);
-                    var state=CloudNative.Inspect(Path.Combine(Root,entry.Name));
-                    result[entry.Doc.Id]=entry.Pending!=null ? "Проверка" : !state.InSync ?
-                        "Изменён на ПК" : state.Offline ? "В Telegram" : "На устройстве";
+                    var name=entry.Name;
+                    using var original=Parents.Existing(Root,name);
+                    if(original==null || !File.Exists(Path.Combine(Root,name)))
+                        name=Locate(entry,moves??=FindRenamed()) ?? throw new IOException();
+                    using var parents=new Parents(Root,name);
+                    var state=CloudNative.Inspect(Path.Combine(Root,name));
+                    if((name!=entry.Name || state.Identity!=null) && !Matches(entry,state.Identity))
+                        throw new IOException();
+                    result[entry.Doc.Id]=entry.Pending!=null ? "Проверка" : RemoteOnly(entry,state) ?
+                        "В Telegram" : !state.InSync ? "Изменён на ПК" : "На устройстве";
                 }
-                catch(IOException) { result[entry.Doc.Id]="Не подтверждено"; }
+                catch(Exception e) when(e is IOException or UnauthorizedAccessException || e.Message==NameConflict)
+                { result[entry.Doc.Id]="Не подтверждено"; }
             }
             return result;
         }
@@ -646,7 +688,15 @@ internal sealed partial class CloudFolder : IDisposable
         catch(Exception ex) when(ex is IOException or UnauthorizedAccessException) { return true; }
     }
 
-    internal bool MayHaveOfflineFiles()=>MayHaveOfflineFiles(operations,Root,files.Keys);
+    internal bool MayHaveOfflineFiles()
+    {
+        IEnumerable<string> Paths()
+        {
+            foreach(var name in files.Keys) yield return name;
+            foreach(var move in FindRenamed().Values) yield return move.Current;
+        }
+        return MayHaveOfflineFiles(operations,Root,Paths());
+    }
 
     internal static bool MayHaveOfflineFiles(SemaphoreSlim gate,string root,IEnumerable<string> names)
     {
@@ -698,16 +748,17 @@ internal sealed partial class CloudFolder : IDisposable
         {
             FlushJournal();
             var candidates=new List<Entry>();
+            var moves=FindRenamed();
             foreach(var entry in files.Values)
             {
-                if(entry.Pending!=null) continue;
-                using var parents=Parents.Existing(Root,entry.Name);
+                if(entry.Pending!=null || Locate(entry,moves) is not {} name) continue;
+                using var parents=Parents.Existing(Root,name);
                 if(parents==null) continue;
-                var path=Path.Combine(Root,entry.Name);
+                var path=Path.Combine(Root,name);
                 if(!File.Exists(path)) continue;
                 var state=CloudNative.Inspect(path);
                 if(state.InSync && !state.Pinned && !state.Offline && state.Size>0 && state.Size==entry.Doc.Size && state.Identity==Key(entry.Doc))
-                    candidates.Add(entry);
+                    candidates.Add(entry with {Name=name});
             }
             return candidates.ToArray();
         }
@@ -715,16 +766,24 @@ internal sealed partial class CloudFolder : IDisposable
     }
 
     private bool paused;
-    private bool BulkEdits()
+    private bool BulkEdits(Dictionary<string,Rename> moves)
     {
         int edits=0;
         foreach(var entry in files.Values)
         {
             if(entry.Pending!=null) continue;
-            using var parents=Parents.Existing(Root,entry.Name);
+            string? name;
+            try { name=Locate(entry,moves); }
+            catch(InvalidOperationException e) when(e.Message==NameConflict) { continue; }
+            if(name==null) continue;
+            using var parents=Parents.Existing(Root,name);
             if(parents==null) continue;
-            var path=Path.Combine(Root,entry.Name);
-            if(File.Exists(path) && !CloudNative.Inspect(path).InSync && ++edits>=20) return true;
+            var path=Path.Combine(Root,name);
+            if(!File.Exists(path)) continue;
+            var state=CloudNative.Inspect(path);
+            if(state.InSync) continue;
+            if((state.Offline || name!=entry.Name) && !state.Modified && state.Size==entry.Doc.Size) continue;
+            if(++edits>=20) return true;
         }
         return false;
     }
@@ -742,7 +801,15 @@ internal sealed partial class CloudFolder : IDisposable
         {
             FlushJournal();
             if(automatic && (suspended || paused)) return 0;
-            if(automatic && files.Count>=20 && BulkEdits())
+            var moves=FindRenamed();
+            Dictionary<string,string>? originals=null;
+            Entry? LocalEntry(string path)
+            {
+                if(files.TryGetValue(path,out var entry)) return entry;
+                originals??=moves.Values.ToDictionary(m=>m.Current,m=>m.Original,StringComparer.OrdinalIgnoreCase);
+                return originals.TryGetValue(path,out var original) ? files[original] : null;
+            }
+            if(automatic && files.Count>=20 && BulkEdits(moves))
             {
                 paused=true;
                 throw new InvalidOperationException("Одновременно изменились 20 или больше файлов. Проверьте папку и запустите синхронизацию вручную.");
@@ -750,13 +817,13 @@ internal sealed partial class CloudFolder : IDisposable
             if(resend!=null)
             {
                 string name=resend.Choice.Relative;
-                if(files.GetValueOrDefault(name)?.Doc!=resend.Doc || resend.Doc==null && !SelectedFolder)
+                if(LocalEntry(name)?.Doc!=resend.Doc || resend.Doc==null && !SelectedFolder)
                     throw new InvalidOperationException("Файл изменился. Перед повтором проверьте историю версий.");
                 retry=[name];
             }
             if(!free && !automatic) paused=false;
             int completed=0;
-            bool missing=false;
+            Rename? blocked=null;
             Exception? failure=null;
             UnconfirmedUpload? unconfirmed=null;
             void Remember(UnconfirmedUpload issue)
@@ -764,23 +831,37 @@ internal sealed partial class CloudFolder : IDisposable
                 if(unconfirmed==null) unconfirmed=issue;
                 else unconfirmed.OtherFailures=true;
             }
-            var selected=retry?.Distinct(StringComparer.OrdinalIgnoreCase).Select(path=>files.GetValueOrDefault(path)).OfType<Entry>();
-            foreach(var entry in selected ?? confirmed ?? files.Values.ToArray())
+            var selected=retry?.Distinct(StringComparer.OrdinalIgnoreCase).Select(LocalEntry).OfType<Entry>().Distinct();
+            foreach(var item in selected ?? confirmed ?? files.Values.ToArray())
             {
                 if(automatic && suspended) return completed;
                 if(schedule!=null && !ReferenceEquals(schedule,freeing)) break;
+                var entry=confirmed==null ? item : LocalEntry(item.Name);
+                if(entry==null || confirmed!=null && (entry with {Name=item.Name})!=item) continue;
                 if(schedule!=null && !Candidate(entry.Doc.Name)) continue;
                 TransferJob.Current.Value?.Token.ThrowIfCancellationRequested();
-                if(confirmed!=null && files.GetValueOrDefault(entry.Name)!=entry) continue;
                 stop.Token.ThrowIfCancellationRequested();
-                var path=Path.Combine(Root,entry.Name);
+                string name=entry.Name;
                 try
                 {
-                    using var parents=Parents.Existing(Root,entry.Name);
-                    if(parents==null || !File.Exists(path)) { missing=true; continue; }
+                    if(Locate(entry,moves) is not {} actual)
+                    {
+                        blocked??=moves[entry.Name];
+                        continue;
+                    }
+                    name=actual;
+                    if(confirmed!=null && item.Name!=name) continue;
+                    bool moved=name!=entry.Name;
+                    if(resend!=null && resend.Choice.Relative!=name) throw new InvalidOperationException(LocalChanges);
+                    using var parents=Parents.Existing(Root,name);
+                    var path=Path.Combine(Root,name);
+                    if(parents==null || !File.Exists(path)) continue;
                     var state=CloudNative.Inspect(path);
-                    if(state.Identity!=null && state.Identity!=Key(entry.Doc) &&
-                        (entry.Pending==null || state.Identity!=Key(entry.Pending))) { missing=true; continue; }
+                    if((moved || state.Identity!=null) && !Matches(entry,state.Identity))
+                        throw new InvalidOperationException(NameConflict);
+                    // A rename alone clears Windows' in-sync flag. Do not fetch
+                    // an online-only file just to compare it to its own bytes.
+                    if(RemoteOnly(entry,state)) continue;
                     if(entry.Pending!=null || !state.InSync)
                     {
                         if(free) continue;
@@ -798,48 +879,44 @@ internal sealed partial class CloudFolder : IDisposable
                             throw new InvalidOperationException("Правки остались на диске. Проверьте размер и доступность файла.");
                         if(CloudNative.InUse(path,true))
                         {
-                            FileBusy?.Invoke(entry.Name,null,null);
+                            FileBusy?.Invoke(name,null,null);
                             continue;
                         }
-                        Transferring?.Invoke(entry.Name,entry.Pending==null);
+                        Transferring?.Invoke(name,entry.Pending==null);
                         // An older receipt can advance the base while leaving
                         // the current file dirty. Close the handle, then stage
                         // the latest bytes once against that verified base.
-                        if(await Upload(entry,path,resend?.Choice.Ticket))
-                            await Upload(files[entry.Name],path,null);
+                        if(await Upload(entry,name,resend?.Choice.Ticket,state.Identity!=null))
+                            await Upload(files[entry.Name],name,null,true);
                         delayed.Remove(entry.Name);
                         if(!free) completed++;
                     }
                     else if(free && !state.Offline && !state.Pinned && state.Size>0 && state.Size==entry.Doc.Size && state.Identity==Key(entry.Doc))
                     {
-                        Transferring?.Invoke(entry.Name,false);
-                        if(await Evict(entry,path,schedule)) completed++;
+                        Transferring?.Invoke(name,false);
+                        if(await Evict(entry,name,schedule)) completed++;
                     }
                 }
                 catch(IOException e) when(CloudNative.Busy(e) && !unsaved)
                 {
-                    FileBusy?.Invoke(entry.Name,free?entry:null,schedule);
+                    FileBusy?.Invoke(name,free?entry with {Name=name}:null,schedule);
                 }
                 catch(Exception e) when(!stop.IsCancellationRequested && e is not OperationCanceledException)
                 {
                     if(e is UnconfirmedUpload pending)
                     {
                         Defer(entry.Name);
-                        Remember(new(pending.Choice with {Relative=entry.Name},entry.Doc));
+                        Remember(new(pending.Choice with {Relative=name},entry.Doc));
                     }
                     else failure??=e;
                 }
             }
             if(SelectedFolder && !free && !(automatic && suspended) && resend?.Doc==null)
-            {
                 completed+=await ImportNew(retry,automatic,resend?.Choice,Remember);
-                if(retry==null)
-                {
-                    var found=missing ? FindRenamed() : null;
-                    bool changedName=renamed!=found;
-                    renamed=found;
-                    if(changedName && found!=null) RenameFound?.Invoke(found);
-                }
+            if(!free && retry==null && renamed!=blocked)
+            {
+                renamed=blocked;
+                if(blocked!=null) RenameFound?.Invoke(blocked);
             }
             if(unconfirmed!=null)
             {
@@ -866,8 +943,18 @@ internal sealed partial class CloudFolder : IDisposable
         return hash ?? throw new InvalidDataException();
     }
 
-    private async Task<bool> Upload(Entry entry,string path,string? resend)
+    private async Task<bool> Upload(Entry entry,string name,string? resend,bool wasPlaceholder)
     {
+        string path=Path.Combine(Root,name);
+        bool Source(string? identity)
+        {
+            if(identity!=null) return identity==Key(entry.Doc);
+            if(name!=entry.Name) return false;
+            // An atomic editor save can replace the original placeholder.
+            // If that identity still exists elsewhere, never attach the new
+            // occupant to a receipt for the document that moved.
+            return !wasPlaceholder || Locate(entry,FindRenamed())==name;
+        }
         bool earlier=false;
         CloudDoc? sent=entry.Pending;
         string? hash=entry.Snapshot;
@@ -881,7 +968,8 @@ internal sealed partial class CloudFolder : IDisposable
             using(var check=CloudNative.Exclusive(path))
             {
                 var state=CloudNative.Inspect(check.SafeFileHandle);
-                if(state.InSync || state.Identity!=null && state.Identity!=Key(entry.Doc)) return false;
+                if(!Source(state.Identity)) throw new IOException();
+                if(state.InSync) return false;
                 identical=hash!=null && state.Size==entry.Doc.Size && Hash(check)==hash;
             }
             // An editor can put back the original bytes during a timeout.
@@ -890,7 +978,8 @@ internal sealed partial class CloudFolder : IDisposable
             {
                 using var check=CloudNative.Exclusive(path);
                 var state=CloudNative.Inspect(check.SafeFileHandle);
-                if(state.InSync || state.Identity!=null && state.Identity!=Key(entry.Doc)) return false;
+                if(!Source(state.Identity)) throw new IOException();
+                if(state.InSync) return false;
                 if(state.Size==entry.Doc.Size && Hash(check)==hash)
                 {
                     Save(entry with{Snapshot=hash});
@@ -902,7 +991,7 @@ internal sealed partial class CloudFolder : IDisposable
             {
                 using var source=CloudNative.Exclusive(path);
                 var state=CloudNative.Inspect(source.SafeFileHandle);
-                if(state.InSync || state.Size>limit || state.Identity!=null && state.Identity!=Key(entry.Doc))
+                if(state.InSync || state.Size>limit || !Source(state.Identity))
                     throw new IOException();
                 await using var target=new FileStream(stage,FileMode.CreateNew,FileAccess.ReadWrite,FileShare.None,65536,true);
                 await source.CopyToAsync(target,stop.Token);
@@ -917,12 +1006,12 @@ internal sealed partial class CloudFolder : IDisposable
             // Do not resend a confirmed upload if read-back or marking fails.
             Save(entry with {Pending=sent,Snapshot=hash});
         }
-        Transferring?.Invoke(entry.Name,false);
+        Transferring?.Invoke(name,false);
         if(!earlier && hash!=await HashRemote(store,sent,stop.Token)) throw new InvalidDataException();
         stop.Token.ThrowIfCancellationRequested();
         using var local=CloudNative.Exclusive(path);
         var now=CloudNative.Inspect(local.SafeFileHandle);
-        if(now.Identity!=null && now.Identity!=Key(entry.Doc) && now.Identity!=Key(sent)) throw new IOException();
+        if(!Source(now.Identity) && now.Identity!=Key(sent)) throw new IOException();
         bool changedAgain=Hash(local)!=hash;
         if(!changedAgain)
             CloudNative.Mark(local.SafeFileHandle,Key(sent));
@@ -940,12 +1029,13 @@ internal sealed partial class CloudFolder : IDisposable
         return earlier && changedAgain;
     }
 
-    private async Task<bool> Evict(Entry entry,string path,Schedule? schedule)
+    private async Task<bool> Evict(Entry entry,string name,Schedule? schedule)
     {
+        string path=Path.Combine(Root,name);
         // Avoid downloading gigabytes for a file still open in an editor.
         if(CloudNative.InUse(path,true))
         {
-            FileBusy?.Invoke(entry.Name,entry,schedule);
+            FileBusy?.Invoke(name,entry with {Name=name},schedule);
             return false;
         }
         string hash=await HashRemote(store,entry.Doc,stop.Token);

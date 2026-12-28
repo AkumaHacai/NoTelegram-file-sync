@@ -76,16 +76,21 @@ public sealed partial class MainWindow
             await Until(()=>_question?.IsLoaded==true,"folder returns on activation");
             var prompt=_question!;
             prompt.UpdateLayout();
-            static Button? CloseControl(DependencyObject node)
+            static Button? DialogButton(DependencyObject node,string name)
             {
-                if(node is Button {Name:"CloseButton"} button) return button;
+                if(node is Button button && button.Name==name) return button;
                 for(int i=0;i<VisualTreeHelper.GetChildrenCount(node);i++)
-                    if(CloseControl(VisualTreeHelper.GetChild(node,i)) is {} result) return result;
+                    if(DialogButton(VisualTreeHelper.GetChild(node,i),name) is {} result) return result;
                 return null;
             }
-            if(CloseControl(prompt) is not {IsEnabled:true} close ||
-                FrameworkElementAutomationPeer.CreatePeerForElement(close)?.GetPattern(PatternInterface.Invoke)
-                    is not IInvokeProvider click) throw new InvalidDataException("Folder cancel unavailable");
+            static IInvokeProvider InvokeButton(ContentDialog dialog,string name)
+            {
+                if(DialogButton(dialog,name) is not {IsEnabled:true} control ||
+                    FrameworkElementAutomationPeer.CreatePeerForElement(control)?.GetPattern(PatternInterface.Invoke)
+                        is not IInvokeProvider click) throw new InvalidDataException("Dialog action unavailable: "+name);
+                return click;
+            }
+            var click=InvokeButton(prompt,"CloseButton");
             bool clicked=false;
             prompt.CloseButtonClick+=(_,_)=>clicked=true;
             // Deliver deactivation before ShowAsync returns, even with motion disabled.
@@ -196,6 +201,20 @@ public sealed partial class MainWindow
             Verify(_pendingTrees.Count==0 && !_trees.ContainsKey(scope),"no repeat on skip");
             TryResumeWaits();
             Verify(!_resuming && _question==null,"one decision per operation");
+            // Exercise the same native dialog used by cloud edits, sync and
+            // history. Only the result is observed. No upload is scheduled.
+            foreach(bool approve in new[]{false,true})
+            {
+                var resend=ResendDialog(target,"plans/Договор.docx");
+                Verify(resend.DefaultButton==ContentDialogButton.Close,"safe resend default");
+                var answer=resend.ShowAsync().AsTask();
+                await Until(()=>resend.IsLoaded,"resend dialog opened");
+                resend.UpdateLayout();
+                InvokeButton(resend,approve?"PrimaryButton":"CloseButton").Invoke();
+                var choice=await answer.WaitAsync(TimeSpan.FromSeconds(6));
+                Verify(choice==(approve?ContentDialogResult.Primary:ContentDialogResult.None),"resend action");
+            }
+            App.Record("Offline resend dialog: cancel and explicit approval invoked via Windows UI Automation");
         }
         finally
         {

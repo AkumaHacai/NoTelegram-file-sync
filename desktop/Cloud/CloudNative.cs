@@ -265,7 +265,7 @@ internal static class CloudNative
         Check(CfExecute(op,args));
     }
 
-    internal readonly record struct State(string? Identity,bool InSync,bool Offline,bool Pinned,long Size);
+    internal readonly record struct State(string? Identity,bool InSync,bool Offline,bool Pinned,long Size,bool Modified=false);
     internal static State Inspect(SafeFileHandle h)
     {
         byte[] info=new byte[52],tag=new byte[8];
@@ -277,11 +277,15 @@ internal static class CloudNative
         if((attributes&0x400)==0) return new(null,false,false,false,size);
         if((BitConverter.ToUInt32(tag,4)&0xffff0fff)!=0x9000001a) throw new IOException("Unexpected reparse point");
         var data=new byte[4096+64];
-        Check(CfGetPlaceholderInfo(h,0,data,data.Length,out int used));
-        int length=BitConverter.ToInt32(data,24);
-        if(length!=64 || used<28+length) throw new IOException("Unknown placeholder");
-        return new(Encoding.ASCII.GetString(data,28,length),BitConverter.ToInt32(data,4)==1,
-            (attributes&0x441000)!=0,BitConverter.ToInt32(data,0)==1,size);
+        // CF_PLACEHOLDER_STANDARD_INFO puts four 64-bit sizes before the
+        // basic fields. ModifiedDataSize distinguishes a write from a rename
+        // even when an editor restores the old timestamp and file length.
+        const int standard=1,modified=16,pinState=32,inSync=36,idLength=56,idStart=60;
+        Check(CfGetPlaceholderInfo(h,standard,data,data.Length,out int used));
+        int length=BitConverter.ToInt32(data,idLength);
+        if(length!=64 || used<idStart+length) throw new IOException("Unknown placeholder");
+        return new(Encoding.ASCII.GetString(data,idStart,length),BitConverter.ToInt32(data,inSync)==1,
+            (attributes&0x441000)!=0,BitConverter.ToInt32(data,pinState)==1,size,BitConverter.ToInt64(data,modified)!=0);
     }
 
     internal static State Inspect(string path)

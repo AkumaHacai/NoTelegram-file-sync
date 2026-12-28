@@ -484,9 +484,7 @@ public sealed partial class MainWindow
         {
             await Task.Run(async ()=>
             {
-                using var savedRoot=resume ? CloudNative.LockRoot(path) : null;
-                if(saved?.Identity is {} expected && CloudNative.RootIdentity(savedRoot!)!=expected)
-                    throw new InvalidOperationException("Папка была заменена. Подключите её заново.");
+                using var savedRoot=saved?.LockSavedRoot();
                 if(selected!=null)
                 {
                     current=new CloudFolder(path,PreferencesDirectory,scope,store,limit,StatusChanged,true,resume);

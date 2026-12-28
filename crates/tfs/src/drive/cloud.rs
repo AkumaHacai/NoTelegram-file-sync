@@ -268,6 +268,12 @@ pub(super) fn history(drive: &mut impl Drive, id: i64, version: &str) -> Result<
     Ok(json!({"ok":true,"files":files}))
 }
 
+#[derive(Debug)]
+pub(super) enum Restore {
+    Published(DriveFile),
+    Unconfirmed(String),
+}
+
 pub(super) fn restore_version(
     drive: &mut impl Drive,
     profile: &Path,
@@ -275,7 +281,8 @@ pub(super) fn restore_version(
     source: (i64, &str),
     folder: Option<&Path>,
     allow_restricted: bool,
-) -> Result<DriveFile> {
+    resend: Option<&str>,
+) -> Result<Restore> {
     let (current, rev) = checked(drive, head.0, head.1)?;
     let (old, prior) = checked(drive, source.0, source.1)?;
     ensure!(
@@ -305,15 +312,20 @@ pub(super) fn restore_version(
     let guard = files::checked_source(&stage)?;
     workspace.leases.insert(stage.clone(), lease);
     let account = drive.account();
-    let publish = || -> Result<DriveFile> {
+    let publish = || -> Result<Restore> {
         let history = versions(drive, &current, &rev)?;
-        ensure!(
-            history
-                .last_key_value()
-                .is_some_and(|(&id, _)| id == current.id)
-                && history.get(&old.id) == Some(&old),
-            "{CONFLICT}"
-        );
+        ensure!(history.get(&old.id) == Some(&old), "{CONFLICT}");
+        let (&latest, _) = history.last_key_value().context(CONFLICT)?;
+        // A lost response can leave our own receipt at the tip. Only submit
+        // can reconcile it against the durable intent and verified bytes.
+        // Once a newer message was seen, never authorize another send.
+        if latest != current.id {
+            let saved = Head::load(&head_path(&paths::resolve(profile)?, drive, rev.root))?;
+            ensure!(
+                saved.id == current.id && saved.intent.is_some(),
+                "{CONFLICT}"
+            );
+        }
         for item in [&old, &current] {
             let mut cursor = item;
             while let Some(previous) = revision(cursor, drive.chat()).filter(|r| r.parent != 0) {
@@ -326,7 +338,15 @@ pub(super) fn restore_version(
             }
         }
         tfs_telegram::transfer::check()?;
-        let (_, sent) = workspace.put(drive, profile, head.0, head.1, &stage)?;
+        let consent = if latest == current.id { resend } else { None };
+        let (response, sent) = workspace.submit(drive, profile, head.0, head.1, &stage, consent)?;
+        ensure!(response["earlier"] != true, "{CONFLICT}");
+        if let Some(ticket) = response["unconfirmed"].as_str() {
+            ensure!(latest == current.id, "{CONFLICT}");
+            return Ok(Restore::Unconfirmed(ticket.to_owned()));
+        }
+        let sent = sent.context(CHANGED)?;
+        ensure!(latest == current.id || latest == sent.id, "{CONFLICT}");
         // TDLib may still point to the upload source. Release it before
         // requesting an independent read-back from Telegram.
         drop(guard);
@@ -337,7 +357,7 @@ pub(super) fn restore_version(
                 && drive.info(sent.id)? == sent,
             "{CHANGED}"
         );
-        Ok(sent)
+        Ok(Restore::Published(sent))
     };
     sync::restore_version(folder, profile, account, &current, &stage, hash, publish)
 }
@@ -635,7 +655,8 @@ impl Workspace {
         Ok(result)
     }
 
-    pub(super) fn put(
+    #[cfg(test)]
+    fn put(
         &mut self,
         drive: &mut impl Drive,
         profile: &Path,

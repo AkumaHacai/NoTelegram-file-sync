@@ -1,8 +1,16 @@
 # NoTFS test results
 
-**28 December 2026 UTC / Windows 11** / [NoTFS 0.9.1](https://github.com/AkumaHacai/NoTelegram-file-sync/releases/tag/v0.9.1) / [Regular channel](https://github.com/AkumaHacai/NoTelegram-file-sync/releases/latest) / [Changes](../CHANGELOG.md). Use disposable files for a first test. Keep an independent backup and recovery keys outside the source folder.
+**28 December 2026 UTC / Windows 11** / [NoTFS 0.9.2](https://github.com/AkumaHacai/NoTelegram-file-sync/releases/tag/v0.9.2) / [Regular channel](https://github.com/AkumaHacai/NoTelegram-file-sync/releases/latest) / [Changes](../CHANGELOG.md). Use disposable files for a first test. Keep an independent backup and recovery keys outside the source folder.
 
 [Getting started](../README.md) / [Руководство для Windows](desktop.md) / [Проверки на русском](#что-проверяли) / [Release checklist](release.md)
+
+## 0.9.2 Windows checks
+
+The x64 suite covered 371 Rust tests, 51 adapter checks and 77 background checks. Disposable NTFS roots covered offline renames, old-name collisions, restart, busy files, version restore and eviction. A batch of 20 edits kept the original lengths and timestamps. NoTFS paused it before the first upload. Windows UI Automation invoked both Cancel and Send again in the offline test window.
+
+A separate test client used TG WS and a private Telegram group with one member. It interrupted one operation before upload and withheld the reply to another after delivery. Cloud and ordinary folder sync both checked the chat before retrying. An outdated confirmation could not send changed bytes. Restoring a version appended one message after approval or recovered the earlier delivery. All nine synthetic documents were downloaded, compared and removed. A new connection confirmed that no documents remained.
+
+The faults were injected in the test client. These checks do not simulate a physical power cut or guarantee that Telegram will never deliver a message after a retry.
 
 ## 0.9.1 Windows checks
 
@@ -231,6 +239,8 @@ dotnet run --project desktop/tests/AdapterSmoke.csproj -c Release -- --database-
 ```
 
 ## Что проверяли
+
+**[Версия 0.9.2](#092-windows-checks).** В закрытой группе через TG WS проверены переименование, отмена правки, повтор отправки и восстановление версии. Тестовый клиент прерывал отправку до передачи данных или пропускал ответ после доставки. Все девять тестовых документов сверены и удалены. В Windows проверены обе кнопки повтора и возврат папки по прежнему пути. Физическое отключение диска и питания не проводилось.
 
 **[Версия 0.9.1](#091-windows-checks).** На Windows 11 x64 прошли 369 тестов Rust. Отправки с потерей ответа и повторную правку проверяли на имитации Telegram. На временных папках NTFS проверили чтение через Проводник после отключения сети в тестовом провайдере, повторное подключение, переименование и повтор для занятого файла. В тестах ярлыков проверили блокировку, отключение диска и замену папки.
 

@@ -10,6 +10,18 @@ internal sealed class CloudBindings(string directory,bool test)
 {
     internal sealed record Binding(string Profile,long Chat,string Root,bool Selected,Binding[]? Others=null,int FreeMinutes=0,string? Identity=null)
     {
+        internal Microsoft.Win32.SafeHandles.SafeFileHandle LockSavedRoot()
+        {
+            var pin=CloudNative.LockRoot(Root);
+            try
+            {
+                if(Identity!=null && CloudNative.RootIdentity(pin)!=Identity)
+                    throw new InvalidOperationException("Папка была заменена. Подключите её заново.");
+                return pin;
+            }
+            catch { pin.Dispose(); throw; }
+        }
+
         internal IEnumerable<Binding> All()
         {
             yield return this with {Others=null};

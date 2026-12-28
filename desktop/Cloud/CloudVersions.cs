@@ -7,9 +7,8 @@ internal sealed partial class CloudFolder
 
     // Persist both identities before switching the placeholder. A restart can
     // then recover whichever identity Windows actually committed.
-    private void Advance(Entry entry,CloudDoc next,bool offlineOnly)
+    private void Advance(Entry entry,CloudDoc next,bool offlineOnly,string path)
     {
-        var path=Path.Combine(Root,entry.Name);
         Save(entry with {Advancing=next});
         identities[Key(next)]=next;
         try { CloudNative.Advance(path,Key(entry.Doc),Key(next),next,offlineOnly); }
@@ -29,7 +28,7 @@ internal sealed partial class CloudFolder
         if(!File.Exists(path)) return false;
         var state=CloudNative.Inspect(path);
         if(!state.Offline || state.Pinned || !state.InSync || state.Identity!=Key(entry.Doc)) return false;
-        Advance(entry,next,true);
+        Advance(entry,next,true,path);
         return true;
     }
 
@@ -49,8 +48,9 @@ internal sealed partial class CloudFolder
                 return await publish();
             }
             if(!entry.Doc.Matches(doc) || entry.Pending!=null) throw new InvalidOperationException(LocalChanges);
-            using var parents=new Parents(Root,entry.Name);
-            var path=Path.Combine(Root,entry.Name);
+            var name=Locate(entry,FindRenamed()) ?? throw new InvalidOperationException(LocalChanges);
+            using var parents=new Parents(Root,name);
+            var path=Path.Combine(Root,name);
             var state=CloudNative.Inspect(path);
             if(state.Identity!=Key(entry.Doc) || !state.InSync || state.Size!=doc.Size)
                 throw new InvalidOperationException(LocalChanges);
@@ -59,14 +59,15 @@ internal sealed partial class CloudFolder
             {
                 var expected=entry.Snapshot ?? await HashRemote(store,entry.Doc,stop.Token);
                 using var local=CloudNative.Exclusive(path);
-                if(Hash(local)!=expected) throw new InvalidOperationException(LocalChanges);
+                if(CloudNative.Inspect(local.SafeFileHandle).Identity!=Key(entry.Doc) || Hash(local)!=expected)
+                    throw new InvalidOperationException(LocalChanges);
             }
             stop.Token.ThrowIfCancellationRequested();
             var sent=await publish();
             var next=sent.CatalogDocument;
             if(next?.Valid!=true || next.Parent!=head.Id || next.Root!=head.Root || next.Name!=head.Name)
                 throw new InvalidDataException();
-            try { Advance(entry,next,state.Offline); }
+            try { Advance(entry,next,state.Offline,path); }
             catch(IOException ex) { throw new InvalidOperationException(ChangedAfterRestore,ex); }
             if(!state.Offline) await connection.Hydrate(path,Key(next),next.Size,null);
             return sent;

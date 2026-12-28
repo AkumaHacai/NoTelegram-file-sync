@@ -482,17 +482,22 @@ fn restore_requires_unchanged_local_bytes_and_advances_sync_index() -> Result<()
     );
     assert_eq!(fs::read(&local)?, b"unsaved");
     fs::write(&local, b"current")?;
+    let waiting = restore_version(Some(&root), &profile, 41, &current, &stage, hash, || {
+        Ok(Restore::Unconfirmed("consent".into()))
+    })?;
+    assert!(matches!(waiting, Restore::Unconfirmed(_)));
+    assert_eq!(fs::read(&local)?, b"current");
     assert!(
         restore_version(Some(&root), &profile, 41, &current, &stage, hash, || {
             fs::write(&local, b"racing editor")?;
-            Ok(sent.clone())
+            Ok(Restore::Published(sent.clone()))
         })
         .is_err()
     );
     assert_eq!(fs::read(&local)?, b"racing editor");
     fs::write(&local, b"current")?;
     restore_version(Some(&root), &profile, 41, &current, &stage, hash, || {
-        Ok(sent.clone())
+        Ok(Restore::Published(sent.clone()))
     })?;
     assert_eq!(fs::read(&local)?, b"old");
     drive.messages.push((sent, b"old".to_vec()));

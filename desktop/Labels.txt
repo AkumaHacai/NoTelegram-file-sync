@@ -16,13 +16,10 @@ NoTFS использует Telegram API и получает доступ к ва
 Запомнить API ID и API Hash для этого пользователя Windows|Remember API ID and API Hash for this Windows user|ذخیرهٔ API ID و API Hash برای این کاربر ویندوز|为当前 Windows 用户保存 API ID 和 API Hash
 Забыть сохранённые параметры|Forget saved settings|حذف تنظیمات ذخیره‌شده|清除已保存的设置
 Использовать тестовую сеть Telegram|Use Telegram’s test network|استفاده از شبکهٔ آزمایشی تلگرام|使用 Telegram 测试网络
-Добавить в Проводник|Add to File Explorer|افزودن به فایل اکسپلورر|添加到文件资源管理器
 Продолжить вход|Continue login|ادامهٔ ورود|继续登录
 Вход в Telegram|Telegram login|ورود به تلگرام|登录 Telegram
 QR-код для входа в Telegram|Telegram login QR code|کد QR ورود به تلگرام|Telegram 登录二维码
 На телефоне откройте настройки Telegram. В разделе «Устройства» нажмите «Подключить устройство». Не показывайте QR-код другим.|Open Telegram settings on your phone. Under Devices, tap Link Desktop Device. Keep your QR code private.|در گوشی، تنظیمات تلگرام را باز کنید. در بخش «دستگاه‌ها» روی «اتصال دستگاه» بزنید. کد QR را به کسی نشان ندهید.|在手机上打开 Telegram 设置。在“设备”中点击“连接桌面设备”。请勿向他人展示二维码。
-Пароль двухэтапной проверки Telegram|Telegram two-step verification password|رمز عبور تأیید دومرحله‌ای تلگرام|Telegram 两步验证密码
-Подтвердить|Confirm|تأیید|确认
 Отменить вход|Cancel login|لغو ورود|取消登录
 Файлы|Files|فایل‌ها|文件
 Чат|Chat|گفتگو|聊天
@@ -38,10 +35,7 @@ QR-код для входа в Telegram|Telegram login QR code|کد QR ورود 
 Синхронизация папки|Folder sync|همگام‌سازی پوشه|文件夹同步
 Папка|Folder|پوشه|文件夹
 Имя файла|File name|نام فایل|文件名
-Дата загрузки|Upload date|تاریخ بارگذاری|上传日期
 Размер|Size|اندازه|大小
 Документы чата|Chat documents|اسناد گفتگو|聊天文档
-Показать ещё|Show more|نمایش بیشتر|显示更多
 Правки копии не синхронизируются|Temporary copy. Edits won’t sync.|نسخهٔ موقت است. تغییرات همگام نمی‌شوند.|临时副本。修改不会同步。
-Сохранить в папку…|Save to folder…|ذخیره در پوشه…|保存到文件夹…
 Открыть|Open|باز کردن|打开

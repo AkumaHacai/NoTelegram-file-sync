@@ -1,5 +1,12 @@
 # NoTFS changes
 
+## 0.9.2 for Windows 11
+
+- Cloud edits follow a renamed or moved Windows placeholder inside the same folder. Telegram keeps the original filename and version history. A rename alone sends nothing. Refreshing the folder no longer recreates an online-only file at its old path.
+- When the old name is occupied by another document, the upload stops and both local files are preserved. The bulk edit check covers moved files even if an editor keeps the old size and date.
+- Retrying a version restore checks Telegram for the previous delivery. An unconfirmed upload requires approval for one retry. Check the chat first because a delayed delivery can still create a duplicate.
+- The installer tests keep checking upgrades from earlier previews across consecutive patch releases.
+
 ## 0.9.1 for Windows 11
 
 - Cloud mode recovers the previous upload after a lost reply or a shutdown between the Telegram acknowledgement and the local update. The next edit builds on the verified version. A leftover lock file no longer blocks all cloud folders.

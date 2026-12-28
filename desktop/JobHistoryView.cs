@@ -18,8 +18,6 @@ public sealed partial class MainWindow
         JobStatus.Running=>"Выполняется",_=>"Ошибка"
     });
 
-    private static string LastResult(JobRun run)=>T("Последний запуск в {0}. {1}",JobTime(run.Started),JobStatusText(run.Status));
-
     private static string ReasonText(JobReason reason)=>T(reason switch
     {
         JobReason.None=>"",

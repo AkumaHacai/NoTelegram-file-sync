@@ -156,6 +156,7 @@ enum Request {
         folder: Option<PathBuf>,
         #[serde(default)]
         allow_restricted: bool,
+        resend: Option<String>,
     },
     CloudGet {
         chat: i64,
@@ -565,16 +566,23 @@ impl Library {
                 previous,
                 folder,
                 allow_restricted,
+                resend,
                 ..
             } => {
-                let file = cloud::restore_version(
+                let file = match cloud::restore_version(
                     session,
                     profile.path(),
                     (id, &version),
                     (source, &previous),
                     folder.as_deref(),
                     allow_restricted,
-                )?;
+                    resend.as_deref(),
+                )? {
+                    cloud::Restore::Published(file) => file,
+                    cloud::Restore::Unconfirmed(ticket) => {
+                        return Ok(json!({"ok":true, "unconfirmed":ticket}));
+                    }
+                };
                 let response = json!({"ok":true,"file":listed_file(session,&file)});
                 self.seen.insert(file.id, file);
                 Ok(response)

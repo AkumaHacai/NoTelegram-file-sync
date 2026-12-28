@@ -599,45 +599,148 @@ internal sealed class ProviderTest(string temp) : ICloudStore
         }
     }
 
+    // FileMode.Create may replace the placeholder with an ordinary file.
+    // These edits retain the Windows identity after a move.
+    private static void EditInPlace(string path,string text)
+    {
+        var before=CloudNative.Inspect(path).Identity;
+        using(var edit=File.Open(path,FileMode.Open,FileAccess.Write,FileShare.None))
+        {
+            edit.SetLength(0);
+            edit.Write(System.Text.Encoding.UTF8.GetBytes(text));
+        }
+        if(before==null || CloudNative.Inspect(path).Identity!=before)
+            throw new Exception("in-place edit lost its Windows placeholder");
+    }
+
     private static async Task RenamedEdit()
     {
-        var temp=Directory.CreateTempSubdirectory("tfs-rename-edit-");
-        var root=temp.CreateSubdirectory("root").FullName;
-        var fake=new ProviderTest(temp.FullName);
-        string file=Path.Combine(Directory.CreateDirectory(Path.Combine(root,fake.parent)).FullName,fake.head.Name);
-        string moved=Path.Combine(root,"changed.txt");
-        File.WriteAllBytes(file,fake.content);
-        try
+        foreach(bool selected in new[]{false,true})
         {
-            using var folder=new CloudFolder(root,temp.FullName,"rename-edit",fake,1000,Console.WriteLine,true);
-            await folder.Scan();
-            if(await File.ReadAllTextAsync(file)!="hello") throw new Exception("missing selected file");
-            var notifications=new List<CloudFolder.Rename>();
-            folder.RenameFound+=notifications.Add;
-            File.Move(file,moved);
-            // FileMode.Create can replace a placeholder with an ordinary
-            // file. The regression is the in-place editor retaining its id.
-            var identity=CloudNative.Inspect(moved).Identity;
-            using(var edit=File.Open(moved,FileMode.Open,FileAccess.Write,FileShare.None)) edit.Write("updated"u8);
-            if(identity==null || CloudNative.Inspect(moved).Identity!=identity)
-                throw new Exception("in-place edit lost its Windows placeholder");
-            await folder.Scan();
-            await folder.Scan();
-            if(notifications.Single()!=new CloudFolder.Rename("changed.txt","nested/"+fake.head.Name) ||
-                folder.Renamed==null || fake.uploads!=0 || fake.imports!=1 || File.ReadAllText(moved)!="updated")
-                throw new Exception("edited placeholder silently ignored or imported under new name");
-            File.Move(moved,file);
-            await folder.Scan();
-            if(folder.Renamed!=null || fake.uploads!=1 || File.ReadAllText(file)!="updated" ||
-                !CloudNative.Inspect(file).InSync) throw new Exception("edit did not resume under its approved path");
-            await folder.StopAsync();
-            Console.WriteLine("Passed: renamed hydrated edit warns once, preserves local bytes and resumes under the approved name.");
+            var temp=Directory.CreateTempSubdirectory("tfs-rename-edit-");
+            var root=temp.CreateSubdirectory("root").FullName;
+            var fake=new ProviderTest(temp.FullName);
+            string original=fake.head.Name;
+            string file=selected?Path.Combine(Directory.CreateDirectory(Path.Combine(root,fake.parent)).FullName,original)
+                :Path.Combine(root,original);
+            string moved=Path.Combine(root,"changed.txt");
+            if(selected) File.WriteAllBytes(file,fake.content);
+            try
+            {
+                using(var folder=new CloudFolder(root,temp.FullName,"rename-edit",fake,1000,Console.WriteLine,selected))
+                {
+                    if(selected) await folder.Scan(); else await folder.Refresh();
+                    int reads=fake.downloads;
+                    File.Move(file,moved);
+                    await folder.Scan();
+                    await folder.Refresh();
+                    if(fake.downloads!=reads || fake.uploads!=0 || File.Exists(file) || !CloudNative.Inspect(moved).Offline ||
+                        (await folder.PreviewReturn()).Remote.Single(e=>e.Doc.Root==2).Name!="changed.txt")
+                        throw new Exception("offline rename fetched bytes or recreated the old path");
+                    if(await File.ReadAllTextAsync(moved)!="hello") throw new Exception("missing moved file");
+                    await folder.Scan();
+                    if(fake.uploads!=0) throw new Exception("rename alone sent a version");
+                    EditInPlace(moved,"updated");
+                    File.SetLastWriteTimeUtc(moved,DateTime.UtcNow.AddMinutes(-1));
+                    await folder.Scan(automatic:true);
+                    await folder.Scan();
+                    await folder.Refresh();
+                    if(folder.Renamed!=null || fake.uploads!=1 || fake.imports!=(selected?1:0) ||
+                        fake.head.Name!=original || fake.head.Parent!=2 || fake.head.Root!=2 ||
+                        !fake.content.SequenceEqual("updated"u8.ToArray()) || !CloudNative.Inspect(moved).InSync ||
+                        File.Exists(file) || File.ReadAllText(moved)!="updated")
+                        throw new Exception("edited placeholder did not advance under its original name");
+                    await folder.StopAsync();
+                }
+                using var again=new CloudFolder(root,temp.FullName,"rename-edit",fake,1000,Console.WriteLine,selected,true);
+                await again.Refresh();
+                EditInPlace(moved,"another");
+                File.WriteAllText(file,"unrelated");
+                try { await again.Scan(); throw new Exception("ignored collision after rename"); }
+                catch(InvalidOperationException e) when(e.Message.Contains("Конфликт имён")) {}
+                if(fake.uploads!=1 || File.ReadAllText(file)!="unrelated" || File.ReadAllText(moved)!="another" ||
+                    CloudNative.Inspect(moved).InSync) throw new Exception("collision overwrote the document");
+                File.Delete(file);
+                fake.pendingTicket=new string('a',64);
+                UnconfirmedUpload consent;
+                try { await again.Scan(); throw new Exception("missing approval for moved file"); }
+                catch(UnconfirmedUpload pending) { consent=pending; }
+                if(consent.Choice.Relative!="changed.txt" || consent.Doc!=fake.head) throw new Exception("wrong moved file consent");
+                await again.Scan(resend:consent);
+                if(fake.uploads!=2 || !fake.content.SequenceEqual("another"u8.ToArray()) ||
+                    !CloudNative.Inspect(moved).InSync) throw new Exception("moved edit did not resume after restart");
+                var busy=new List<string>();
+                again.FileBusy+=(name,_,_)=>busy.Add(name);
+                EditInPlace(moved,"busy");
+                File.SetLastWriteTimeUtc(moved,DateTime.UtcNow.AddMinutes(-1));
+                using(var editor=File.Open(moved,FileMode.Open,FileAccess.ReadWrite,FileShare.None))
+                    if(await again.Scan()!=0 || busy.Single()!="changed.txt") throw new Exception("wrong busy path");
+                await again.Scan(automatic:true,retry:[busy[0]]);
+                if(fake.uploads!=3 || !fake.content.SequenceEqual("busy"u8.ToArray()))
+                    throw new Exception("moved busy file not retried");
+                var check=await again.PreviewEviction();
+                if(check.Single().Name!="changed.txt" || await again.Scan(true,check)!=1 ||
+                    !CloudNative.Inspect(moved).Offline || !again.MayHaveOfflineFiles() ||
+                    again.States([fake.head.Id])?[fake.head.Id]!="В Telegram" || await File.ReadAllTextAsync(moved)!="busy")
+                    throw new Exception("eviction or status used old path");
+                DriveFile Current()=>new(fake.head.Id,original,fake.head.Size,fake.head.Date,true)
+                    {Version=fake.head.Version,Root=fake.head.Root,Parent=fake.head.Parent,Digest=fake.head.Digest};
+                try
+                {
+                    await again.RestoreVersion(Current(),()=>throw new UnconfirmedUpload(new(original,new string('d',64))));
+                    throw new Exception("unconfirmed restore updated the placeholder");
+                }
+                catch(UnconfirmedUpload) {}
+                if(File.ReadAllText(moved)!="busy" || !CloudNative.Inspect(moved).InSync)
+                    throw new Exception("unconfirmed receipt changed local bytes");
+                await again.RestoreVersion(Current(),()=>
+                {
+                    fake.content="restored"u8.ToArray();
+                    fake.head=fake.head with{Id=fake.head.Id+1,Parent=fake.head.Id,Size=fake.content.Length,
+                        Version="restored",Digest=new string('d',64)};
+                    return Task.FromResult(Current());
+                });
+                await again.Refresh();
+                if(File.ReadAllText(moved)!="restored" || File.Exists(file)) throw new Exception("history used old path");
+                string temporary=moved+".bak";
+                File.Move(moved,temporary);
+                EditInPlace(temporary,"temporary");
+                await again.Scan();
+                await again.Refresh();
+                if(fake.uploads!=3 || File.Exists(file) || CloudNative.Inspect(temporary).InSync)
+                    throw new Exception("temporary editor file sent or original recreated");
+                File.Move(temporary,file);
+                await again.Scan();
+                if(again.Renamed!=null || fake.uploads!=4 || File.ReadAllText(file)!="temporary" ||
+                    !CloudNative.Inspect(file).InSync) throw new Exception("edit did not resume under its approved path");
+                // The editor moves the actual document while Telegram is
+                // accepting a version. The old path now belongs to a stranger.
+                EditInPlace(file,"during-send");
+                fake.afterSend=()=>
+                {
+                    File.Move(file,moved);
+                    File.WriteAllText(file,"unrelated");
+                    return Task.CompletedTask;
+                };
+                try { await again.Scan(); throw new Exception("old path adopted after send"); }
+                catch(InvalidOperationException e) when(e.Message.Contains("Конфликт имён")) {}
+                finally { fake.afterSend=null; }
+                if(fake.uploads!=5 || CloudNative.Inspect(file).Identity!=null ||
+                    File.ReadAllText(file)!="unrelated" || File.ReadAllText(moved)!="during-send")
+                    throw new Exception("mid-send replacement inherited the placeholder");
+                File.Delete(file);
+                await again.Scan();
+                if(fake.uploads!=5 || !CloudNative.Inspect(moved).InSync || File.Exists(file))
+                    throw new Exception("receipt did not follow the moved file");
+                await again.StopAsync();
+            }
+            finally
+            {
+                if(CloudNative.Owns(root,"rename-edit")==true) CloudNative.Check(CloudNative.CfUnregisterSyncRoot(root));
+                temp.Delete(true);
+            }
         }
-        finally
-        {
-            if(CloudNative.Owns(root,"rename-edit")==true) CloudNative.Check(CloudNative.CfUnregisterSyncRoot(root));
-            temp.Delete(true);
-        }
+        Console.WriteLine("Passed: flat and selected cloud rename, offline refresh, old-name history, collision, restart, retry and temporary files.");
     }
 
     private static async Task RenameAndDetach()
@@ -670,10 +773,14 @@ internal sealed class ProviderTest(string temp) : ICloudStore
                     await resume.StopAsync();
                 }
                 using var again=new CloudFolder(root,temp.FullName,"rename",fake,1000,Console.WriteLine,true,true);
+                int reads=fake.downloads;
                 File.Move(file,moved);
                 await again.Scan();
                 if((await again.PreviewReturn()).Remote.Single().Name!="other.txt") throw new Exception("rename missed");
                 if(undo) { File.Move(moved,file); await again.Scan(); }
+                if(fake.downloads!=reads || !again.MayHaveOfflineFiles() ||
+                    again.States([entry.Doc.Id])?[entry.Doc.Id]!="В Telegram")
+                    throw new Exception("rename or undo fetched bytes or reported a local edit");
                 var plan=await again.PreviewReturn();
                 await again.ReturnAndPause(plan,(_,_)=>{},()=>Task.CompletedTask);
                 await again.StopAsync();
@@ -704,12 +811,30 @@ internal sealed class ProviderTest(string temp) : ICloudStore
         File.WriteAllText(Path.Combine(temp.FullName,"cloud-bulk.json"),JsonSerializer.Serialize(entries));
         try
         {
-            using var provider=new CloudFolder(root,temp.FullName,"bulk",fake,1000,Console.WriteLine);
-            foreach(var entry in entries) File.WriteAllText(Path.Combine(root,entry.Name),"changed");
-            try { await provider.Scan(automatic:true); throw new Exception("no bulk warning"); }
-            catch(InvalidOperationException e) when(e.Message.Contains("20")) {}
-            if(await provider.Scan(automatic:true)!=0 || fake.uploads!=0) throw new Exception("bulk pause ignored");
-            Console.WriteLine("Passed: cloud bulk edits pause before any transfer.");
+            foreach(bool move in new[]{false,true})
+            {
+                using var provider=new CloudFolder(root,temp.FullName,"bulk",fake,1000,Console.WriteLine,resume:move);
+                foreach(var entry in entries)
+                {
+                    var path=Path.Combine(root,entry.Name);
+                    if(!move){ File.WriteAllText(path,"changed"); continue; }
+                    File.WriteAllText(path,"hello");
+                    var doc=entry.Doc;
+                    var id=FormattableString.Invariant($"tfs1/bulk/{doc.Root}/{doc.Id}/{doc.Version}");
+                    using(var file=CloudNative.Exclusive(path))
+                        CloudNative.Mark(file.SafeFileHandle,Convert.ToHexString(SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(id))));
+                    string moved=Path.Combine(root,"moved-"+entry.Name);
+                    File.Move(path,moved);
+                    // Same length, deliberately backdated by an editor.
+                    EditInPlace(moved,"other");
+                    File.SetLastWriteTimeUtc(moved,DateTimeOffset.FromUnixTimeSeconds(doc.Date).UtcDateTime);
+                }
+                try { await provider.Scan(automatic:true); throw new Exception("no bulk warning"); }
+                catch(InvalidOperationException e) when(e.Message.Contains("20")) {}
+                if(await provider.Scan(automatic:true)!=0 || fake.uploads!=0) throw new Exception("bulk pause ignored");
+                await provider.StopAsync();
+            }
+            Console.WriteLine("Passed: cloud bulk edits pause before any transfer, including moved placeholders.");
         }
         finally { CloudNative.Check(CloudNative.CfUnregisterSyncRoot(root)); temp.Delete(true); }
     }

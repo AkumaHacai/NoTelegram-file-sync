@@ -1,6 +1,6 @@
 //! A confirmed folder publishes ordinary documents. Only our own tagged messages
 //! in Saved Messages are eligible for automatic downloads. No mirrored deletions.
-use super::files;
+use super::{cloud::Restore, files};
 use crate::paths;
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
@@ -822,8 +822,8 @@ pub(super) fn restore_version(
     current: &DriveFile,
     stage: &Path,
     hash: blake3::Hash,
-    publish: impl FnOnce() -> Result<DriveFile>,
-) -> Result<DriveFile> {
+    publish: impl FnOnce() -> Result<Restore>,
+) -> Result<Restore> {
     const LOCAL: &str = "Сначала синхронизируйте файл. Правки на компьютере сохранены.";
     let Some(folder) = folder else {
         return publish();
@@ -884,7 +884,10 @@ pub(super) fn restore_version(
         "{LOCAL}"
     );
     let guard = files::checked_source(&replacement)?;
-    let sent = publish()?;
+    let result = publish()?;
+    let Restore::Published(sent) = &result else {
+        return Ok(result);
+    };
     let changed = "Версия сохранена в Telegram. Файл на компьютере изменился. Проверьте папку.";
     drop(unchanged(&dest).context(changed)?);
     // Retain a racing editor save even if it replaced the path just after
@@ -905,7 +908,7 @@ pub(super) fn restore_version(
     fs::remove_file(original)?;
     drop(pin_staging);
     fs::remove_dir(saved)?;
-    Ok(sent)
+    Ok(result)
 }
 
 // Only idempotent reads may be repeated. Never reissue sendMessage here.
