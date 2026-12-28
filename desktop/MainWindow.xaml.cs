@@ -187,6 +187,8 @@ public sealed partial class MainWindow : Window
             LanguagePicker.IsEnabled = true;
             _dialogReady?.TrySetResult();
             _dialogReady=null;
+            if(_pendingPath!=null && !_processingPath && _explorerReady && !_quitting)
+                DispatcherQueue.TryEnqueue(()=>_=ProcessPending());
         }
     }
 

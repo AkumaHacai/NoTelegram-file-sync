@@ -17,6 +17,7 @@ public sealed partial class MainWindow
     private bool DestinationActive => _targets.Any(t => t.Id == _destination.Id);
     private const string AccessChanged = "Доступ к чату изменился. Выберите другой чат или Избранное.";
     private ExplorerRequest? _pendingPath;
+    private bool _processingPath;
     private readonly Dictionary<long,string> _folders=[];
     private string? _folder=>_folders.GetValueOrDefault(_destination.Id);
     private DispatcherQueueTimer? _syncTimer;
@@ -219,7 +220,8 @@ public sealed partial class MainWindow
         Activate();
         if(!App.Smoke) TrayHost.SetForegroundWindow(WinRT.Interop.WindowNative.GetWindowHandle(this));
         if(request==ExplorerRequest.Show) return;
-        if(_pendingPath!=null || _busy) { Notify("Дождитесь окончания операции.",InfoBarSeverity.Warning); return; }
+        if(_pendingPath==request) return;
+        if(_pendingPath!=null) { Notify("Дождитесь окончания операции.",InfoBarSeverity.Warning); return; }
         _pendingPath=request;
         if(_session==null) Notify(DriveLink.IsLink(request.Path) ? "Войдите, чтобы перейти к файлам." : "Войдите в Telegram и подтвердите выбор из Проводника.",InfoBarSeverity.Informational);
         else _=ProcessPending();
@@ -227,8 +229,16 @@ public sealed partial class MainWindow
 
     private async Task ProcessPending()
     {
-        if(_session==null || _pendingPath is not {} request || _busy) return;
-        _pendingPath=null;
+        if(_session==null || _pendingPath is not {} request || _busy || _processingPath || !_explorerReady || _quitting) return;
+        // Keep the command claimed while showing its confirmation. An identical
+        // second launch must not queue another dialog during reconnect.
+        _processingPath=true;
+        try { await ProcessExplorerRequest(request); }
+        finally { _pendingPath=null; _processingPath=false; }
+    }
+
+    private async Task ProcessExplorerRequest(ExplorerRequest request)
+    {
         long? manage=null;
         await Run("Проверяем выбранные файлы…",async ()=>
         {

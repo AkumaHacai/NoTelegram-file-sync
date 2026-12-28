@@ -94,7 +94,7 @@ public sealed partial class MainWindow
                 _=>"Прошлая попытка не завершилась."
             })));
         if(run.Due is {} due && run.Started-due>=TimeSpan.FromMinutes(1))
-            panel.Children.Add(Note(T("Плановое время — {0}",JobTime(due))));
+            panel.Children.Add(Note(T("Задание запущено с задержкой. Плановое время — {0}",JobTime(due))));
         if(run.Finished is {} finished && run.Status!=JobStatus.Interrupted)
             panel.Children.Add(Note(T("Завершено в {0}",JobTime(finished))));
         if(run.Reason!=JobReason.None) panel.Children.Add(Note(ReasonText(run.Reason),true));

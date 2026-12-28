@@ -33,6 +33,9 @@ public sealed partial class MainWindow
             if(_background && !_tray.Show(true)) _background=false;
         }
         catch { _background=false; }
+        var queue=DispatcherQueue;
+        void Availability(object? sender,NetworkAvailabilityEventArgs args)=>queue.TryEnqueue(()=>Wake(true));
+        void AddressChanged(object? sender,EventArgs args)=>queue.TryEnqueue(()=>Wake(true));
         if(!synthetic)
         {
             NetworkChange.NetworkAvailabilityChanged+=Availability;
@@ -87,13 +90,14 @@ public sealed partial class MainWindow
     private TransferJob? _lastFailure;
     private void RefreshTray()
     {
+        if(_tray?.Visible!=true) return;
         var failure=_transfers.Jobs.LastOrDefault(j=>j.State==TransferState.Failed);
         if(failure!=null && failure!=_lastFailure)
         {
             _lastFailure=failure;
             _trayError=failure.Detail;
         }
-        _tray?.Update(string.Join("\n",TrayLines()));
+        _tray.Update(string.Join("\n",TrayLines()));
     }
 
     private async void TrayCommand(int action)
@@ -123,9 +127,6 @@ public sealed partial class MainWindow
         try { return NetworkInterface.GetIsNetworkAvailable(); }
         catch(NetworkInformationException) { return true; }
     }
-    private void Availability(object? sender,NetworkAvailabilityEventArgs args)=>
-        DispatcherQueue.TryEnqueue(()=>Wake(true));
-    private void AddressChanged(object? sender,EventArgs args)=>DispatcherQueue.TryEnqueue(()=>Wake(true));
 
     // Power and network changes often arrive in bursts. Reconcile once, using
     // current wall time and the existing per-folder journal and scheduler.
@@ -193,6 +194,7 @@ public sealed partial class MainWindow
                 if(transfers) panel.Children.Add(Note(T("Передачи остановятся. Разовые операции придётся запустить заново.")));
                 if(cloud) panel.Children.Add(Note(T("Файлы из облака можно будет открыть после запуска NoTFS.")));
                 var dialog=FolderDialog("Выйти из NoTFS?",panel,"Выйти");
+                if(Locale.Current!=0) dialog.PrimaryButtonText=T("Полностью выйти");
                 dialog.DefaultButton=ContentDialogButton.Close;
                 if(await dialog.ShowAsync()!=ContentDialogResult.Primary)
                 {

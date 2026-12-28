@@ -85,10 +85,18 @@ public sealed partial class MainWindow
             start.ArgumentList.Add("--smoke-test");
             start.ArgumentList.Add("--forward-fixture");
             start.ArgumentList.Add(channel.ToString("N"));
+            _busy=true; // simulated sign-in with an Explorer request in flight
             using var other=Process.Start(start)!;
             await other.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(8));
             await received.Task.WaitAsync(TimeSpan.FromSeconds(3));
             Check(other.ExitCode==0 && deliveries==1 && AppWindow.IsVisible && runs==0,"second process reopened one owner");
+            Check(_pendingPath==new ExplorerRequest(ExplorerRequest.Sync,Path.TrimEndingDirectorySeparator(AppContext.BaseDirectory)),"Explorer request retained during sign-in");
+            _pendingPath=null;
+            _busy=false;
+            var handle=WindowNative.GetWindowHandle(this);
+            Check(PostMessageW(handle,0x218,18,0) && PostMessageW(handle,0x1e,0,0),"resume and clock notifications");
+            await Task.Delay(1300);
+            Check(_reconcile && runs==0 && _transfers.Paused,"wake preserves the pause");
             var cancelQuit=QuitFromTray();
             using var timeout=new CancellationTokenSource(TimeSpan.FromSeconds(5));
             Microsoft.UI.Xaml.Controls.ContentDialog? dialog;

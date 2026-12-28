@@ -60,7 +60,7 @@ public partial class App : Application
             if(Smoke && arguments is [_,"--smoke-test","--forward-fixture",var id])
             {
                 using var second=new Activation(Guid.ParseExact(id,"N"));
-                if(!second.Forward(ExplorerRequest.Show)) throw new InvalidOperationException("No test owner");
+                if(!second.Forward(new(ExplorerRequest.Sync,Path.TrimEndingDirectorySeparator(AppContext.BaseDirectory)))) throw new InvalidOperationException("No test owner");
                 Exit();
                 return;
             }
