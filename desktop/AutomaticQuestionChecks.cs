@@ -26,6 +26,10 @@ public sealed partial class MainWindow
         var original=(_windowActive,_session,_explorerReady,_automation,_stopping);
         var dir=Directory.CreateTempSubdirectory("NoTFS-questions-");
         var target=new Target(-8705,"Offline files","group");
+        // This scenario drives focus explicitly. A late OS activation after
+        // Restore(false) must not overwrite those inputs on a shared desktop.
+        // Keep real presenter, visibility, dialog and file-lock events in play.
+        Activated-=TrackWindowActivation;
         try
         {
             _stopping=false;
@@ -55,7 +59,7 @@ public sealed partial class MainWindow
             Verify(!CanAsk && _resumeWaitPrompt && _question==null,"minimized launch");
             _windowActive=false;
             window.Restore(false);
-            await Until(()=>window.State!=OverlappedPresenterState.Minimized,"restore");
+            await Until(()=>window.State!=OverlappedPresenterState.Minimized && AppWindow.IsVisible,"restore");
             _windowActive=false;
             Verify(!CanAsk,"inactive restore");
             _windowActive=true;
@@ -113,19 +117,36 @@ public sealed partial class MainWindow
                 var other=Schedule(new(-8706,"Other","group"),"Offline",_=>Task.CompletedTask);
                 await Until(()=>!other.Active,"second folder runs during a question");
                 Verify(!_busy && other.State==TransferState.Succeeded,"second folder completed");
-                window.Minimize();
-                await Until(()=>ask.IsCompleted,"minimize open question");
+                // This transition must still dismiss a real dialog through the OS event.
+                Verify(!ask.IsCompleted && _question?.IsLoaded==true,"busy question stays open");
+                Activated+=TrackWindowActivation;
+                try
+                {
+                    window.Minimize();
+                    await Until(()=>window.State==OverlappedPresenterState.Minimized && ask.IsCompleted,
+                        "minimize open question");
+                }
+                finally { Activated-=TrackWindowActivation; }
                 await ask;
                 Verify(_pendingFiles[key] is {Action:BusyAction.Ask,QuestionPending:true} &&
                     _automation.Busy==BusyAction.Ask && !_busy,"no answer or remembered consent");
                 window.Restore(false);
-                await Until(()=>window.State!=OverlappedPresenterState.Minimized,"restore busy window");
+                await Until(()=>window.State!=OverlappedPresenterState.Minimized && AppWindow.IsVisible && !OpenDialog,"restore busy window");
             }
             _windowActive=true;
             await AskBusy(key);
             Verify(_question==null && entry.LockedIdentity()==null,"unlocked before asking");
             using(var old=new FileStream(path,FileMode.Open,FileAccess.ReadWrite,FileShare.Delete))
             {
+                _windowActive=false;
+                QuestionVisibilityChanged();
+                _pendingFiles[key]=_pendingFiles[key] with {NextProbe=DateTimeOffset.UtcNow.AddMinutes(1)};
+                await AskBusy(key);
+                Verify(_question==null && _pendingFiles[key] is {Action:BusyAction.Ask,QuestionPending:true},
+                    "inactive restore keeps pending choice");
+                _windowActive=true;
+                QuestionVisibilityChanged();
+                Verify(CanAsk && _pendingFiles[key].NextProbe==default,"reactivation schedules a fresh probe");
                 var ask=AskBusy(key);
                 await Until(()=>_question?.IsLoaded==true,"second busy question");
                 File.Move(path,path+".old");
@@ -165,6 +186,7 @@ public sealed partial class MainWindow
         }
         finally
         {
+            Activated+=TrackWindowActivation;
             _explorerReady=false;
             DeferQuestion();
             _pendingTrees.Clear();
@@ -180,6 +202,6 @@ public sealed partial class MainWindow
             Status.IsOpen=false;
             dir.Delete(true);
         }
-        App.Record("Offline questions: minimized, inactive, second folder, replaced lock, listing and rules errors, restricted resume and safe skip passed");
+        App.Record("Offline questions: minimized, inactive, reactivated pending choice, second folder, replaced lock, listing and rules errors, restricted resume and safe skip passed");
     }
 }

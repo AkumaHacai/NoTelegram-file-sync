@@ -10,16 +10,18 @@ public sealed partial class MainWindow
     private void SetupVisuals()
     {
         SetupWindowSize();
-        Activated+=(_,args)=>
-        {
-            _windowActive=args.WindowActivationState!=WindowActivationState.Deactivated;
-            QuestionVisibilityChanged();
-        };
+        Activated+=TrackWindowActivation;
         AppWindow.Changed+=(_,args)=>
         {
             if(args.DidVisibilityChange || args.DidPresenterChange)
                 QuestionVisibilityChanged();
         };
         Closed+=(_,_)=>_visualsClosed=true;
+    }
+
+    private void TrackWindowActivation(object sender,WindowActivatedEventArgs args)
+    {
+        _windowActive=args.WindowActivationState!=WindowActivationState.Deactivated;
+        QuestionVisibilityChanged();
     }
 }
