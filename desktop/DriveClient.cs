@@ -162,21 +162,31 @@ internal sealed record BackupResult(long Files, long Bytes, long Parts, long Ski
 internal sealed record RecentFiles(long Chat, List<DriveFile> Files);
 internal sealed record UsedChats(List<Target> Targets, long[] Checked, bool Partial, List<RecentFiles> Recent);
 internal sealed record Target(long Id, string Title, string Kind, bool Forum=false, long GroupId=0,
-    int TopicId=0, bool Closed=false)
+    int TopicId=0, bool Closed=false,string? TopicName=null)
 {
     // Only the adapter resolves a local topic key to a Telegram destination.
     // Reject partial descriptors, especially when reloading an old schedule.
     private const long TopicRange=-(1L<<62);
     internal bool Allowed => TopicId>0 ?
         Forum && Kind=="group" && Id<=TopicRange && Id!=long.MinValue &&
-            GroupId is <0 and >TopicRange && !string.IsNullOrWhiteSpace(Title) :
-        TopicId==0 && GroupId==0 && !Closed &&
+            GroupId is <0 and >TopicRange && !string.IsNullOrWhiteSpace(Title) &&
+            (TopicName==null || !string.IsNullOrWhiteSpace(TopicName)) :
+        TopicId==0 && GroupId==0 && TopicName==null && !Closed &&
             (Id==0 && Kind=="saved" && !Forum ||
              Id is <0 and >TopicRange && (Kind=="group" || Kind=="private_channel" && !Forum) &&
              !string.IsNullOrWhiteSpace(Title));
     internal static bool IsTopicKey(long id)=>id<=TopicRange;
-    internal string DisplayName(int limit)=>TopicId>0 ?
-        $"#{TopicId} {DriveClient.Display(Title,limit)}" : DriveClient.Display(Title,limit);
+    internal string DisplayName(int limit)=>TopicName!=null ?
+        $"{DriveClient.Display(Title,limit/2)} ({DriveClient.Display(TopicName,limit/2)})" : DriveClient.Display(Title,limit);
+
+    internal string TopicFor(Target group)
+    {
+        if(TopicName!=null) return TopicName;
+        // Only old records have a joined title. Strip exactly the known
+        // prefix, never split a user's topic name at an arbitrary character.
+        var prefix=group.Title+" › ";
+        return Title.StartsWith(prefix,StringComparison.Ordinal) ? Title[prefix.Length..] : Title;
+    }
     internal bool WholeForum=>Forum && TopicId==0;
     internal bool CanWrite=>Allowed && !WholeForum && !Closed;
     internal long PhysicalId=>TopicId>0?GroupId:Id;

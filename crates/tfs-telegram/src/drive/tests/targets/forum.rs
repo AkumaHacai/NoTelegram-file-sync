@@ -42,7 +42,9 @@ fn separate_topics_general_and_legacy_view_isolate_identical_files() -> Result<(
     let (mut client, sent) = fake(replies);
     let list = client.drive_topics(GROUP, false)?;
     assert_eq!(list.len(), 3);
-    assert_eq!(list[1].title, list[2].title);
+    assert_eq!(list[0].topic_name.as_deref(), Some("General"));
+    assert_eq!(list[1].topic_name.as_deref(), Some("Work"));
+    assert_eq!(list[1].topic_name, list[2].topic_name);
     assert_ne!(list[1].id, list[2].id);
     for t in list {
         assert_eq!(t.group_id, GROUP);
@@ -103,7 +105,7 @@ fn only_selected_topic_is_persisted_and_renames_do_not_redirect_sends() -> Resul
     let key = choices[1].id;
     first.drive_select(key)?;
     let mut renamed = topic(2);
-    renamed["info"]["name"] = json!("Renamed");
+    renamed["info"]["name"] = json!("Renamed › 新");
     let mut closed = renamed.clone();
     closed["info"]["is_closed"] = json!(true);
     let mut hidden = renamed.clone();
@@ -134,7 +136,9 @@ fn only_selected_topic_is_persisted_and_renames_do_not_redirect_sends() -> Resul
     assert!(client.drive_select(key).is_err());
     client.topics = crate::topics::TopicBook::load(&cache, ME)?;
     assert!(client.drive_select(choices[0].id).is_err());
-    assert!(client.drive_select(key)?.title.ends_with("Renamed"));
+    let selected = client.drive_select(key)?;
+    assert_eq!(selected.topic_name.as_deref(), Some("Renamed › 新"));
+    assert_eq!(selected.title, supergroup()["title"]);
     assert_eq!(client.drive_send_caption(&path, CAPTION)?.chat_id, key);
     for _ in 0..4 {
         let error = client.drive_require_write().unwrap_err();

@@ -29,6 +29,7 @@ pub struct DriveTarget {
     pub forum: bool,
     pub group_id: i64,
     pub topic_id: i32,
+    pub topic_name: Option<String>,
     pub closed: bool,
 }
 

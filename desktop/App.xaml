@@ -75,6 +75,10 @@
                 <Setter Property="Foreground" Value="{ThemeResource HeadingBrush}"/>
             </Style>
 
+            <Style x:Key="DialogDivider" TargetType="Border">
+                <Setter Property="Height" Value="1"/>
+                <Setter Property="Background" Value="{ThemeResource PanelEdge}"/>
+            </Style>
             <Style x:Key="Detail" TargetType="TextBlock">
                 <Setter Property="FontSize" Value="15"/>
                 <Setter Property="TextWrapping" Value="Wrap"/>

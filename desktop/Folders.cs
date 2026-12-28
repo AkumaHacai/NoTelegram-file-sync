@@ -91,7 +91,7 @@ public sealed partial class MainWindow
         return WithName(target.Kind=="private_channel"?"Канал":"Группа", target.DisplayName(110));
     }
     private string ChatIdentity(Target target)=>target.TopicId>0 ?
-        WithName("Группа",DriveClient.Display(target.Title,256))+target.Identity : TargetLabel(target)+target.Identity;
+        WithName("Группа",TargetOption.Caption(target))+target.Identity : TargetLabel(target)+target.Identity;
     private string Destination(Target target) => (Test ? Network+"\n" : "")+$"ID {_session?.Account}\n{ChatIdentity(target)}";
 
     private void UpdateAccount()

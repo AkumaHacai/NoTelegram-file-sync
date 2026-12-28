@@ -575,6 +575,27 @@ public sealed partial class MainWindow
         if(picker.Items.Count!=1 || dialog.IsPrimaryButtonEnabled)
             throw new InvalidDataException($"Forum search kept old selection {picker.Items.Count} {picker.SelectedIndex} {dialog.IsPrimaryButtonEnabled}");
         picker=new ListView();
+        var separate=first with {Title="Work",TopicName="Work › Design"};
+        var rtl=second with {Title="Work",TopicName="هماهنگی"};
+        dialog=TopicDialog(group,[separate,rtl,general],picker,false,false,false);
+        if(separate.TopicFor(group)!="Work › Design" || general.TopicFor(group)!="General" ||
+            first.TopicFor(group)!="Design" || !separate.SameDestination(first) ||
+            TargetOption.Caption(rtl).Contains('#') || !TargetOption.Caption(rtl).Contains(rtl.TopicName) ||
+            picker.Items[0] is not ListViewItem {Content:Grid unique} ||
+            unique.Children.OfType<StackPanel>().Single().Children.Count!=0)
+            throw new InvalidDataException("A literal separator or legacy topic lost its real name");
+        search=((StackPanel)((ScrollViewer)dialog.Content).Content).Children.OfType<TextBox>().Single();
+        search.Text="هماهنگی";
+        if(picker.Items.Count!=1 || picker.Items[0] is not ListViewItem {IsEnabled:false,Tag:Target {TopicId:3}})
+            throw new InvalidDataException("RTL topic search");
+        picker=new ListView();
+        dialog=TopicDialog(group,[general,first,second],picker,false,false,false);
+        search=((StackPanel)((ScrollViewer)dialog.Content).Content).Children.OfType<TextBox>().Single();
+        search.Text="№ 2";
+        if(picker.Items.Count!=1 || picker.Items[0] is not ListViewItem {Content:Grid matched,Tag:Target {TopicId:2}} ||
+            matched.Children.OfType<StackPanel>().Single().Children.OfType<TextBlock>().Single().Text!=T("№ {0}","2"))
+            throw new InvalidDataException("Search discarded distinguishing topic number");
+        picker=new ListView();
         dialog=TopicDialog(group,[general,second],picker,true,false,false);
         if(picker.Items[0] is not ListViewItem {Tag:Target{WholeForum:true}} ||
             picker.Items[2] is not ListViewItem {IsEnabled:true})

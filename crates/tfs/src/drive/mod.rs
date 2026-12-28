@@ -420,7 +420,8 @@ fn listed_file(session: &Session, file: &DriveFile) -> Value {
 
 fn target_row(target: &tfs_telegram::DriveTarget) -> Value {
     json!({"id":target.id,"title":target.title,"kind":target.kind,
-        "forum":target.forum,"groupId":target.group_id,"topicId":target.topic_id,"closed":target.closed})
+        "forum":target.forum,"groupId":target.group_id,"topicId":target.topic_id,
+        "topicName":target.topic_name,"closed":target.closed})
 }
 
 #[derive(Default)]

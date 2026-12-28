@@ -434,6 +434,7 @@ fn legacy_forum_selection_is_read_only_and_closed_topics_keep_read_access() -> R
         id: -6_000_000_000_000_000_002,
         group_id: -5,
         topic_id: 2,
+        topic_name: Some("Team › Files".into()),
         ..group.clone()
     };
     let closed = tfs_telegram::DriveTarget {
@@ -470,6 +471,8 @@ fn legacy_forum_selection_is_read_only_and_closed_topics_keep_read_access() -> R
     let row = target_row(&selected);
     assert_eq!(row["groupId"], group.id);
     assert_eq!(row["topicId"], 2);
+    assert_eq!(row["title"], "Work");
+    assert_eq!(row["topicName"], "Team › Files");
     assert_eq!(row["id"], selected.id);
     assert_eq!(row["closed"], false);
     assert!(serde_json::from_value::<Request>(json!({"op":"forumtopics","chat":-5})).is_err());

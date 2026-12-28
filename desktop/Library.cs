@@ -119,7 +119,7 @@ public sealed partial class MainWindow
                 string index=Path.Combine(PreferencesDirectory,$"cloud-{DriveLink.CatalogScope(profile,chat)}.json");
                 if(!File.Exists(index) && !File.Exists(index+".recovery")) return;
             }
-            string title=chat==0 ? T("Избранное") : target.Title;
+            string title=chat==0 ? T("Избранное") : target.DisplayName(256);
             var store=new DriveClient.CloudStore(owner,chat,Test);
             var dispatcher=DispatcherQueue;
             opening=Task.Run(()=>DriveLink.Connect(ExplorerIntegration.Root,PreferencesDirectory,profile,chat,title,store,

@@ -355,8 +355,12 @@
                         <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12" Height="40" Margin="20,14,16,6">
                         <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="10">
                             <FontIcon x:Name="TargetGlyph" FontSize="20" Foreground="{ThemeResource BrandBrush}"/>
-                            <TextBlock x:Name="TargetTitle" Grid.Column="1" FontSize="23" FontWeight="SemiBold" VerticalAlignment="Center"
-                                       TextTrimming="CharacterEllipsis" Foreground="{ThemeResource HeadingBrush}"/>
+                            <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                                <TextBlock x:Name="TargetTitle" FontSize="23" FontWeight="SemiBold"
+                                           TextTrimming="CharacterEllipsis" Foreground="{ThemeResource HeadingBrush}"/>
+                                <TextBlock x:Name="TargetState" FontSize="13" TextTrimming="CharacterEllipsis"
+                                           Foreground="{ThemeResource SubtleBrush}" Visibility="Collapsed"/>
+                            </StackPanel>
                             <Button x:Name="TopicButton" Grid.Column="2" Visibility="Collapsed" Height="36" Padding="9,4"
                                     Click="TopicClicked" Style="{StaticResource SubtleButtonStyle}">
                                 <StackPanel Orientation="Horizontal" Spacing="6">
