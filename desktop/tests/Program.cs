@@ -87,6 +87,26 @@ if(args is ["--vss-test"] || args is ["--copy-tree"])
 #endif
 
 if(args.Contains("--cloud-native")) { await NativeTest.Run(); await TreeTest.Run(); await ProviderTest.Run(); return; }
+var originalCulture=System.Globalization.CultureInfo.CurrentCulture;
+try
+{
+    var instant=new DateTimeOffset(2026,12,31,23,49,0,TimeSpan.FromHours(-8));
+    foreach(string code in new[]{"ru","en","fa","zh-Hans"})
+    {
+        var culture=System.Globalization.CultureInfo.GetCultureInfo(code);
+        System.Globalization.CultureInfo.CurrentCulture=culture;
+        var local=instant.ToLocalTime();
+        Check(DisplayTime.Full(instant)==local.ToString("g",culture));
+        Check(DisplayTime.Short(instant,instant).Contains(local.ToString("t",culture)));
+        Check(DisplayTime.Date(instant,instant)==local.ToString("M",culture));
+        Check(DisplayTime.Short(instant,instant.AddYears(1))==local.ToString("g",culture));
+        Check(DisplayTime.Short(instant.ToOffset(TimeSpan.FromHours(10)),instant)==DisplayTime.Short(instant,instant));
+        Check(DisplayTime.Date(instant,instant.AddYears(1))==local.ToString("d",culture));
+        Check(new DriveFile(4,"date.txt",1,-1).DateLabel=="");
+    }
+}
+finally { System.Globalization.CultureInfo.CurrentCulture=originalCulture; }
+Console.WriteLine("Passed: local time zone, year boundaries, short and full dates in ru/en/fa/zh-Hans.");
 await UpdateTest.Run();
 ScheduleTest.Calendar();
 await FolderChangesTest.Run();

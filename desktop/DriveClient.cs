@@ -6,6 +6,29 @@ using System.Text.Json.Serialization;
 
 namespace TfsDesktop;
 
+internal static class DisplayTime
+{
+    // Use the selected language's calendar (including the Persian new year),
+    // after conversion to local time. File names and stored timestamps stay invariant.
+    private static bool SameYear(DateTimeOffset date,DateTimeOffset reference)
+    {
+        var calendar=CultureInfo.CurrentCulture.DateTimeFormat.Calendar;
+        return calendar.GetYear(date.LocalDateTime)==calendar.GetYear(reference.LocalDateTime);
+    }
+
+    internal static string Date(DateTimeOffset date,DateTimeOffset? reference=null)=>
+        date.LocalDateTime.ToString(SameYear(date,reference??DateTimeOffset.Now)?"M":"d");
+    internal static string Full(DateTimeOffset date)=>date.LocalDateTime.ToString("g");
+    internal static string Clock(DateTimeOffset date)=>date.LocalDateTime.ToString("t");
+    internal static string Short(DateTimeOffset date,DateTimeOffset? reference=null)
+    {
+        var today=reference??DateTimeOffset.Now;
+        if(!SameYear(date,today)) return Full(date);
+        string separator=CultureInfo.CurrentCulture.TwoLetterISOLanguageName switch {"fa"=>"، ","zh"=>" ",_=>", "};
+        return Date(date,today)+separator+Clock(date);
+    }
+}
+
 internal sealed record Credentials(string Id, string Hash)
 {
     internal static Credentials? EnvironmentPair()
@@ -79,10 +102,12 @@ public sealed record DriveFile(long Id, string Name, long Size, long Date, bool 
             return $"{label} ({DriveClient.Display(id,8)})";
         }
     }
-    public override string ToString() => $"{DisplayName}, {DateLabel}, {SizeLabel}";
-    public string SizeLabel => IsBackup ? "—" : Bytes(Size);
-    public string DateLabel => Date is >= 0 and <= 253402300799
-        ? DateTimeOffset.FromUnixTimeSeconds(Date).LocalDateTime.ToString("dd.MM.yyyy  HH:mm") : "—";
+    public override string ToString() => string.Join(", ",new[]{DisplayName,FullDate,SizeLabel}.Where(s=>s.Length>0));
+    public string SizeLabel => IsBackup ? "" : Bytes(Size);
+    public string DateLabel => Date is >0 and <=253402300799
+        ? DisplayTime.Short(DateTimeOffset.FromUnixTimeSeconds(Date)) : "";
+    [JsonIgnore] public string FullDate => Date is >0 and <=253402300799
+        ? DisplayTime.Full(DateTimeOffset.FromUnixTimeSeconds(Date)) : "";
 
     public static string Bytes(long bytes)
     {
@@ -371,7 +396,7 @@ internal sealed partial class DriveClient : IDisposable
 
     internal static string Display(string? text, int limit = 380)
     {
-        if (string.IsNullOrEmpty(text)) return "—";
+        if (string.IsNullOrEmpty(text)) return "";
         var cleaned = new string(text.Select(c => char.IsControl(c) || c is (>= '\u202a' and <= '\u202e')
             or (>= '\u2066' and <= '\u2069') or '\u200e' or '\u200f' ? ' ' : c).ToArray());
         return cleaned.Length <= limit ? cleaned : cleaned[..limit] + "…";

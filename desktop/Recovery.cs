@@ -310,7 +310,7 @@ public sealed partial class MainWindow
         foreach(var tree in _trees.Values)
         {
             var name=tree.Plan.Files[0].Tree!.Split('/')[0];
-            var date=DateTimeOffset.FromUnixTimeSeconds(tree.Plan.Files.Max(f=>f.Date)).ToLocalTime().ToString("dd.MM HH:mm");
+            var date=DisplayTime.Short(DateTimeOffset.FromUnixTimeSeconds(tree.Plan.Files.Max(f=>f.Date)));
             var roots=tree.Plan.Files.Select(f=>f.Tree!.Split('/')[0]).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
             var action=roots.Length==1 ? T("Открыть «{0}»",DriveClient.Display(name,26)) : T("Открыть копию");
             Choice($"{action} ({date})",()=>Run(TreeTitle,()=>BrowseTree(tree)),

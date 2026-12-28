@@ -546,7 +546,8 @@
                                     <TextBlock x:Name="RowStatus" Grid.Column="1" Text="{x:Bind StatusLabel}"
                                                ToolTipService.ToolTip="{x:Bind StatusHint}" TextTrimming="CharacterEllipsis"
                                                VerticalAlignment="Center" FontSize="12" Foreground="{ThemeResource SubtleBrush}"/>
-                                    <TextBlock x:Name="RowDate" Grid.Column="2" Text="{x:Bind DateLabel}" Foreground="{ThemeResource SubtleBrush}"
+                                    <TextBlock x:Name="RowDate" Grid.Column="2" Text="{x:Bind DateLabel}" ToolTipService.ToolTip="{x:Bind FullDate}"
+                                               AutomationProperties.Name="{x:Bind FullDate}" TextTrimming="CharacterEllipsis" Foreground="{ThemeResource SubtleBrush}"
                                                VerticalAlignment="Center" FontSize="13" Typography.NumeralAlignment="Tabular"/>
                                     <TextBlock x:Name="RowSize" Grid.Column="3" Text="{x:Bind SizeLabel}" HorizontalAlignment="Right"
                                                VerticalAlignment="Center" Typography.NumeralAlignment="Tabular"/>

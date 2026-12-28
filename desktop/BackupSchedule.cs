@@ -169,7 +169,7 @@ public sealed partial class MainWindow
         var next=rule.Retry(DateTimeOffset.UtcNow,paths);
         await SaveRule(rule.Id,next);
         string notice=next==null ? T("Повторы исчерпаны. Проверьте копию и запустите бэкап вручную.") :
-            T("Следующая попытка в {0}.",next.Due.ToLocalTime().ToString("HH:mm"));
+            T("Следующая попытка в {0}.",DisplayTime.Clock(next.Due));
         if(notify) Notify(notice,InfoBarSeverity.Warning,TargetLabel(rule.Target));
         return notice;
     }

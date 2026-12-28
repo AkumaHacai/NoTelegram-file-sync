@@ -18,14 +18,13 @@ public sealed partial class MainWindow
         var days=T(DayNames).Split(' ');
         var label=calendar.Days==WeeklySchedule.EveryDay ? T("Ежедневно") :
             string.Join(Locale.Current==2?"، ":", ",days.Where((_,i)=>(calendar.Days & (1<<i))!=0));
-        return $"{label}  {calendar.Minute/60:00}:{calendar.Minute%60:00}";
+        return $"{label} {TimeOnly.MinValue.AddMinutes(calendar.Minute):t}";
     }
 
     private static string NextLabel(DateTimeOffset due)
     {
-        var local=due.ToLocalTime();
         return due<=DateTimeOffset.UtcNow ? T("Ожидает запуска") :
-            T("Следующий запуск — {0}",$"{local:d}  {local:HH:mm}");
+            T("Следующий запуск — {0}",DisplayTime.Full(due));
     }
 
     // Both confirmation dialogs and the schedule list use the same editor.

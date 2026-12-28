@@ -111,7 +111,7 @@ public sealed partial class MainWindow
         else if(SyncStatus.Text.Length==0) SyncStatus.Text=IsLive(_destination.Id)?SyncFrequency():T("По расписанию");
         StatusBadge.Visibility=VisibleIf(_space!=null || _folder!=null);
         ToolTipService.SetToolTip(StatusBadge,_space==null && _folder!=null && _comparisonBase==_folder && _comparison?.AuditTime is {} audit
-            ? folder+"\n"+T("Полная проверка — {0}",audit.ToString("g")) : folder);
+            ? folder+"\n"+T("Полная проверка — {0}",DisplayTime.Full(audit)) : folder);
         StatusIcon.Glyph=_space!=null ? "\uE753" : "\uE895";
         if (_session==null) return;
         _=RefreshExplorerFolders();
@@ -704,7 +704,7 @@ public sealed partial class MainWindow
             if(_destination.Id==id)
             {
                 _rowStages.Clear();
-                SyncStatus.Text=T("Проверено в {0}",DateTime.Now.ToString("HH:mm"));
+                SyncStatus.Text=T("Проверено в {0}",DisplayTime.Clock(DateTimeOffset.Now));
                 if(manual || result.Uploaded>0 || result.Downloaded>0) RequestReload(id,retry);
                 else await UpdateComparison(retry);
             }

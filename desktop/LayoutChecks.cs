@@ -1292,6 +1292,64 @@ public sealed partial class MainWindow
         App.Record($"File settings navigation ready {Locale.Codes[Locale.Current]}");
     }
 
+    private async Task CheckHistoryNavigation()
+    {
+        if(!App.Smoke || _history!=null) throw new InvalidDataException("Expected synthetic history");
+        var dir=Directory.CreateTempSubdirectory("NoTFS-history-check-");
+        ContentDialog? modal=null;
+        using var limit=new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        try
+        {
+            _history=new JobHistory(dir.FullName,"offline");
+            await _history.Load();
+            var binding=JobBinding.Sync(new(-11,"Studio","group"),@"D:\Documents","folder",FileRules.Sync);
+            var attempt=await _history.Begin(binding,JobStart.Manual,null,false);
+            await _history.Save(attempt.Run.End(JobStatus.Warning,JobReason.Busy,DateTimeOffset.UtcNow));
+            var show=ShowJobHistory(null);
+            while((modal=VisualTreeHelper.GetOpenPopupsForXamlRoot(PageRoot.XamlRoot)
+                .Select(p=>p.Child).OfType<ContentDialog>().FirstOrDefault()) is not {IsLoaded:true})
+            {
+                if(show.IsCompleted) { await show; throw new InvalidDataException("History did not open"); }
+                await Task.Delay(10,limit.Token);
+            }
+            modal.UpdateLayout();
+            var list=((StackPanel)((ScrollViewer)modal.Content).Content).Children.OfType<ListView>().Single();
+            var entry=(ListViewItem)list.Items.Single();
+            if(modal.PrimaryButtonText!="" || modal.CloseButtonText!=T("Закрыть") ||
+                !AutomationProperties.GetName(entry).Contains(T("Файл занят")) ||
+                FrameworkElementAutomationPeer.CreatePeerForElement(entry)?.GetPattern(PatternInterface.Invoke)
+                    is not IInvokeProvider open) throw new InvalidDataException("History row inaccessible");
+            open.Invoke();
+            while(list.Visibility==Visibility.Visible) await Task.Delay(10,limit.Token);
+            if(modal.CloseButtonText!=T("Назад") || modal.PrimaryButtonText!="")
+                throw new InvalidDataException("Unexpected retry for detached job");
+            static Button? Back(DependencyObject node)
+            {
+                if(node is Button b && Equals(b.Content,T("Назад"))) return b;
+                for(int i=0;i<VisualTreeHelper.GetChildrenCount(node);i++)
+                    if(Back(VisualTreeHelper.GetChild(node,i)) is {} command) return command;
+                return null;
+            }
+            modal.UpdateLayout();
+            if(Back(modal) is not {} back ||
+                FrameworkElementAutomationPeer.CreatePeerForElement(back)?.GetPattern(PatternInterface.Invoke)
+                    is not IInvokeProvider previous) throw new InvalidDataException("History back inaccessible");
+            previous.Invoke();
+            while(list.Visibility!=Visibility.Visible) await Task.Delay(10,limit.Token);
+            modal.Hide();
+            await show.WaitAsync(limit.Token);
+            if(_history.Items.Count!=1 || _history.Items[0].Status!=JobStatus.Warning)
+                throw new InvalidDataException("Viewing a history row changed the job");
+            App.Record("Offline history list, time, status, details, retry guard and back passed");
+        }
+        finally
+        {
+            _history=null;
+            modal?.Hide();
+            dir.Delete(true);
+        }
+    }
+
     private void CheckHistoryControls()
     {
         var target=new Target(-11,"Studio","group");

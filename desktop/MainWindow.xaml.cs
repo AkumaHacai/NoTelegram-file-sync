@@ -990,6 +990,7 @@ public sealed partial class MainWindow : Window
         await CheckClearSearch(busy:false);
         await CheckClearSearch(busy:true);
         await CheckSettingsDraft();
+        await CheckHistoryNavigation();
         await RestoreDialog.ExerciseAsync(this);
         StartPreview();
         PrepareTargets(TargetPicker,EventArgs.Empty);

@@ -52,7 +52,7 @@ public sealed partial class MainWindow
         var body=new StackPanel{Spacing=10};
         body.Children.Add(PathText(head.DisplayPath));
         body.Children.Add(Note(TargetLabel(target)));
-        body.Children.Add(Note($"{source.DateLabel} ({source.SizeLabel})",true));
+        body.Children.Add(Note($"{source.FullDate} ({source.SizeLabel})",true));
         body.Children.Add(Note(T("NoTFS отправит выбранную копию как новую версию. Предыдущие версии сохранятся.")));
         bool restricted=head.Restricted || source.Restricted;
         if(restricted) body.Children.Add(Note(T("Файлов с потенциально опасными расширениями — {0}. При открытии они могут запустить программу или изменить настройки Windows.",1),true));
@@ -67,7 +67,7 @@ public sealed partial class MainWindow
         job.Token.ThrowIfCancellationRequested();
         if(_spaces.GetValueOrDefault(target.Id)!=cloud || folder!=null && _folders.GetValueOrDefault(target.Id)!=folder)
             throw new InvalidOperationException("Обновите список файлов.");
-        job.Report($"{T("Восстановить")} ({source.DateLabel})");
+        job.Report($"{T("Восстановить")} ({source.FullDate})");
         await VerifySelection(target,head);
         await VerifySelection(target,source);
         Task<DriveFile> Publish()=>Client.RestoreVersionAsync(target.Id,head,source,folder,restricted);

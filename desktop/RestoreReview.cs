@@ -60,8 +60,7 @@ public sealed partial class MainWindow
         {
             var name=SingleLine(Note(RestoreReport.CopyName(file),true));
             if (file.Date is <=0 or >253402300799) return name;
-            var date=DateTimeOffset.FromUnixTimeSeconds(file.Date).LocalDateTime;
-            string stamp=date.ToString(date.Year==DateTime.Now.Year ? "M" : "d");
+            string stamp=DisplayTime.Date(DateTimeOffset.FromUnixTimeSeconds(file.Date));
             var caption=Columns(12,Star,GridLength.Auto);
             caption.Children.Add(name);
             Add(caption,Muted(stamp),1);
