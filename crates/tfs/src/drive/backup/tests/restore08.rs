@@ -1295,3 +1295,70 @@ fn permissions_and_locks_never_discard_a_volume() -> Result<()> {
     assert_eq!(f.remote.payloads(), [2, 3]);
     Ok(())
 }
+
+#[cfg(windows)]
+#[test]
+fn repeated_network_losses_and_a_busy_cache_do_not_restart_the_whole_restore() -> Result<()> {
+    use std::os::windows::fs::OpenOptionsExt;
+
+    for mode in [None, Some(true), Some(false)] {
+        let mut f = Sample::new(mode, true)?;
+        let plan = f.run(check())?;
+        f.remote.fail_during = Some(2);
+        let first = reply(f.run(confirm(&plan)).unwrap_err());
+        assert_eq!(first["restoreFailure"], "network");
+        assert_eq!(first["retained"]["parts"], 1);
+        assert_eq!(f.remote.payloads(), [1, 2]);
+        f.no_result()?;
+
+        f.remote.fail_during = None;
+        f.remote.log.clear();
+        let resume = f.run(check())?;
+        assert_eq!(resume["retained"]["parts"], 1);
+
+        // A timeout before inspecting the cache is not a new check of its contents.
+        for stage in ["key", "catalog"] {
+            if mode.is_none() && stage == "key" {
+                continue;
+            }
+            f.remote.network_at = Some(stage);
+            let offline = reply(f.run(confirm(&resume)).unwrap_err());
+            assert_eq!(offline["transient"], true);
+            assert_eq!(offline["restoreFailure"], "network");
+            assert_eq!(offline["restoreStage"], stage);
+            assert!(offline.get("retained").is_none());
+        }
+        f.remote.network_at = None;
+        let part = fs::read_dir(&f.profile)?.next().unwrap()?.path();
+        let held = fs::OpenOptions::new()
+            .write(true)
+            .share_mode(0)
+            .open(&part)?;
+        let busy = f.run(check()).unwrap_err();
+        assert_eq!(busy.to_string(), "Файл занят другой программой");
+        assert!(f.remote.payloads().is_empty() && part.is_file());
+        f.no_result()?;
+        drop(held);
+
+        let resume = f.run(check())?;
+        assert_eq!(resume["retained"]["parts"], 1);
+        f.remote.fail_during = Some(3);
+        let second = reply(f.run(confirm(&resume)).unwrap_err());
+        assert_eq!(second["restoreFailure"], "network");
+        assert_eq!(second["part"], 3);
+        assert_eq!(second["retained"]["parts"], 2);
+        assert_eq!(f.remote.payloads(), [2, 3]);
+        f.no_result()?;
+
+        f.remote.fail_during = None;
+        f.remote.log.clear();
+        let last = f.run(check())?;
+        assert_eq!(last["retained"]["parts"], 2);
+        assert_eq!(last["transferBytes"], f.remote.store.files[2].0.size);
+        let result = f.run(confirm(&last))?;
+        assert_eq!(f.remote.payloads(), [3]);
+        f.verify(&result)?;
+        assert_eq!(fs::read_dir(&f.profile)?.count(), 0);
+    }
+    Ok(())
+}

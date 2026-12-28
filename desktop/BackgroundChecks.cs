@@ -156,14 +156,32 @@ public sealed partial class MainWindow
             await refresh;
             Check(!_folders.ContainsKey(target.Id) && !_awaitingDirectory.Contains(target.Id),"removed rule stays removed");
             _client.Dispose();
-            _client=new DriveClient(new StringReader("""{"ok":false,"error":"network","transient":true}"""+"\n"+response),TextWriter.Null);
+            _client=new DriveClient(new StringReader("""{"ok":false,"error":"network","transient":true}"""+"\n"+empty+"\n"+response),TextWriter.Null);
             _targets.RemoveAll(t=>t.Id==target.Id);
             _syncRules[target.Id]=rule;
             await TryRestoreRule(rule);
             await WarmDirectory(_client);
             Check(_recoveryTimer.IsRunning && _directoryUnavailable && !_folders.ContainsKey(target.Id),
                 "failed directory arms recovery even if the network stays up");
+            var peer=new Target(-99,"independent","group");
+            using(var otherWatch=new FolderWatch(peer,dir.CreateSubdirectory("independent").FullName))
+            {
+                _watches.Add(peer.Id,otherWatch);
+                otherWatch.Changes.Record("one.txt",Environment.TickCount64);
+                await RetryRecovery(()=>throw new InvalidOperationException("unexpected sign-in"));
+                Check(otherWatch.Changes.Take(Environment.TickCount64+FolderChanges.MaxWaitMs) is ["one.txt"],
+                    "retrying a chat list preserves the other folder's named edit");
+                Check(_recoveryTimer.IsRunning && !_directoryUnavailable && _awaitingDirectory.Contains(target.Id),
+                    "an incomplete reply keeps the missing chat pending");
+                _watches.Remove(peer.Id);
+            }
+            _busy=true;
             await RetryRecovery(()=>throw new InvalidOperationException("unexpected sign-in"));
+            _busy=false;
+            _wakeTimer?.Stop();
+            Check(!_reconcile && _awaitingDirectory.Contains(target.Id),
+                "a busy directory retry does not schedule an all-folder scan");
+            await Recheck();
             Check(!_recoveryTimer.IsRunning && !_directoryUnavailable && _folders.GetValueOrDefault(target.Id)==path,
                 "delayed directory binds once without a second wake");
             _targets.RemoveAll(t=>t.Id==target.Id);
@@ -412,8 +430,20 @@ public sealed partial class MainWindow
         check(_rules.Single().DueAt==due && _recoveryTimer!.IsRunning && _waitingForAccess.Contains(target.Id) &&
             retryOutput.ToString().Split('\n',StringSplitOptions.RemoveEmptyEntries).Length==1,
             "temporary access failure preserves the due date and backs off");
-        await RetryRecovery(()=>throw new InvalidOperationException("unexpected sign-in"));
-        for(int i=0;i<200 && _transfers.Active;i++) await Task.Delay(20);
+        var peer=new Target(-98,"stable","group");
+        using(var quiet=new FolderWatch(peer,dir.CreateSubdirectory("stable").FullName))
+        {
+            _watches.Add(peer.Id,quiet);
+            await RetryRecovery(()=>throw new InvalidOperationException("unexpected sign-in"));
+            for(int i=0;i<200 && _transfers.Active;i++) await Task.Delay(20);
+            check(!quiet.Changes.Pending,"scheduled access retry leaves unrelated watches idle");
+            Wake(true);
+            _wakeTimer?.Stop();
+            await Recheck();
+            check(quiet.Changes.Take(Environment.TickCount64+FolderChanges.MaxWaitMs) is [],
+                "real wake still requests a full reconciliation");
+            _watches.Remove(peer.Id);
+        }
         check(_rules.Single().DueAt>due.AddDays(6) && !_recoveryTimer!.IsRunning &&
             _transfers.Jobs.LastOrDefault()?.State==TransferState.Succeeded &&
             retryOutput.ToString().Split("\"op\":\"backup\"").Length==2,

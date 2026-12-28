@@ -121,8 +121,12 @@ public sealed partial class MainWindow
                 panel.Children.Add(Note(SyncFrequency()));
                 Progress.Visibility=Visibility.Collapsed;
                 var dialog=FolderDialog("Синхронизация папки",panel,"Начать синхронизацию");
+                // Focus may move during the close animation. Keep an explicit refusal
+                // for this prompt only. A hidden or accepted dialog still needs focus.
+                bool declined=false;
+                dialog.CloseButtonClick+=(_,_)=>declined=Interactive && !_dismissQuestion;
                 var answer=await AskInForeground(dialog);
-                if(answer==null) return;
+                if(answer==null && !(declined && Current())) return;
                 _resumeRoots.Remove(entry);
                 if(answer!=ContentDialogResult.Primary || !Current()) continue;
                 using var pin=CloudNative.LockRoot(entry.Root);

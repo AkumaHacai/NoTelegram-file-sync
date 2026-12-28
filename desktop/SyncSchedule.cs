@@ -39,18 +39,20 @@ public sealed partial class MainWindow
     // must reattach saved folders even if there is no further network event.
     private async Task RestoreAvailableRules(DriveClient owner,List<Target> available)
     {
+        bool attached=false;
         foreach(var id in _awaitingDirectory.ToArray())
         {
             if(_transfers.Blocked) break; // Resume triggers its own reconciliation.
-            if(_busy) { Wake(true); break; }
+            if(_busy) { Wake(false); break; }
             if(!_syncRules.TryGetValue(id,out var rule) ||
                 rule.Target.TopicId==0 && !available.Any(t=>t.CanWrite && t.SameDestination(rule.Target))) continue;
-            await TryRestoreRule(rule,waking:true);
+            attached|=await TryRestoreRule(rule,waking:true);
             if(owner!=_client || _session==null || _stopping || _quitting) return;
-            if(_busy && _awaitingDirectory.Contains(id)) Wake(true);
+            if(_busy && _awaitingDirectory.Contains(id)) Wake(false);
         }
         UpdateAccount();
-        UpdateSyncTimer(catchUp:true);
+        // An incomplete list shouldn't postpone the periodic scan of another folder.
+        if(attached) UpdateSyncTimer(catchUp:true);
         UpdateScheduleClock();
     }
 

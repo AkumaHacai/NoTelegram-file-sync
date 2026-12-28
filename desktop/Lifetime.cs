@@ -215,7 +215,8 @@ public sealed partial class MainWindow
         _recoveryTimer?.Stop();
         if(!RecoveryNeeded || _quitting || _visualsClosed || _transfers.Paused) return;
         _recoveryStep=Math.Min(2,_recoveryStep+1);
-        if(_session!=null) _reconcile=true;
+        // A directory or permission retry is not a network wake. Preserve
+        // real wake requests without turning other folders' edits into scans.
         await Recheck(resumeLogin);
         PlanRecovery();
     }
@@ -239,22 +240,24 @@ public sealed partial class MainWindow
         if(_resumeLogin && _session==null) { resumeLogin(); return; }
         if(_stopping || _session==null) return;
         _waitingForAccess.Clear();
+        bool refreshDirectory=_directoryUnavailable || _awaitingDirectory.Count!=0;
         if(_reconcile)
         {
             _reconcile=false;
             foreach(var watch in _watches.Values) watch.Changes.Record(null,Environment.TickCount64);
             foreach(var space in _spaces.Values) space.RequestScan();
-            if(_directoryUnavailable || _syncRules.Keys.Any(id=>id<0))
+            refreshDirectory|=_syncRules.Keys.Any(id=>id<0);
+        }
+        if(refreshDirectory)
+        {
+            _refreshingDirectory=true;
+            var owner=Client;
+            try
             {
-                _refreshingDirectory=true;
-                var owner=Client;
-                try
-                {
-                    await WarmDirectory(owner);
-                    if(owner!=_client || _session==null || _stopping || _quitting) return;
-                }
-                finally { _refreshingDirectory=false; }
+                await WarmDirectory(owner);
+                if(owner!=_client || _session==null || _stopping || _quitting) return;
             }
+            finally { _refreshingDirectory=false; }
         }
         UpdateScheduleClock();
         if(_scheduleClock!=null) CheckSchedules(_scheduleClock,this);

@@ -1,6 +1,9 @@
 using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Automation.Peers;
+using Microsoft.UI.Xaml.Automation.Provider;
+using Microsoft.UI.Xaml.Media;
 using System.Text.Json;
 
 namespace TfsDesktop;
@@ -59,9 +62,44 @@ public sealed partial class MainWindow
             QuestionVisibilityChanged();
             await Until(()=>_question?.IsLoaded==true,"disconnected folder prompts on activation");
             Verify(!_busy && !Connected(target.Id),"no automatic restart");
-            _question!.Hide();
-            await Until(()=>!_resuming,"explicit cancel");
-            Verify(!_resumeWaitPrompt && !Connected(target.Id),"cancellation retained");
+            // Losing focus before an answer defers the question.
+            _windowActive=false;
+            QuestionVisibilityChanged();
+            await Until(()=>!_resuming,"defer unanswered folder");
+            Verify(_resumeWaitPrompt && !Connected(target.Id),"unanswered folder retained");
+            _windowActive=true;
+            QuestionVisibilityChanged();
+            await Until(()=>_question?.IsLoaded==true,"folder returns on activation");
+            var prompt=_question!;
+            prompt.UpdateLayout();
+            static Button? CloseControl(DependencyObject node)
+            {
+                if(node is Button {Name:"CloseButton"} button) return button;
+                for(int i=0;i<VisualTreeHelper.GetChildrenCount(node);i++)
+                    if(CloseControl(VisualTreeHelper.GetChild(node,i)) is {} result) return result;
+                return null;
+            }
+            if(CloseControl(prompt) is not {IsEnabled:true} close ||
+                FrameworkElementAutomationPeer.CreatePeerForElement(close)?.GetPattern(PatternInterface.Invoke)
+                    is not IInvokeProvider click) throw new InvalidDataException("Folder cancel unavailable");
+            bool clicked=false;
+            prompt.CloseButtonClick+=(_,_)=>clicked=true;
+            // Deliver deactivation before ShowAsync returns, even with motion disabled.
+            prompt.Closing+=(_,args)=>{
+                var pause=args.GetDeferral();
+                DispatcherQueue.TryEnqueue(()=>{
+                    _windowActive=false;
+                    QuestionVisibilityChanged();
+                    pause.Complete();
+                });
+            };
+            click.Invoke();
+            await Until(()=>clicked && !_resuming,"explicit cancel followed by deactivation");
+            Verify(!_resumeWaitPrompt && !Connected(target.Id),"cancellation retained across focus loss");
+            _windowActive=true;
+            QuestionVisibilityChanged();
+            TryResumeWaits();
+            Verify(!_resuming && _question==null && _unmounted.Contains(entry),"no re-prompt or lost waiting file");
             StageWaits([]);
             _folders[target.Id]=root;
             _connections[target.Id]=(id,FileRules.Sync,false);
