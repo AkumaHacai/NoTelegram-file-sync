@@ -9,6 +9,11 @@ on:
         description: Published tag to check. Leave empty to build and test this ref.
         required: false
         type: string
+      restore_preview:
+        description: Include the private 0.8.0-pre.3 upgrade source while its Actions artifacts exist
+        required: false
+        type: boolean
+        default: false
       keep_packages:
         description: Retain tested candidate packages as Actions artifacts for one day
         required: false
@@ -17,6 +22,7 @@ on:
 
 permissions:
   contents: read
+  actions: read
 
 jobs:
   install:
@@ -30,6 +36,7 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 35
     env:
+      RESTORE_PREVIEW: ${{ inputs.restore_preview }}
       ARCH: ${{ matrix.arch }}
       TAG: ${{ inputs.tag || github.event.release.tag_name }}
     steps:
@@ -41,6 +48,32 @@ jobs:
         if: env.TAG == ''
         with:
           persist-credentials: false
+      - name: Record the native notification area before installing NoTFS
+        if: env.TAG == ''
+        run: |
+          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products '*' -property installationPath
+          & "$vs\Common7\Tools\Launch-VsDevShell.ps1" -SkipAutomaticLocation -Arch $env:ARCH | Out-Null
+          # Use the same user volume as the per-user MSI.
+          $fixture = New-Item -ItemType Directory -Path (Join-Path $env:LOCALAPPDATA ("NoTFS-QA-" + [guid]::NewGuid().ToString("N")))
+          "NOTFS_QA=$($fixture.FullName)" >> $env:GITHUB_ENV
+          $probe = Join-Path $fixture.FullName tray-probe
+          $flags = @()
+          if ($env:RUNNER_ENVIRONMENT -eq 'github-hosted') { $flags += '/DNOTFS_HOSTED_DESKTOP' }
+          cl.exe /nologo /W4 /WX /O2 /EHsc @flags "/Fo:$probe.obj" "/Fe:$probe.exe" tools/tray-probe.cpp User32.lib Shell32.lib
+          if ($LASTEXITCODE) { throw 'Cannot compile the native shell probe' }
+          & "$probe.exe" (Resolve-Path brand/NoTFS.ico).Path
+          $initial = $LASTEXITCODE
+          if ($initial -notin 0,3) { throw 'Inconsistent native shell probe' }
+          Write-Host "Windows SDK shell probe before install $initial"
+          "INITIAL_TRAY=$initial" >> $env:GITHUB_ENV
+          if ($initial -eq 3) {
+            # Inspect the notification policy without changing it.
+            foreach ($hive in 'HKCU:', 'HKLM:') {
+              $policy = Get-ItemProperty -LiteralPath "$hive\Software\Microsoft\Windows\CurrentVersion\Policies\Explorer" -ErrorAction SilentlyContinue
+              Write-Host "Native tray policy $hive hidden=$($policy.NoTrayItemsDisplay -eq 1)"
+            }
+          }
+          exit 0
       - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         if: env.TAG == ''
         with:
@@ -62,7 +95,7 @@ jobs:
           $crt = Get-ChildItem "$vs\VC\Redist\MSVC\*\$env:ARCH\Microsoft.VC14*.CRT" -Directory |
             Sort-Object { [version]$_.Parent.Parent.Name } -Descending | Select-Object -First 1
           if (!$crt) { throw 'MSVC redistributable not found' }
-          ./tools/package.ps1 -Arch $env:ARCH -Wix ./target/wix/wix.exe -Crt $crt.FullName -Destination current
+          ./tools/package.ps1 -Arch $env:ARCH -Wix ./target/wix/wix.exe -Crt $crt.FullName -Destination current -StableFixture target/stable-test.msi
       - name: Verify the current package and download the last earlier release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -94,17 +127,33 @@ jobs:
           $older = ($releases | Where-Object { !$_.isPrerelease }).tagName | Where-Object { $_ -cmatch '^v[0-9]+\.[0-9]+\.[0-9]+$' -and [version]$_.Substring(1) -lt [version]$version } |
             Sort-Object { [version]$_.Substring(1) } -Descending | Select-Object -First 1
           if ($older) { Save-NoTFSRelease $older previous }
-          if (!$env:TAG -and $version -eq '0.7.6' -and $project.VersionSuffix -cmatch '^pre\.([1-9][0-9]*)$' -and [int]$Matches[1] -gt 1) {
-            $prior = [int]$Matches[1] - 1
-            Save-NoTFSRelease "v$version-pre.$prior" preview $version
-          } elseif (!$env:TAG -and $version -in @('0.7.4','0.7.6') -and !$project.VersionSuffix) {
-            $pattern = '^v' + [regex]::Escape($version) + '(?:-pre\.[1-9][0-9]*)?$'
-            $preview = $releases | Where-Object { $_.isPrerelease -and $_.tagName -cmatch $pattern } |
-              Sort-Object { if ($_.tagName -ceq "v$version") { 0 } else { [int]$_.tagName.Split('.')[-1] } } -Descending | Select-Object -First 1
-            if ($version -eq '0.7.6' -and (!$older -or !$preview)) { throw 'Both upgrade sources are required for 0.7.6' }
+          if (!$env:TAG) {
+            if (!$older) { throw 'No previous stable release found' }
+            . ./tools/msi-version.ps1
+            $candidate = [version](Get-NoTFSMsiVersion $version $project.VersionSuffix)
+            $pattern = '^v' + [regex]::Escape($version) + '-(pre\.[1-9][0-9]?)$'
+            $preview = $releases | Where-Object {
+              $_.isPrerelease -and $_.tagName -cmatch $pattern -and
+              [version](Get-NoTFSMsiVersion $version $Matches[1]) -lt $candidate
+            } | Sort-Object { [int]$_.tagName.Split('.')[-1] } -Descending | Select-Object -First 1
             if ($preview) {
               Save-NoTFSRelease $preview.tagName preview $version
               "EXPECTED_PREVIEW=$($preview.tagName)" >> $env:GITHUB_ENV
+            } elseif ($project.VersionSuffix -and $project.VersionSuffix -ne 'pre.1' -and
+                      !($version -eq '0.8.0' -and $env:RESTORE_PREVIEW -eq 'true')) {
+              throw "No earlier preview for $version"
+            }
+            if ($env:RESTORE_PREVIEW -eq 'true') {
+              # No public 0.8 tag. Use the reviewed binaries, pinned by SHA256, while retained.
+              $hash = @{
+                x64 = '6E723B7EECB637CAE7BF5478C901160FEB14DE83F1699A88917DB443D6EE8924'
+                arm64 = 'D0FAF793256B25DC7A20EB0439ADC1AF9D0853D9E7C6980EC52F5FE79AC45789'
+              }
+              $name = "NoTFS-$env:ARCH-476fc9dc1dd3ba11172388c5b110bce14e2d061d"
+              gh run download 52276479479 --repo "$env:GITHUB_REPOSITORY" -n $name -D restorePreview
+              if ($LASTEXITCODE) { throw 'Could not download the 0.8 preview' }
+              $file = Get-Item -LiteralPath "restorePreview/NoTFS-0.8.0-win-$env:ARCH.msi"
+              if ((Get-FileHash $file.FullName).Hash -cne $hash[$env:ARCH]) { throw 'Unexpected 0.8 MSI' }
             }
           }
       - name: Test portable startup, installation, upgrade and removal without an account
@@ -161,9 +210,9 @@ jobs:
             }
           }
           if (!$env:TAG) {
-            Expand-Archive -LiteralPath (Get-Item current/*.zip).FullName -DestinationPath portable
+            $portable = Join-Path $env:NOTFS_QA portable
+            Expand-Archive -LiteralPath (Get-Item current/*.zip).FullName -DestinationPath $portable
             # Capture only distributed files, before the startup test writes its log.
-            $portable = (Resolve-Path -LiteralPath portable).Path
             $payload = @{}
             foreach ($file in Get-ChildItem -LiteralPath $portable -Recurse -File -Force) {
               $path = [IO.Path]::GetRelativePath($portable, $file.FullName)
@@ -203,31 +252,54 @@ jobs:
             } finally { Invoke-NoTFSInstaller x }
             if (Test-Path "$app\TfsDesktop.exe") { throw 'Clean uninstall failed' }
           }
-          if (Test-Path preview/*.msi) {
-            Invoke-NoTFSInstaller i (Get-Item preview/*.msi).FullName
+          foreach ($kind in 'preview','restorePreview') {
+            if (!(Test-Path "$kind/*.msi")) { continue }
+            Invoke-NoTFSInstaller i (Get-Item "$kind/*.msi").FullName
             $previewCode = Get-NoTFSProductCode
             $source = (Get-Item "$app\TfsDesktop.dll").VersionInfo.ProductVersion.Split('+')[0]
-            if ($env:EXPECTED_PREVIEW -and "v$source" -cne $env:EXPECTED_PREVIEW) { throw 'Wrong installed preview' }
+            $expected = if ($kind -eq 'restorePreview') { 'v0.8.0-pre.3' } else { $env:EXPECTED_PREVIEW }
+            if ("v$source" -cne $expected) { throw 'Wrong installed preview' }
             Write-Host "Testing $source -> $env:CANDIDATE_TAG on $env:ARCH"
             $previewVersion = [Reflection.AssemblyName]::GetAssemblyName("$app\TfsDesktop.dll").Version.ToString(3)
-            $store = Join-Path $env:RUNNER_TEMP 'NoTFS-preview-settings'
+            $store = Join-Path $env:RUNNER_TEMP "NoTFS-$kind-settings"
             dotnet run --project tools/upgrade/Upgrade.csproj -c Release -- seed $app $store $previewVersion
             if ($LASTEXITCODE) { throw 'Could not seed the preview profile' }
             Invoke-NoTFSInstaller i $msi
             try {
               Confirm-NoTFSApp $app
               if ((Get-NoTFSProductCode) -eq $previewCode) { throw 'Preview registration was not replaced' }
-              dotnet run --project tools/upgrade/Upgrade.csproj -c Release --no-build -- check $app $store $previewVersion
+              dotnet run --project tools/upgrade/Upgrade.csproj -c Release --no-build -- check $app $store $newVersion $previewVersion
               if ($LASTEXITCODE) { throw 'Upgrade changed the preview profile' }
-              Write-Host "PASS same-version preview upgrade on $env:ARCH"
+              Write-Host "PASS $source upgrade on $env:ARCH"
             } finally { Invoke-NoTFSInstaller x }
             if (Test-Path "$app\TfsDesktop.exe") { throw 'Preview upgrade uninstall failed' }
+          }
+          if (Test-Path -LiteralPath target/stable-test.msi) {
+            $final = (Get-Item target/stable-test.msi).FullName
+            Invoke-NoTFSInstaller i
+            $pre = Get-NoTFSProductCode
+            Invoke-NoTFSInstaller i $final
+            try {
+              $installed = Get-NoTFSProductCode
+              if ($installed -eq $pre) { throw 'Final MSI did not replace candidate' }
+              $attempt = Start-Process msiexec.exe -ArgumentList "/i `"$msi`" /qn /norestart /l*v downgrade.log" -Wait -PassThru -WindowStyle Hidden
+              if ($attempt.ExitCode -ne 1603 -or !(Select-String -Quiet -SimpleMatch 'A newer version of NoTFS is already installed.' downgrade.log)) {
+                throw 'Expected an explicit downgrade rejection'
+              }
+              if ((Get-NoTFSProductCode) -ne $installed) { throw 'Downgrade changed registration' }
+              Invoke-NoTFSInstaller fa $final
+              Confirm-NoTFSPayload $app $payload
+              Write-Host "PASS final-version MSI fixture, downgrade refusal and repair on $env:ARCH"
+            } finally { Invoke-NoTFSInstaller x $final }
+            if (Test-Path "$app\TfsDesktop.exe") { throw 'Final fixture uninstall failed' }
           }
       - name: Check Cloud Files on a clean Windows 11 profile
         if: env.TAG == '' && matrix.os == 'windows-11-arm'
         run: |
           dotnet run --project desktop/tests/AdapterSmoke.csproj -c Release --no-build -- --cloud-native
           if ($LASTEXITCODE) { throw 'Native Cloud Files check failed' }
+      # Retain exactly the installer-tested binaries even if the later
+      # desktop qualification is inconclusive. This does not publish them.
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: env.TAG == '' && inputs.keep_packages
         with:
@@ -236,3 +308,53 @@ jobs:
           if-no-files-found: error
           retention-days: 1
           compression-level: 0
+      - name: Check the real notification area, exit and background queue
+        if: env.TAG == ''
+        run: |
+          # A hosted runner may start without the Explorer desktop. Set it
+          # up on this disposable VM only.
+          Add-Type -Namespace NoTFSFixture -Name Shell -MemberDefinition @'
+          [System.Runtime.InteropServices.DllImport("user32.dll", CharSet=System.Runtime.InteropServices.CharSet.Unicode)]
+          public static extern System.IntPtr FindWindow(string cls, System.IntPtr title);
+          '@
+          $session = (Get-Process -Id $PID).SessionId
+          $explorer = @(Get-Process -Name explorer -ErrorAction SilentlyContinue | Where-Object SessionId -eq $session)
+          function Test-NoTFSTaskbar {
+            [NoTFSFixture.Shell]::FindWindow('Shell_TrayWnd', [IntPtr]::Zero) -ne [IntPtr]::Zero
+          }
+          $tray = Test-NoTFSTaskbar
+          Write-Host "Shell on $env:ARCH in session $session, Explorer count $($explorer.Count), taskbar $tray"
+          if (!$tray -and !$explorer.Count -and $env:RUNNER_ENVIRONMENT -eq 'github-hosted') {
+            Start-Process -FilePath "$env:SystemRoot\explorer.exe" -WindowStyle Hidden
+          }
+          $limit = [DateTime]::UtcNow.AddSeconds(25)
+          while (!$tray -and [DateTime]::UtcNow -lt $limit) {
+            Start-Sleep -Milliseconds 500
+            $tray = Test-NoTFSTaskbar
+          }
+          Write-Host "Taskbar before the real Shell_NotifyIcon test: $tray"
+          # Cross-check WinUI against native Windows SDK calls in this same session.
+          $portable = Join-Path $env:NOTFS_QA portable
+          & "$env:NOTFS_QA/tray-probe.exe" (Resolve-Path "$portable/Brand/NoTFS.ico").Path
+          $shellResult = $LASTEXITCODE
+          Write-Host "Windows SDK shell probe exit $shellResult"
+          if ($shellResult -eq 3 -and $env:INITIAL_TRAY -eq '3') {
+            ./tools/check-lifetime.ps1 -OutputPath $portable -ExpectUnavailableTray
+            if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or $env:GITHUB_ACTIONS -ne 'true') {
+              throw 'The Windows shell rejected both test icons before and after the install'
+            }
+            # A second positive test is still required. Use only a registered
+            # shell on a disposable hosted runner. Never force a shutdown.
+            & "$env:NOTFS_QA/tray-probe.exe" --refresh-hosted-shell
+            if ($LASTEXITCODE) { throw 'A safe shell restart was not available on the hosted runner' }
+            $limit = [DateTime]::UtcNow.AddSeconds(35)
+            do {
+              Start-Sleep -Seconds 3
+              if (!(Test-NoTFSTaskbar)) { continue }
+              & "$env:NOTFS_QA/tray-probe.exe" (Resolve-Path "$portable/Brand/NoTFS.ico").Path
+              $shellResult = $LASTEXITCODE
+            } while ($shellResult -eq 3 -and [DateTime]::UtcNow -lt $limit)
+            Write-Host "Windows SDK shell probe after restart $shellResult"
+          }
+          if ($shellResult) { throw 'Windows SDK tray probe did not register both icons' }
+          ./tools/check-lifetime.ps1 -OutputPath $portable

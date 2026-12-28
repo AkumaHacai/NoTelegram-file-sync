@@ -77,7 +77,7 @@ fn protect(input: &mut [u8], seal: bool) -> Result<Zeroizing<Vec<u8>>> {
     }
 }
 
-fn file_id(file: &File) -> io::Result<FILE_ID_INFO> {
+pub(super) fn file_id(file: &File) -> io::Result<FILE_ID_INFO> {
     let mut id = FILE_ID_INFO::default();
     // SAFETY: The file stays open and the output has the requested layout.
     if unsafe {
@@ -94,10 +94,8 @@ fn file_id(file: &File) -> io::Result<FILE_ID_INFO> {
     Ok(id)
 }
 
-fn proof(key: &Proof, name: &str, file: &File) -> Result<Proof> {
-    let md = file.metadata()?;
-    ensure!(!os::link(&md), "{INVALID}");
-    let id = file_id(file)?;
+fn checked_info(file: &File) -> Result<FILE_STANDARD_INFO> {
+    ensure!(!os::link(&file.metadata()?), "{INVALID}");
     let mut info = FILE_STANDARD_INFO::default();
     // SAFETY: The file stays open and the output has the requested layout.
     if unsafe {
@@ -112,11 +110,17 @@ fn proof(key: &Proof, name: &str, file: &File) -> Result<Proof> {
         return Err(io::Error::last_os_error().into());
     }
     ensure!(
-        !info.DeletePending
-            && (info.Directory || info.NumberOfLinks == 1)
-            && id.FileId.Identifier != [0; 16],
+        !info.DeletePending && (info.Directory || info.NumberOfLinks == 1),
         "{INVALID}"
     );
+    Ok(info)
+}
+
+fn proof(key: &Proof, name: &str, file: &File) -> Result<Proof> {
+    let md = file.metadata()?;
+    let info = checked_info(file)?;
+    let id = file_id(file)?;
+    ensure!(id.FileId.Identifier != [0; 16], "{INVALID}");
     let mut hash = blake3::Hasher::new_keyed(key);
     hash.update(&id.VolumeSerialNumber.to_le_bytes())
         .update(&id.FileId.Identifier)
@@ -141,6 +145,34 @@ fn dispose(file: &File) -> Result<()> {
         return Err(io::Error::last_os_error().into());
     }
     Ok(())
+}
+
+pub(super) fn discard_part(
+    path: &Path,
+    expected: super::FileIdentity,
+    expired_by: Option<std::time::SystemTime>,
+) -> Result<()> {
+    let file = OpenOptions::new()
+        .access_mode(DELETE | FILE_READ_ATTRIBUTES)
+        .share_mode(if expired_by.is_some() {
+            0
+        } else {
+            FILE_SHARE_READ
+        })
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(path)?;
+    ensure!(
+        file.metadata()?.is_file() && super::file_identity(&file)? == expected,
+        "{INVALID}"
+    );
+    checked_info(&file)?;
+    // On startup, check age on the same exclusive handle used for deletion.
+    if let Some(limit) = expired_by
+        && file.metadata()?.modified()? > limit
+    {
+        return Ok(());
+    }
+    dispose(&file)
 }
 
 // A lookup by ID is only an existence check. Never read or remove data through

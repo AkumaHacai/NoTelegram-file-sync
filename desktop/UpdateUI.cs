@@ -13,17 +13,36 @@ public sealed partial class MainWindow
     private readonly CancellationTokenSource _updateLifetime = new();
     private Task _updateCheck=Task.CompletedTask;
     private bool _manualUpdate;
+    private bool _startupCheckPending=true;
 
-    private HyperlinkButton FeedbackLink()
+    internal void CheckUpdatesWhenVisible()
+    {
+        if(!_startupCheckPending || !AppWindow.IsVisible || _confirming || _quitting) return;
+        _startupCheckPending=false;
+        _=CheckUpdates();
+    }
+
+    private HyperlinkButton FeedbackLink(bool compact=false)
     {
         const string bot = "ReplyForMe_app";
-        var title = T("Telegram-бот обратной связи");
+        var title = T(compact ? "Обратная связь" : "Telegram-бот обратной связи");
         var link = new HyperlinkButton
         {
             Content=title, ContentTemplate=(DataTemplate)PageRoot.Resources["FeedbackContent"],
-            NavigateUri=new Uri($"https://t.me/{bot}"), Padding=new Thickness(0,4,0,4), MinHeight=32,
+            NavigateUri=new Uri($"https://t.me/{bot}"),
             HorizontalAlignment=HorizontalAlignment.Left, VerticalAlignment=VerticalAlignment.Center
         };
+        if(compact)
+        {
+            link.Style=(Style)PageRoot.Resources["WelcomeFeedbackStyle"];
+            link.FlowDirection=Viewport.FlowDirection;
+            AutomationProperties.SetAutomationId(link,"WelcomeFeedback");
+        }
+        else
+        {
+            link.Padding=new Thickness(0,4,0,4);
+            link.MinHeight=32;
+        }
         ToolTipService.SetToolTip(link,$"@{bot}");
         AutomationProperties.SetName(link,title);
         AutomationProperties.SetHelpText(link,$"@{bot}");
@@ -78,6 +97,7 @@ public sealed partial class MainWindow
     internal Task CheckUpdates(bool manual=false)
     {
         if (_updateLifetime.IsCancellationRequested) return Task.CompletedTask;
+        if(manual) _startupCheckPending=false;
         if (manual && !App.Smoke && !App.Preview)
         {
             _manualUpdate=true;
@@ -104,10 +124,11 @@ public sealed partial class MainWindow
             }
             if (!_manualUpdate && release?.ShouldOffer(Updates.Skipped(SkippedRelease))!=true) return;
             // Login, Explorer activation and a transfer can each own a dialog at startup.
-            while (!token.IsCancellationRequested && (_busy || _transfers.Active ||
+            while (!token.IsCancellationRequested && AppWindow.IsVisible && (_busy || _confirming || _transfers.Active ||
                 VisualTreeHelper.GetOpenPopupsForXamlRoot(PageRoot.XamlRoot).Any(p=>p.IsOpen)))
                 await Task.Delay(500,token);
             token.ThrowIfCancellationRequested();
+            if(!AppWindow.IsVisible || _quitting) return;
             FileStream? ready=null;
             await Run("Проверяем обновления…",async () =>
             {
@@ -139,14 +160,16 @@ public sealed partial class MainWindow
                     }
                 }
             });
-            if (ready!=null)
-            {
-                Closed += (_,_) => LaunchInstaller(ready);
-                Close();
-            }
+            if (ready!=null) await QuitForUpdate(()=>LaunchInstaller(ready));
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested) { }
         finally { _manualUpdate=false; }
+    }
+
+    private Task QuitForUpdate(Action launch)
+    {
+        Closed+=(_,_)=>launch();
+        return QuitOwner();
     }
 
     private async Task<FileStream?> DownloadUpdate(HttpClient client, AppRelease release)

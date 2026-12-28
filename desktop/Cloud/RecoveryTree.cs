@@ -95,7 +95,7 @@ internal sealed class RecoveryTree : IDisposable
         if(stream.Length>64*1024*1024) throw new InvalidDataException();
         var data=JsonSerializer.Deserialize<TreePlan>(stream) ?? throw new InvalidDataException();
         var plan=TreePlan.Build(data.Chat,data.Files).Single();
-        if(Path.GetFileName(index)!=(destination?.Scope(plan,profile)??plan.Scope(profile))+".json") throw new InvalidDataException();
+        if(data.Author!=plan.Author || Path.GetFileName(index)!=(destination?.Scope(plan,profile)??plan.Scope(profile))+".json") throw new InvalidDataException();
         return plan;
     }
 
@@ -251,7 +251,7 @@ internal sealed partial class DriveClient
     }
 
     internal Task ReadTreeFile(long chat,TreeItem item,Func<string,Task> consume,CancellationToken token,string folder,bool allowRestricted) =>
-        Provider(chat,item.Name,false,async ()=>
+        Provider(chat,item.Name,false,token,async ()=>
     {
         bool restricted=item.Restricted;
         if(restricted && !allowRestricted || !Path.IsPathFullyQualified(folder)) throw new InvalidDataException();

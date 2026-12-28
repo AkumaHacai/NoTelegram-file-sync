@@ -3,17 +3,16 @@ param(
     [Parameter(Mandatory)][ValidateSet('x64','arm64')][string]$Arch,
     [Parameter(Mandatory)][string]$Crt,
     [string]$Wix = 'wix',
-    [string]$Destination = (Join-Path $PSScriptRoot '../target/dist')
+    [string]$Destination = (Join-Path $PSScriptRoot '../target/dist'),
+    [string]$StableFixture
 )
 $ErrorActionPreference='Stop'
 $Arch=$Arch.ToLowerInvariant()
 $repo=Split-Path -Parent $PSScriptRoot
 $project=([xml](Get-Content "$repo/desktop/TfsDesktop.csproj" -Raw)).Project.PropertyGroup
 $version=$project.Version
-# Windows Installer sees all previews and the final build as the same version.
-$laterPreview=$version -eq '0.7.6' -and $project.VersionSuffix -cmatch '^pre\.([1-9][0-9]*)$' -and [int]$Matches[1] -gt 1
-$replacePreview=if (($version -in @('0.7.4','0.7.6') -and !$project.VersionSuffix) -or
-    $laterPreview) { 'yes' } else { 'no' }
+. "$PSScriptRoot/msi-version.ps1"
+$msiVersion=Get-NoTFSMsiVersion $version $project.VersionSuffix
 $name="NoTFS-$version-win-$Arch"
 $work=New-Item -ItemType Directory -Path "$repo/target/$name-$([guid]::NewGuid())"
 $stage="$work/app"
@@ -62,9 +61,9 @@ $refs=[Collections.Generic.List[string]]::new()
 $directories=Write-TfsDirectory $stage
 $xml=@"
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
-  <Package Name="NoTFS" Manufacturer="NoTFS" Version="$version"
+  <Package Name="NoTFS" Manufacturer="NoTFS" Version="$msiVersion"
            Scope="perUser" UpgradeCode="65A320AF-50EC-49CA-9F52-E6EE7E07BC91" InstallerVersion="500">
-    <MajorUpgrade AllowSameVersionUpgrades="$replacePreview" DowngradeErrorMessage="A newer version of NoTFS is already installed." />
+    <MajorUpgrade DowngradeErrorMessage="A newer version of NoTFS is already installed." />
     <MediaTemplate EmbedCab="yes" />
     <StandardDirectory Id="LocalAppDataFolder">
       <Directory Id="Programs" Name="Programs">$directories</Directory>
@@ -85,7 +84,7 @@ if ($LASTEXITCODE) { throw 'Installer build failed' }
 & $Wix msi decompile "$work/$name.msi" -x "$work/check" -o "$work/check.wxs"
 if ($LASTEXITCODE) { throw 'Cannot extract installer' }
 $package=([xml](Get-Content -Raw -LiteralPath "$work/check.wxs")).Wix.Package
-if ($package.Name -ne 'NoTFS' -or $package.Version -ne $version -or
+if ($package.Name -ne 'NoTFS' -or $package.Version -ne $msiVersion -or
     !$package.SelectSingleNode(".//*[local-name()='Shortcut' and @Name='NoTFS']")) {
     throw 'Unexpected installer name, version or Start menu shortcut'
 }
@@ -93,6 +92,15 @@ foreach ($entry in ([xml]$xml).SelectNodes("//*[local-name()='File']")) {
     if ((Get-FileHash -LiteralPath $entry.Source).Hash -ne (Get-FileHash -LiteralPath "$work/check/File/$($entry.Id)").Hash) {
         throw "Installer payload mismatch: $($entry.Id)"
     }
+}
+# Use the candidate payload to test the transition to the final MSI version.
+# The fixture stays outside the distributable package directory.
+if ($StableFixture -and $project.VersionSuffix) {
+    $stableVersion=Get-NoTFSMsiVersion $version ''
+    $xml.Replace('Version="'+$msiVersion+'"','Version="'+$stableVersion+'"') |
+        Set-Content "$work/stable.wxs" -Encoding utf8NoBOM
+    & $Wix build "$work/stable.wxs" -arch $Arch -o $StableFixture
+    if ($LASTEXITCODE) { throw 'MSI upgrade fixture build failed' }
 }
 [IO.Compression.ZipFile]::CreateFromDirectory($stage,"$work/$name.zip")
 Copy-Item -LiteralPath "$work/$name.msi","$work/$name.zip" -Destination $dist -Force

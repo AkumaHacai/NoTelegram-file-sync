@@ -71,6 +71,10 @@ fn only_definitive_send_refusals_permit_replacing_an_intent() -> Result<()> {
     for (code, message, rejected) in [
         (400, "FILE_PART_INVALID", true),
         (429, "FLOOD_WAIT_60", true),
+        (400, "CHAT_WRITE_FORBIDDEN", true),
+        (403, "CHAT_WRITE_FORBIDDEN", true),
+        (403, "unknown", false),
+        (503, "CHAT_WRITE_FORBIDDEN", false),
         (400, "unknown", false),
         (503, "FILE_PART_INVALID", false),
     ] {

@@ -51,6 +51,8 @@ internal sealed record JobRun(Guid Id,JobBinding Binding,JobStart Start,DateTime
     public JobTotals Totals {get;init;}=new();
     public BackupExclusion[] Examples {get;init;}=[];
     public string? Receipt {get;init;}
+    public string? WarningKey {get;init;}
+    internal bool Sweep=>Binding.Kind==JobKind.Sync && Start==JobStart.Interval && Due==null && Retries==0;
 
     internal const int SampleLimit=8;
     internal bool Retryable=>Resumable && Status is JobStatus.Interrupted or JobStatus.Failed or JobStatus.Cancelled &&
@@ -62,8 +64,10 @@ internal sealed record JobRun(Guid Id,JobBinding Binding,JobStart Start,DateTime
         (Status==JobStatus.Running)==(Finished==null) && Retries>=0 &&
         Totals is {Sent:>=0,Downloaded:>=0,Skipped:>=0,Conflicts:>=0,Parts:>=0} &&
         Examples is {Length:<=SampleLimit} && Examples.All(e=>e is {Path.Length:>0 and <=201,Reason.Length:>0 and <32}) &&
+        (WarningKey==null || Sweep && WarningKey.Length==64 && WarningKey.All(char.IsAsciiHexDigit)) &&
         (Receipt==null || Binding.Kind==JobKind.Backup && Resumable && Receipt.Length is >0 and <=BackupCheckpoint.MaxBytes) &&
-        (RetryAt==null || Retryable && Retries<3 && Reason is JobReason.Offline or JobReason.Unconfirmed);
+        (RetryAt==null || Retryable && Retries<3 && (Reason is JobReason.Offline or JobReason.Unconfirmed ||
+            Status==JobStatus.Interrupted && Reason==JobReason.Stopped && Start!=JobStart.Manual));
 
     internal JobRun End(JobStatus status,JobReason reason,DateTimeOffset now)
     {
@@ -95,7 +99,8 @@ internal sealed class JobHistory(string directory,string profile)
         try
         {
             var saved=await store.Read();
-            if(saved.Length>Limit || saved.Any(r=>r is not {Valid:true}) ||
+            if(saved.Length>Limit+1 || saved.Any(r=>r is not {Valid:true}) ||
+                saved.Length>Limit && !saved.Any(r=>r.Sweep && r.Status==JobStatus.Running) ||
                 saved.DistinctBy(r=>r.Id).Count()!=saved.Length) throw new InvalidDataException();
             var active=new HashSet<string>();
             for(int i=0;i<saved.Length;i++)
@@ -109,7 +114,7 @@ internal sealed class JobHistory(string directory,string profile)
                 if(job.Status==JobStatus.Running)
                     saved[i]=job.End(JobStatus.Interrupted,JobReason.Stopped,DateTimeOffset.UtcNow);
             }
-            items=saved;
+            items=Bound(saved);
             Ready=true;
         }
         catch { Ready=false; throw new JobHistoryException(); }
@@ -122,13 +127,24 @@ internal sealed class JobHistory(string directory,string profile)
         await Load();
     }
 
+    // The serial transfer queue can have one provisional sweep. Keep its
+    // crash record without evicting an older job before the outcome is known.
+    private static JobRun[] Bound(JobRun[] list)
+    {
+        if(list.Length<=Limit) return list;
+        int remove=Array.FindLastIndex(list,r=>r.Status!=JobStatus.Running && !r.Retryable);
+        if(remove<0) throw new InvalidOperationException("Сначала завершите задания, ожидающие повтора.");
+        if(list.Length==Limit+1 && list.Any(r=>r.Sweep && r.Status==JobStatus.Running)) return list;
+        return [..list[..remove],..list[(remove+1)..]];
+    }
+
     private async Task Commit(Func<JobRun[],JobRun[]> update)
     {
         await writer.WaitAsync();
         try
         {
             if(!Ready) throw new JobHistoryException();
-            var next=update(items);
+            var next=Bound(update(items));
             if(next.Any(r=>!r.Valid)) throw new InvalidDataException();
             try { await store.Save(next); }
             catch { Ready=false; throw new JobHistoryException(); }
@@ -148,9 +164,11 @@ internal sealed class JobHistory(string directory,string profile)
         JobRun? retry=null)
     {
         JobRun run=new(Guid.NewGuid(),binding,start,due,DateTimeOffset.UtcNow,resumable);
+        string? previousWarning=null;
         await Commit(list=>
         {
             var previous=Array.Find(list,r=>r.Binding.Key==binding.Key);
+            previousWarning=previous?.WarningKey;
             if(previous?.Status==JobStatus.Running) throw new InvalidOperationException("Дождитесь окончания операции.");
             if(retry!=null)
             {
@@ -166,31 +184,34 @@ internal sealed class JobHistory(string directory,string profile)
                 next.Add(old.Binding.Key==binding.Key && old.Retryable?
                     old with {Resumable=false,Receipt=null,RetryAt=null}:old);
             }
-            if(next.Count>Limit)
-            {
-                int remove=next.FindLastIndex(r=>r.Status!=JobStatus.Running && !r.Retryable);
-                if(remove<0) throw new InvalidOperationException("Сначала завершите задания, ожидающие повтора.");
-                next.RemoveAt(remove);
-            }
             return next.ToArray();
         });
-        return new(this,run);
+        return new(this,run,previousWarning);
     }
 
-    internal Task Save(JobRun run)=>Commit(list=>
+    internal Task Save(JobRun run,bool fold=false)=>Commit(list=>
     {
         int i=Array.FindIndex(list,r=>r.Id==run.Id && r.Retries==run.Retries && r.Status==JobStatus.Running);
         if(i<0) throw new InvalidDataException();
+        if(fold)
+        {
+            var retained=list.Where(r=>r.Id!=run.Id).ToArray();
+            int previous=Array.FindIndex(retained,r=>r.Binding.Key==run.Binding.Key);
+            if(previous>=0 && run.Status==JobStatus.Completed && retained[previous].WarningKey!=null)
+                retained[previous]=retained[previous] with {WarningKey=null};
+            return retained;
+        }
         JobRun[] next=[..list];
         next[i]=run;
         return next;
     });
 }
 
-internal sealed class JobAttempt(JobHistory history,JobRun run)
+internal sealed class JobAttempt(JobHistory history,JobRun run,string? previousWarning=null)
 {
     private readonly JobTotals prior=run.Totals;
     internal bool CompletedWork {get;private set;}
+    internal bool RepeatedWarning {get;private set;}
     internal JobRun Run {get;private set;}=run;
     internal BackupCheckpoint? Checkpoint=>Run is {Resumable:true,Binding.Kind:JobKind.Backup} ?
         new(Run.Receipt,async state=>
@@ -229,6 +250,18 @@ internal sealed class JobAttempt(JobHistory history,JobRun run)
             result.Skipped>0?JobReason.Skipped:JobReason.None;
         Summary(new(prior.Sent+result.Uploaded,prior.Downloaded+result.Downloaded,
             result.Skipped,result.Conflicts),skipped,reason);
+        // Never silence an incomplete sample from an older adapter.
+        string? warning=null;
+        if(Run.Sweep && Run.Totals is {Sent:0,Downloaded:0} &&
+            reason is JobReason.Skipped or JobReason.Conflict or JobReason.Busy or JobReason.Space)
+        {
+            warning=result.WarningKey;
+            if(warning==null && result.Conflicts==0 && skipped.Count()==result.Skipped)
+                warning=Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(
+                    skipped.OrderBy(e=>e.Path,StringComparer.Ordinal).ThenBy(e=>e.Reason,StringComparer.Ordinal))));
+        }
+        Run=Run with {WarningKey=warning};
+        RepeatedWarning=warning!=null && warning==previousWarning;
     }
 
     internal void Backup(BackupResult result,BackupPlan plan,bool verify)
@@ -240,10 +273,23 @@ internal sealed class JobAttempt(JobHistory history,JobRun run)
             result.Skipped>0?JobReason.Skipped:JobReason.None);
     }
 
+    // Only an acknowledged cancellation on an orderly quit can be replayed.
+    // A crash, manual cancellation or uncertain delivery still requires review.
+    internal async Task Suspend()
+    {
+        var now=DateTimeOffset.UtcNow;
+        Run=Run.End(JobStatus.Interrupted,JobReason.Stopped,now);
+        if(Run.Retryable && Run.Start!=JobStart.Manual && Run.Retries<3)
+            Run=Run with {RetryAt=now};
+        await history.Save(Run);
+    }
+
     internal async Task Finish(JobStatus status,JobReason? reason=null)
     {
         Run=Run.End(status,reason??Run.Reason,DateTimeOffset.UtcNow);
-        await history.Save(Run);
+        bool fold=CompletedWork && Run.Sweep && (status==JobStatus.Completed &&
+            Run.Reason==JobReason.None && Run.Totals==new JobTotals() || status==JobStatus.Warning && RepeatedWarning);
+        await history.Save(Run,fold);
     }
 }
 #endif

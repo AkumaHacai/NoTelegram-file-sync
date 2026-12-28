@@ -133,6 +133,6 @@ Recurring backups save a checkpoint before writing a local key. A retry reuses t
 
 **Upgrading from 0.7.0?** Look for NoTFS in the Start menu. This is the new name for NotTelegram File Sync. Your existing profile, earlier backups and interval-based jobs carry over. Before going back to 0.7.0 or 0.7.1, switch calendar backups to hourly intervals or remove those jobs in 0.7.3. Those older versions cannot read a backup schedule containing fixed times and may connect directly.
 
-At startup NoTFS checks GitHub Releases. You choose whether to install an update. **Settings → Check for updates** also shows skipped releases. To stay portable, download a fresh ZIP. The built-in installer uses MSI.
+NoTFS checks GitHub Releases the first time its window opens after launch. A hidden start defers this check. You choose whether to install an update. **Settings → Check for updates** also shows skipped releases. To stay portable, download a fresh ZIP. The built-in installer uses MSI.
 
 The desktop app uses WinUI 3, Rust and TDLib. It is independent of Telegram. [Build from source](CONTRIBUTING.md#build-on-windows) · [Documentation](docs/README.md) · [Report a bug](https://github.com/AkumaHacai/NoTelegram-file-sync/issues/new/choose) · [Security](SECURITY.md) · [Apache-2.0](LICENSE) · [Third-party components](THIRD_PARTY_NOTICES.md)

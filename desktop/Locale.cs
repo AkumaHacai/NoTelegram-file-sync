@@ -11,6 +11,22 @@ internal static class Locale
     private static readonly string FileName = Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"TFS-Desktop","language.txt");
     private static readonly Dictionary<string,string[]> Text = Load();
+    // Only built-in keys have ordinals. Never collect dynamic messages,
+    // paths, names or formatted arguments from the translation boundary.
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string,byte>? Used=
+        App.Smoke ? new(StringComparer.Ordinal) : null;
+
+    internal static void RecordCoverage()
+    {
+        if(Used==null) return;
+        var seen=Text.Keys.Select((key,index)=>Used.ContainsKey(key)?index:-1).Where(i=>i>=0);
+        App.Record($"Built-in labels {Used.Count}/{Text.Count}. Covered indices {string.Join(',',seen)}");
+    }
+
+    internal static bool HasDotSeparator(string text) =>
+        text.IndexOfAny(['\u00B7','\u2022','\u2027','\u2219','\u22C5','\u25CF']) >= 0 ||
+        text.Contains(" . ",StringComparison.Ordinal);
+
     private static Dictionary<string,string[]> Load()
     {
         var text = new Dictionary<string,string[]>();
@@ -20,7 +36,7 @@ internal static class Locale
             while (input.ReadLine() is { } line)
             {
                 if (string.IsNullOrWhiteSpace(line)) continue;
-                if (App.Smoke && line.IndexOfAny(['\u00B7','\u2022','\u2027','\u2219','\u22C5','\u25CF']) >= 0)
+                if (App.Smoke && HasDotSeparator(line))
                     throw new InvalidDataException($"Use separate fields instead of dot separators in {name}: {line}");
                 var parts = line.Replace("\\n", "\n").Split('|');
                 if (parts.Length != Codes.Length || parts.Any(string.IsNullOrWhiteSpace)) throw new InvalidDataException(line);
@@ -54,7 +70,9 @@ internal static class Locale
     internal static bool Known(string s) => Text.ContainsKey(s);
     internal static string T(string key, params object[] values)
     {
-        var template=Text.TryGetValue(key,out var row) ? row[Current] : key;
+        if(!Text.TryGetValue(key,out var row)) return values.Length==0?key:string.Format(CultureInfo.CurrentCulture,key,values);
+        Used?.TryAdd(key,0);
+        var template=row[Current];
         return values.Length==0 ? template : string.Format(CultureInfo.CurrentCulture,template,values);
     }
 }
@@ -83,6 +101,10 @@ public sealed partial class MainWindow
             case PasswordBox pass:
                 Label(pass.PlaceholderText,v=>pass.PlaceholderText=v);
                 Label(pass.Header as string,v=>pass.Header=v);
+                break;
+            case SplitView { Pane: FrameworkElement pane, Content: FrameworkElement workspace }:
+                CaptureLabels(pane);
+                CaptureLabels(workspace);
                 break;
             case Panel panel:
                 foreach (var child in panel.Children.OfType<FrameworkElement>()) CaptureLabels(child);
@@ -125,12 +147,14 @@ public sealed partial class MainWindow
             Files.ItemTemplate=template;
         }
         Viewport.FlowDirection=Manager.FlowDirection=Status.FlowDirection=Progress.FlowDirection=dir;
+        Workspace.FlowDirection=FileCard.FlowDirection=ActionStrip.FlowDirection=dir;
+        SelectionPanel.FlowDirection=FileSummary.FlowDirection=dir;
         Files.FlowDirection=NameHeading.FlowDirection=SizeHeading.FlowDirection=dir;
         StatusHeading.FlowDirection=DateHeading.FlowDirection=dir;
         foreach(var label in _labels) label();
         if(AppIdError.Visibility==Visibility.Visible) FieldError(AppId,AppIdError,true);
         if(AppHashError.Visibility==Visibility.Visible) FieldError(AppHash,AppHashError,true);
-        WelcomeInfo.Child=FeedbackLink();
+        WelcomeInfo.Child=FeedbackLink(compact:true);
         UpdateSettingsRow.Children.Clear();
         UpdateSettingsRow.Children.Add(UpdateSettingsControl());
         RenderQueue();

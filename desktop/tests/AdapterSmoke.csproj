@@ -10,9 +10,10 @@
     <Compile Include="../Cloud/*.cs" />
     <Compile Include="../CloudBindings.cs" Condition="'$(OS)'=='Windows_NT'" />
     <Compile Include="../TransferQueue.cs" Link="TransferQueue.cs" />
+    <Compile Include="../RestoreReport.cs" Link="RestoreReport.cs" />
     <Compile Include="../DriveClient.cs" Link="DriveClient.cs" />
     <Compile Include="../DriveLinks.cs" Link="DriveLinks.cs" />
-    <Compile Include="../ExplorerIntegration.cs;../ExplorerRegistration.cs;../ExplorerFolders.cs" Condition="'$(OS)'=='Windows_NT'" />
+    <Compile Include="../StartupOptions.cs;../ExplorerIntegration.cs;../ExplorerRegistration.cs;../ExplorerFolders.cs" Condition="'$(OS)'=='Windows_NT'" />
     <Compile Include="../Updates.cs" Link="Updates.cs" />
   </ItemGroup>
 </Project>

@@ -6,6 +6,29 @@ using System.Text.Json.Serialization;
 
 namespace TfsDesktop;
 
+internal static class DisplayTime
+{
+    // Use the selected language's calendar (including the Persian new year),
+    // after conversion to local time. File names and stored timestamps stay invariant.
+    private static bool SameYear(DateTimeOffset date,DateTimeOffset reference)
+    {
+        var calendar=CultureInfo.CurrentCulture.DateTimeFormat.Calendar;
+        return calendar.GetYear(date.LocalDateTime)==calendar.GetYear(reference.LocalDateTime);
+    }
+
+    internal static string Date(DateTimeOffset date,DateTimeOffset? reference=null)=>
+        date.LocalDateTime.ToString(SameYear(date,reference??DateTimeOffset.Now)?"M":"d");
+    internal static string Full(DateTimeOffset date)=>date.LocalDateTime.ToString("g");
+    internal static string Clock(DateTimeOffset date)=>date.LocalDateTime.ToString("t");
+    internal static string Short(DateTimeOffset date,DateTimeOffset? reference=null)
+    {
+        var today=reference??DateTimeOffset.Now;
+        if(!SameYear(date,today)) return Full(date);
+        string separator=CultureInfo.CurrentCulture.TwoLetterISOLanguageName switch {"fa"=>"، ","zh"=>" ",_=>", "};
+        return Date(date,today)+separator+Clock(date);
+    }
+}
+
 internal sealed record Credentials(string Id, string Hash)
 {
     internal static Credentials? EnvironmentPair()
@@ -57,6 +80,9 @@ public sealed record DriveFile(long Id, string Name, long Size, long Date, bool 
         ? DriveClient.Display(path.Replace('/','\\'),1024) : DisplayName;
     [JsonIgnore] public string StatusLabel {get;init;}="";
     [JsonIgnore] public string StatusHint {get;init;}="";
+    [JsonIgnore] public string StatusGlyph {get;init;}="\uE753";
+    [JsonIgnore] public string StatusDescription=>StatusLabel==StatusHint || StatusHint.Length==0 ?
+        StatusLabel : StatusLabel+"\n"+StatusHint;
     [JsonIgnore] public bool VerifiedMatch {get;init;}
     [JsonIgnore] public string? LocalPath {get;init;}
     [JsonIgnore] public bool LocalOnly => Id<0;
@@ -79,10 +105,13 @@ public sealed record DriveFile(long Id, string Name, long Size, long Date, bool 
             return $"{label} ({DriveClient.Display(id,8)})";
         }
     }
-    public override string ToString() => $"{DisplayName}, {DateLabel}, {SizeLabel}";
-    public string SizeLabel => IsBackup ? "—" : Bytes(Size);
-    public string DateLabel => Date is >= 0 and <= 253402300799
-        ? DateTimeOffset.FromUnixTimeSeconds(Date).LocalDateTime.ToString("dd.MM.yyyy  HH:mm") : "—";
+    public override string ToString() => string.Join(", ",new[]{DisplayName,FullDate,SizeLabel}.Where(s=>s.Length>0));
+    public string SizeLabel => IsBackup ? "" : Bytes(Size);
+    public string DateLabel => Date is >0 and <=253402300799
+        ? DisplayTime.Short(DateTimeOffset.FromUnixTimeSeconds(Date)) : "";
+    [JsonIgnore] public string FileTooltip => FullDate.Length==0 ? DisplayPath : DisplayPath+"\n"+FullDate;
+    [JsonIgnore] public string FullDate => Date is >0 and <=253402300799
+        ? DisplayTime.Full(DateTimeOffset.FromUnixTimeSeconds(Date)) : "";
 
     public static string Bytes(long bytes)
     {
@@ -110,26 +139,83 @@ internal sealed record BackupPlan(long Files,long Bytes,long Skipped,long Limit,
     internal bool ComparePremium => !Premium && PremiumLimit>Limit && PremiumParts>0 && PremiumParts<MaxParts;
 }
 internal sealed record BackupProgress(string Stage, long Files, long Bytes, long Parts);
+internal sealed record RestoreProgress(long Parts,long Bytes);
+internal sealed record RestoreDisk(string Role,string Disk,long Required,long Available,long Shortfall);
+internal sealed record RestoreSpace(bool Ready,RestoreDisk[] Disks)
+{
+    internal bool Valid =>
+        Disks is [{Role:"both"}] or [{Role:"cache"},{Role:"output"}] &&
+        Disks.All(d=>d is {Disk.Length:>0,Required:>=0,Available:>=0} &&
+            d.Shortfall==Math.Max(0,d.Required-d.Available)) &&
+        Ready==Disks.All(d=>d.Shortfall==0);
+}
+internal sealed record RestorePreview(string Status,string Plan,long Files,long Bytes,long Parts,long Skipped,
+    long TransferBytes,long TemporaryBytes,RestoreProgress Retained,RestoreSpace Space,
+    string[]? Restricted=null,string? Token=null,long? CacheReadPart=null)
+{
+    internal static bool ValidToken(string? value) => value is {Length:64} && value.All(char.IsAsciiHexDigit);
+    internal bool Valid => Status=="partsAvailable" && ValidToken(Plan) &&
+        Files>=0 && Bytes>=0 && Parts>=0 && Skipped>=0 && TransferBytes>=0 && TemporaryBytes>=0 &&
+        Retained is {Parts:>=0,Bytes:>=0} && (Retained.Parts==0)==(Retained.Bytes==0) &&
+        Retained.Parts<=Parts && Retained.Bytes<=TemporaryBytes &&
+        (CacheReadPart==null || CacheReadPart>0 && CacheReadPart<=Parts && Retained.Parts<Parts) &&
+        (Retained.Parts==Parts)==(TransferBytes==0) && Space is {Valid:true} &&
+        (Restricted==null ? Token==null : Restricted.Length>0 && ValidToken(Token) &&
+            Restricted.All(p=>!string.IsNullOrEmpty(p) && p.Split('/').All(TreePlan.BackupSegment)));
+
+    internal bool Accepts(BackupResult result,bool allow)
+    {
+        // The helper can also verify a backup without writing any files.
+        // Only a restore receipt matching this check and decision is final.
+        string[] declined=allow || Restricted==null ? [] : Restricted;
+        return result.Status is "restored" or "restoredWithSkips" &&
+            result.Parts==Parts && result.Skipped==Skipped &&
+            (result.Reused ?? new RestoreProgress(0,0))==Retained &&
+            // The folder is already published. An older helper may not know
+            // the size of a part it could not clean up.
+            (result.Retained==null || result.Retained is {Parts:>0,Bytes:>=0} left &&
+                left.Parts<=Parts && left.Bytes<=TemporaryBytes) &&
+            result.Declined==declined.LongLength && (result.DeclinedPaths ?? []).SequenceEqual(declined) &&
+            (declined.Length==0 ? result.Files==Files && result.Bytes==Bytes :
+                result.Files<=Files && Files-result.Files<=result.Declined && result.Bytes<=Bytes);
+    }
+}
+internal sealed record RestoreProblem(string? RestoreFailure,long? Part,string? Status,RestoreProgress? Retained,
+    string? Retry,RestoreSpace? Space,bool CleanupPending=false,string? RestoreStage=null)
+{
+    internal static RestoreProblem? From(Exception error) => error.Data[typeof(RestoreProblem)] as RestoreProblem;
+}
 internal sealed record BackupResult(long Files, long Bytes, long Parts, long Skipped, string Catalog, DriveFile? File = null,
-    long Stored = 0,long Declined=0,string[]? Busy=null,bool? Verified=null);
+    long Stored = 0,long Declined=0,string[]? Busy=null,bool? Verified=null,string? Status=null,
+    string[]? DeclinedPaths=null,RestoreProgress? Reused=null,RestoreProgress? Retained=null);
 internal sealed record RecentFiles(long Chat, List<DriveFile> Files);
 internal sealed record UsedChats(List<Target> Targets, long[] Checked, bool Partial, List<RecentFiles> Recent);
 internal sealed record Target(long Id, string Title, string Kind, bool Forum=false, long GroupId=0,
-    int TopicId=0, bool Closed=false)
+    int TopicId=0, bool Closed=false,string? TopicName=null)
 {
     // Only the adapter resolves a local topic key to a Telegram destination.
     // Reject partial descriptors, especially when reloading an old schedule.
     private const long TopicRange=-(1L<<62);
     internal bool Allowed => TopicId>0 ?
         Forum && Kind=="group" && Id<=TopicRange && Id!=long.MinValue &&
-            GroupId is <0 and >TopicRange && !string.IsNullOrWhiteSpace(Title) :
-        TopicId==0 && GroupId==0 && !Closed &&
+            GroupId is <0 and >TopicRange && !string.IsNullOrWhiteSpace(Title) &&
+            (TopicName==null || !string.IsNullOrWhiteSpace(TopicName)) :
+        TopicId==0 && GroupId==0 && TopicName==null && !Closed &&
             (Id==0 && Kind=="saved" && !Forum ||
              Id is <0 and >TopicRange && (Kind=="group" || Kind=="private_channel" && !Forum) &&
              !string.IsNullOrWhiteSpace(Title));
     internal static bool IsTopicKey(long id)=>id<=TopicRange;
-    internal string DisplayName(int limit)=>TopicId>0 ?
-        $"#{TopicId} {DriveClient.Display(Title,limit)}" : DriveClient.Display(Title,limit);
+    internal string DisplayName(int limit)=>TopicName!=null ?
+        $"{DriveClient.Display(Title,limit/2)} ({DriveClient.Display(TopicName,limit/2)})" : DriveClient.Display(Title,limit);
+
+    internal string TopicFor(Target group)
+    {
+        if(TopicName!=null) return TopicName;
+        // Only old records have a joined title. Strip exactly the known
+        // prefix, never split a user's topic name at an arbitrary character.
+        var prefix=group.Title+" › ";
+        return Title.StartsWith(prefix,StringComparison.Ordinal) ? Title[prefix.Length..] : Title;
+    }
     internal bool WholeForum=>Forum && TopicId==0;
     internal bool CanWrite=>Allowed && !WholeForum && !Closed;
     internal long PhysicalId=>TopicId>0?GroupId:Id;
@@ -206,7 +292,7 @@ internal sealed record SyncIssue(string Relative,string Reason)
 {
     internal bool Valid=>Relative is {Length:>0 and <=32767} && Reason is "read" or "send" or "pending" or "verify" or "download" or "space" or "missing" or "rules" or "denied" or "databaseType" or "server" or "size" or "path";
 }
-internal sealed record SyncResult(int Uploaded, int Downloaded, int Conflicts, int Skipped,string[]? Restricted=null,string? Token=null,string[]? Busy=null,SyncIssue[]? Issues=null,string[]? Revisit=null,string[]? Deferred=null,BackupExclusion[]? Exclusions=null,int ExcludedCount=0,bool RetryConnection=false,bool Unconfirmed=false);
+internal sealed record SyncResult(int Uploaded, int Downloaded, int Conflicts, int Skipped,string[]? Restricted=null,string? Token=null,string[]? Busy=null,SyncIssue[]? Issues=null,string[]? Revisit=null,string[]? Deferred=null,BackupExclusion[]? Exclusions=null,int ExcludedCount=0,bool RetryConnection=false,bool Unconfirmed=false,string? WarningKey=null);
 internal sealed record Listing(List<DriveFile> Files, long? Next)
 {
     internal static string CountLabel(int shown,int loaded,bool more) =>
@@ -253,7 +339,7 @@ internal sealed partial class DriveClient : IDisposable
         _writer = writer;
     }
 
-    private DriveClient(Process process,EventWaitHandle signal) : this(process.StandardOutput, process.StandardInput,signal)
+    internal DriveClient(Process process,EventWaitHandle signal) : this(process.StandardOutput, process.StandardInput,signal)
     {
         _process = process;
         _ = DrainAsync(process.StandardError.BaseStream);
@@ -314,7 +400,7 @@ internal sealed partial class DriveClient : IDisposable
 
     internal static string Display(string? text, int limit = 380)
     {
-        if (string.IsNullOrEmpty(text)) return "—";
+        if (string.IsNullOrEmpty(text)) return "";
         var cleaned = new string(text.Select(c => char.IsControl(c) || c is (>= '\u202a' and <= '\u202e')
             or (>= '\u2066' and <= '\u2069') or '\u200e' or '\u200f' ? ' ' : c).ToArray());
         return cleaned.Length <= limit ? cleaned : cleaned[..limit] + "…";
@@ -333,20 +419,28 @@ internal sealed partial class DriveClient : IDisposable
         if (line is null) throw new IOException("Соединение с NoTFS закрыто. Повторите вход.");
         var response = JsonSerializer.Deserialize<JsonElement>(line);
         if (response.TryGetProperty("event", out _)) return response;
+        // Keep the existing exception types for queue cancellation, access
+        // revocation and retries. The caller can inspect the recovery report.
+        T WithRestore<T>(T error) where T:Exception
+        {
+            if(response.TryGetProperty("restoreFailure",out _) || response.TryGetProperty("retained",out _))
+                error.Data[typeof(RestoreProblem)]=response.Deserialize<RestoreProblem>(Json);
+            return error;
+        }
         if(response.TryGetProperty("cancelled",out var cancelled) && cancelled.ValueKind==JsonValueKind.True)
-            throw new OperationCanceledException();
+            throw WithRestore(new OperationCanceledException());
         if (!response.GetProperty("ok").GetBoolean())
         {
             string message=response.TryGetProperty("error",out var error) ? Display(error.GetString()) : "NoTFS не смог выполнить операцию.";
             if(response.TryGetProperty("stop",out var stop) && stop.GetString() is "access" or "throttled")
-                throw new RejectedDriveException(message,stop.GetString()=="throttled");
+                throw WithRestore(new RejectedDriveException(message,stop.GetString()=="throttled"));
             if(stop.ValueKind==JsonValueKind.String && stop.GetString()=="massEdit")
                 throw new MassEditException(message);
             if(response.TryGetProperty("backupFailure",out var reason) && reason.GetString() is "changed" or "pending" or "storage")
                 throw new BackupDeliveryException(reason.GetString()!,message);
             if(response.TryGetProperty("transient",out var temporary) && temporary.ValueKind==JsonValueKind.True)
-                throw new TemporaryDriveException(message);
-            throw new InvalidOperationException(message);
+                throw WithRestore(new TemporaryDriveException(message));
+            throw WithRestore(new InvalidOperationException(message));
         }
         return response;
     }
@@ -360,7 +454,7 @@ internal sealed partial class DriveClient : IDisposable
         using var probe=Start(TransportOptions(false));
         using var deadline=CancellationTokenSource.CreateLinkedTokenSource(cancel);
         deadline.CancelAfter(TimeSpan.FromSeconds(20));
-        using var registration=deadline.Token.Register(probe.StopProbe);
+        using var registration=deadline.Token.Register(probe.ForceStop);
         try
         {
             var reply=await probe.RequestAsync(new {op="checkproxy",proxy=wire},deadline.Token).ConfigureAwait(false);
@@ -405,14 +499,14 @@ internal sealed partial class DriveClient : IDisposable
     // The WinUI thread and Windows Cloud Files callbacks share one TDLib
     // session. Serialize complete commands including multi-event responses.
     private readonly SemaphoreSlim _commands = new(1,1);
-    internal Func<long,string,bool,Task<TransferJob>>? ObserveProvider {get;set;}
+    internal Func<long,string,bool,CancellationToken,Task<TransferJob>>? ObserveProvider {get;set;}
 
     // A provider operation includes validating and delivering the bytes and
     // releasing the lease. A successful pipe reply alone is not completion.
-    private async Task<T> Provider<T>(long chat,string name,bool sending,Func<Task<T>> work)
+    private async Task<T> Provider<T>(long chat,string name,bool sending,CancellationToken cancel,Func<Task<T>> work)
     {
         if(TransferJob.Current.Value!=null || ObserveProvider==null) return await work().ConfigureAwait(false);
-        var job=await ObserveProvider(chat,name,sending).ConfigureAwait(false);
+        var job=await ObserveProvider(chat,name,sending,cancel).ConfigureAwait(false);
         TransferJob.Current.Value=job;
         try
         {
@@ -422,7 +516,7 @@ internal sealed partial class DriveClient : IDisposable
         }
         catch(Exception ex)
         {
-            job.OnOwner(()=>job.Finish(ex is OperationCanceledException?TransferState.Cancelled:TransferState.Failed));
+            job.OnOwner(()=>job.Finish(ex is OperationCanceledException?TransferState.Cancelled:TransferState.Failed,Display(ex.Message)));
             throw;
         }
         finally { TransferJob.Current.Value=null; }
@@ -440,7 +534,7 @@ internal sealed partial class DriveClient : IDisposable
         {
             // Cancellation is scoped to the current pipe owner. Always drain the
             // terminal reply before the next request, including after Cancel.
-            using var registration=job!=null && _cancelEvent!=null
+            using var registration=token.CanBeCanceled && _cancelEvent!=null
                 ? token.Register(()=>_cancelEvent.Set()) : default;
             token.ThrowIfCancellationRequested();
             await WriteAsync(request).ConfigureAwait(false);
@@ -596,10 +690,10 @@ internal sealed partial class DriveClient : IDisposable
         return sent;
     }
 
-    internal async Task<DriveFile> CheckFileAsync(long chat,long id)
+    internal async Task<DriveFile> CheckFileAsync(long chat,long id,CancellationToken cancel=default)
     {
         if (chat > 0 || id <= 0) throw new InvalidDataException();
-        var file = (await RequestAsync(new { op = "locate", chat, id })).GetProperty("file").Deserialize<DriveFile>(Json);
+        var file = (await RequestAsync(new { op = "locate", chat, id },cancel)).GetProperty("file").Deserialize<DriveFile>(Json);
         return file is { Visible:true } && file.Id == id ? file : throw new InvalidDataException();
     }
 
@@ -671,6 +765,8 @@ internal sealed partial class DriveClient : IDisposable
         var result=response.Deserialize<SyncResult>(Json) ?? throw new InvalidDataException();
         if(result is {Uploaded:<0} or {Downloaded:<0} or {Conflicts:<0} || result.ExcludedCount<0 || result.ExcludedCount>result.Skipped || result.Exclusions?.Length>200 ||
             result.Exclusions?.Any(e=>e is not {Path.Length:>0,Reason.Length:>0})==true) throw new InvalidDataException();
+        if(result.WarningKey is {} key && (key.Length!=64 || !key.All(char.IsAsciiHexDigit)))
+            throw new InvalidDataException();
         if(result.Issues is {} issues && (issues.Length>64 || issues.Length>result.Skipped || issues.Any(i=>i is not {Valid:true})))
             throw new InvalidDataException();
         foreach(var list in new[]{result.Revisit,result.Deferred})
@@ -700,22 +796,43 @@ internal sealed partial class DriveClient : IDisposable
         BackupCheckpoint? checkpoint=null) =>
         BackupOperation(KeyRequest(new { op = "backup", folder=SourceRequest(folder,chat,SelectionMode.Backup), key, chat, token,verify,pre_skipped=preSkipped,live_sqlite=liveSqlite,rules=(selection??FileRules.Backup).Wire(true) },key,mode,password), chat, progress,checkpoint);
 
-    internal async Task<BackupResult> RestoreBackupAsync(long id,string key,string dest,long chat,Action<BackupProgress> progress,
-        string mode="local",string password="",Func<string[],Task<bool>>? confirm=null)
+    internal async Task<RestorePreview> CheckBackupAsync(long id,string key,string dest,long chat,Action<BackupProgress> progress,
+        string mode="local",string password="",CancellationToken cancel=default)
     {
-        if(chat>0) throw new InvalidDataException();
-        Task<JsonElement> Restore(object? decision)=>RequestAsync(
-            KeyRequest(new { op="restorebackup",id,key,dest,chat,decision },key,mode,password),backup:progress);
-        var reply=await Restore(null);
+        if(chat>0 || id<=0) throw new InvalidDataException();
+        var reply=await RequestAsync(KeyRequest(new {op="restorebackup",step="check",id,key,dest,chat},
+            key,mode,password),cancel,backup:progress);
+        cancel.ThrowIfCancellationRequested();
+        return reply.Deserialize<RestorePreview>(Json) is {Valid:true} plan ? plan : throw new InvalidDataException();
+    }
+
+    internal async Task<BackupResult> RestoreBackupAsync(long id,string key,string dest,long chat,Action<BackupProgress> progress,
+        string mode="local",string password="",Func<string[],Task<bool>>? confirm=null,RestorePreview? preview=null)
+    {
+        if(chat>0 || id<=0 || preview is not (null or {Valid:true,Space.Ready:true})) throw new InvalidDataException();
+        Task<JsonElement> Restore(object? decision,string? plan)
+        {
+            object request=plan==null ? new { op="restorebackup",id,key,dest,chat,decision } :
+                new { op="restorebackup",id,key,dest,chat,decision,step=new { confirm=plan } };
+            return RequestAsync(KeyRequest(request,key,mode,password),backup:progress);
+        }
+        bool approved=preview?.Restricted is {} restricted && confirm!=null && await confirm(restricted);
+        object? decision=preview?.Restricted==null ? null : new { token=preview.Token,allow=approved };
+        var reply=await Restore(decision,preview?.Plan);
         if(reply.TryGetProperty("restricted",out var list))
         {
             var token=reply.GetProperty("token").GetString();
-            if(token is not {Length:64} || list.Deserialize<string[]>() is not {Length:>0} paths)
+            string? plan=reply.TryGetProperty("plan",out var fingerprint) ? fingerprint.GetString() : null;
+            if(preview!=null || !RestorePreview.ValidToken(token) || plan!=null && !RestorePreview.ValidToken(plan) ||
+                list.Deserialize<string[]>() is not {Length:>0} paths)
                 throw new InvalidDataException();
             bool allow=confirm!=null && await confirm(paths);
-            reply=await Restore(new {token,allow});
+            reply=await Restore(new {token,allow},plan);
         }
-        return ReadBackupResult(reply);
+        var result=ReadBackupResult(reply);
+        if(result.Status=="contentVerified" || preview!=null && !preview.Accepts(result,approved))
+            throw new InvalidDataException();
+        return result;
     }
 
     private static object KeyRequest(object command, string key, string mode, string password)
@@ -748,6 +865,15 @@ internal sealed partial class DriveClient : IDisposable
         var result=reply.Deserialize<BackupResult>(Json);
         return result is { Files: >= 0, Bytes: >= 0, Parts: >= 0, Skipped: >= 0, Declined:>=0, Catalog.Length: > 0 }
             && (result.Busy==null || result.Busy.Length<=result.Skipped && result.Busy.All(p=>p is {Length:>0}))
+            && (result.DeclinedPaths==null || result.DeclinedPaths.LongLength==result.Declined && result.DeclinedPaths.All(p=>!string.IsNullOrEmpty(p)))
+            && (result.Reused==null || result.Reused is {Bytes:>=0,Parts:>=0} && result.Reused.Parts<=result.Parts)
+            && result.Status switch {
+                null => true, // pre-0.8 reply
+                "contentVerified" => result.Verified==true,
+                "restored" => result.Skipped==0 && result.Declined==0,
+                "restoredWithSkips" => (result.Skipped>0 || result.Declined>0) && (result.Declined==0 || result.DeclinedPaths!=null),
+                _ => false
+            }
             ? result : throw new InvalidDataException();
     }
 
@@ -794,7 +920,22 @@ internal sealed partial class DriveClient : IDisposable
         try { _writer.Dispose(); } catch(Exception ex) when(ex is IOException or InvalidOperationException) { }
     }
 
-    private void StopProbe()
+    // Give the adapter EOF first so it can flush TDLib state. A stalled
+    // request must not outlive the owner or overlap a replacement process.
+    internal async Task ShutdownAsync(int graceMs=5000)
+    {
+        if(_disposed || _process==null) return;
+        try { _writer.Close(); } catch(IOException) {}
+        using var limit=new CancellationTokenSource(graceMs);
+        try { await _process.WaitForExitAsync(limit.Token).ConfigureAwait(false); }
+        catch(OperationCanceledException)
+        {
+            ForceStop();
+            await _process.WaitForExitAsync().ConfigureAwait(false);
+        }
+    }
+
+    internal void ForceStop()
     {
         try { if (_process is { HasExited: false }) _process.Kill(); }
         catch (Exception ex) when(ex is InvalidOperationException or System.ComponentModel.Win32Exception) { }
@@ -806,6 +947,11 @@ internal sealed partial class DriveClient : IDisposable
         _disposed = true;
         try { _writer.Dispose(); } catch (IOException) { }
         _reader.Dispose();
+        if(_process is {HasExited:false} && !_process.WaitForExit(1500))
+        {
+            ForceStop();
+            _process.WaitForExit(2000);
+        }
         _process?.Dispose();
         _cancelEvent?.Dispose();
     }

@@ -37,7 +37,11 @@ public sealed partial class MainWindow
 
     private string PauseReason(ScheduleItem item)
     {
-        if(item.Backup!=null) return ReasonText(JobReason.Storage);
+        if(item.Backup!=null)
+        {
+            var reason=Binding(item) is {} binding ? _history?.Last(binding.Key)?.Reason : null;
+            return ReasonText(reason is JobReason.Access or JobReason.Throttled ? reason.Value : JobReason.Storage);
+        }
         return _pausedSyncReasons.TryGetValue(item.Target.Id,out var cause) && cause!=JobReason.Other ?
             ReasonText(cause) : T("Приостановлено. Проверьте задание.");
     }
@@ -65,6 +69,7 @@ public sealed partial class MainWindow
     private async Task TrackJob(TransferJob job,JobBinding binding,JobStart start,DateTimeOffset? due,
         bool resumable,JobRun? retry,Func<JobAttempt?,Task> work)
     {
+        job.BindingKey=binding.Key;
         if(_history==null && (App.Preview || App.Smoke)) { await work(null); return; }
         var history=_history??throw new JobHistoryException();
         var trace=await history.Begin(binding,start,due,resumable,retry);
@@ -85,6 +90,11 @@ public sealed partial class MainWindow
             // an upload. Never offer to publish a committed backup again.
             var status=trace.CompletedWork?JobStatus.Warning:
                 ex is OperationCanceledException?JobStatus.Cancelled:JobStatus.Failed;
+            if(job.StoppedByExit && status==JobStatus.Cancelled)
+            {
+                await trace.Suspend();
+                throw;
+            }
             await trace.Finish(status,JobFailure(ex));
             if(trace.Run.RetryAt is {} retryAt)
             {

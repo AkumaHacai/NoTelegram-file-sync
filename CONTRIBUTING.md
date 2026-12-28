@@ -29,6 +29,8 @@ For ARM64 install the matching MSVC and SDK libraries and run `rustup target add
 
 ## Check a change
 
+In WinUI, separate related fields with spacing, alignment or distinct rows. Avoid separator dots in text and drawn shapes. Give every table column a visible heading. Check long labels in both themes and all four languages.
+
 Run from the repository root. The docs checker needs Python 3.10 or later and the standard library. The normal test suite uses local fixtures. It does not need Telegram credentials.
 
 ```powershell
@@ -49,4 +51,4 @@ The project uses the [Apache License 2.0](LICENSE). Keep required copyright and 
 
 ## Как помочь по-русски
 
-Можно начать с проверки установки, правки инструкции или перевода. Для отчёта достаточно версии NoTFS, архитектуры, версии Windows и шагов на вымышленных файлах. Описание и обсуждение можно вести на русском. Ошибки, связанные с раскрытием данных, сообщайте [приватно](SECURITY.md). [Руководство для Windows](docs/desktop.md) · [Протоколы проверок](docs/status.md)
+Можно начать с проверки установки, правки инструкции или перевода. Для отчёта достаточно версии NoTFS, архитектуры, версии Windows и шагов на вымышленных файлах. Описание и обсуждение можно вести на русском. Ошибки, связанные с раскрытием данных, сообщайте [приватно](SECURITY.md). См. [руководство для Windows](docs/desktop.md) и [протоколы проверок](docs/status.md).

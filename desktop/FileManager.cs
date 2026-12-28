@@ -61,18 +61,23 @@ public sealed partial class MainWindow
         UpdateFolderHint();
     }
 
+    private void ShowFolderHint()
+    {
+        SectionHint.Visibility=VisibleIf(_showTips && !_compact);
+        ToolTipService.SetToolTip(FileCount,_showTips && _compact ? SectionHint.Text : null);
+    }
+
     private void UpdateFolderHint()
     {
-        SectionHint.Visibility=VisibleIf(_showTips);
         if(_folder is {} path && !_backupsOnly)
         {
             var item=new ScheduleItem(_destination,path,_syncRules.GetValueOrDefault(_destination.Id));
             SectionHint.Text=AttachedBackup(item) is {} full ? BackupStatus(full) : DriveClient.Display(path);
-            return;
         }
-        SectionHint.Text=T(_backupsOnly ? "Выберите копию и нажмите «Восстановить»." :
+        else SectionHint.Text=T(_backupsOnly ? "Выберите копию и нажмите «Восстановить»." :
             _comparisonFolder!=null && _folder==null ? "Сравнение с открытым чатом. Файлы не отправляются." :
             _space!=null ? "Файлы скачиваются при открытии." : "Синхронизация оставляет файлы на ПК.");
+        ShowFolderHint();
     }
 
     private long? _creatingBackup;
@@ -113,6 +118,7 @@ public sealed partial class MainWindow
 
     private async void SidebarClicked(object sender, ItemClickEventArgs args)
     {
+        CloseChats();
         if (_busy || args.ClickedItem is not TargetOption option || option.Target.Id == _destination.Id && !option.Target.WholeForum) return;
         // A saved shortcut never grants access. Resolve the current allowed
         // target again just as the group picker does.

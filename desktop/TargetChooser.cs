@@ -12,7 +12,7 @@ public sealed class TargetOption
 {
     internal Target Target { get; }
     public string Name { get; }
-    public string FullName => Target.TopicId>0 ? DriveClient.Display(Target.Title,256)+Target.Identity : Name+Target.Identity;
+    public string FullName => Name+Target.Identity;
     public string Glyph => Target.Kind=="private_channel" ? "\uE789" : char.ConvertFromUtf32((int)(Target.Id == 0 ? Symbol.Bookmarks : Symbol.People));
     public string ModeGlyph {get; init;}="";
     public string ModeLabel {get; init;}="";
@@ -22,10 +22,14 @@ public sealed class TargetOption
     internal TargetOption(Target target, bool selected)
     {
         Target = target;
-        Name = target.Id == 0 ? Locale.T("Избранное") : target.DisplayName(256);
+        Name = Caption(target);
         SelectionLabel = selected ? Locale.T("Выбрано") : "";
         Mark = selected ? Visibility.Visible : Visibility.Collapsed;
     }
+
+    internal static string Caption(Target target) => target.Id==0 ? Locale.T("Избранное") :
+        target.TopicName is {} topic ? Locale.T("{0}, тема «{1}»",DriveClient.Display(target.Title,128),DriveClient.Display(topic,128)) :
+        target.DisplayName(256);
 
     public override string ToString() => Name;
 }
@@ -49,13 +53,15 @@ public sealed partial class MainWindow
         ToolTipService.SetToolTip(TopicButton,T(ChooseTopic));
         LocalFolderButton.IsEnabled=active && !_busy && (!_destination.WholeForum || _folder!=null);
         UploadButton.IsEnabled=writable && !_busy;
-        ToolTipService.SetToolTip(UploadButton,!active || writable ? T("Загрузить") : T(_destination.Closed?ClosedTopic:TopicRequired));
+        ToolTipService.SetToolTip(UploadButton,!active || writable ? T("Отправить") : T(_destination.Closed?ClosedTopic:TopicRequired));
         SpaceButton.IsEnabled=!_busy && (writable || _space!=null || _resumePending);
         BackupButton.IsEnabled = AddFolderButton.IsEnabled = !_busy;
         Manager.AllowDrop=writable;
         Search.IsEnabled=active;
-        TargetTitle.Text = !active ? T("Выберите чат") : current.Name +
-            (_destination.WholeForum ? " — "+T(AllTopics) : _destination.Closed ? " — "+T("Закрыта") : "");
+        TargetTitle.Text = !active ? T("Выберите чат") : current.Name;
+        TargetState.Text=active && (_destination.WholeForum || _destination.Closed)
+            ? T(_destination.WholeForum ? AllTopics : "Закрыта") : "";
+        TargetState.Visibility=VisibleIf(TargetState.Text.Length!=0);
         ToolTipService.SetToolTip(TargetTitle, active ? current.FullName : TargetTitle.Text);
     }
 
@@ -107,7 +113,7 @@ public sealed partial class MainWindow
     {
         string filter = TargetSearch.Text.Trim();
         var rows = filter.Length == 0 ? _targetOptions :
-            _targetOptions.Where(row => row.Name.Contains(filter, StringComparison.OrdinalIgnoreCase)).ToArray();
+            _targetOptions.Where(row => row.FullName.Contains(filter, StringComparison.OrdinalIgnoreCase)).ToArray();
         TargetRows.ItemsSource = rows;
         TargetRows.Visibility = rows.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
         NoTargets.Visibility = rows.Length == 0 ? Visibility.Visible : Visibility.Collapsed;

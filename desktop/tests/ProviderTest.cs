@@ -76,6 +76,7 @@ internal sealed class ProviderTest(string temp) : ICloudStore
                 registered.Add(catalog.Root);
                 if(catalog.Root!=dir) throw new Exception("legacy root skipped");
                 await catalog.Refresh(pageFiles:[page[0]]);
+                if(!catalog.MayHaveOfflineFiles() || fake.downloads!=0) throw new Exception("quit check must never fetch a placeholder");
                 if(catalog.Count!=1 || !DriveLink.HideLegacy(root,catalog,profile,-5,[page[0]]) || File.GetAttributes(pending).HasFlag(FileAttributes.Hidden))
                     throw new Exception("unloaded document shortcut hidden");
                 await catalog.Refresh(pageFiles:page);
@@ -769,8 +770,16 @@ internal sealed class ProviderTest(string temp) : ICloudStore
                 fake.corrupt=false;
                 await folder.Scan(true);
                 if(!CloudNative.Inspect(path).Offline || await File.ReadAllTextAsync(path)!="third edit") throw new Exception("rehydrate");
+                folder.SuspendMonitoring(true);
                 folder.Start();
+                await File.WriteAllTextAsync(path,"paused");
+                File.SetLastWriteTimeUtc(path,DateTime.UtcNow.AddMinutes(-1));
+                await folder.Scan(automatic:true);
+                if(fake.uploads!=3) throw new Exception("paused cloud upload");
                 await File.WriteAllTextAsync(path,"automatic");
+                folder.SuspendMonitoring(false);
+                folder.RequestScan();
+                folder.RequestScan();
                 using(var timeout=new CancellationTokenSource(55000))
                 {
                     while(fake.uploads!=4 || !CloudNative.Inspect(path).InSync || verified.Count<4) await Task.Delay(150,timeout.Token);

@@ -994,7 +994,7 @@ dependencies = [
 
 [[package]]
 name = "tfs"
-version = "0.7.6"
+version = "0.9.0"
 dependencies = [
  "anyhow",
  "base64",
@@ -1004,6 +1004,7 @@ dependencies = [
  "rusqlite",
  "serde",
  "serde_json",
+ "sha2",
  "tempfile",
  "tfs-agent",
  "tfs-archive",
@@ -1049,7 +1050,7 @@ dependencies = [
 
 [[package]]
 name = "tfs-telegram"
-version = "0.7.6"
+version = "0.9.0"
 dependencies = [
  "anyhow",
  "base64",

@@ -1,5 +1,41 @@
 # NoTFS changes
 
+## 0.9.0-pre.3 for Windows 11 (test build)
+
+- A retry after a chat list or permission failure keeps pending edits in other folders. A real network wake still requests a full check.
+- Cancelling a folder prompt takes effect even if focus moves during dismissal. Hiding an unanswered prompt defers it. Neither action authorizes an upload.
+- The restore report distinguishes a confirmed cache count from the last successful check. If Telegram is unavailable, expand **Last check** to see the older count.
+- Search a group's topics by name or number. Closed topics can be viewed but cannot receive files. Filtering clears the selection.
+- In compact windows, use **More actions** for folder comparison and refresh. Ctrl+F opens search, Esc closes it and F5 refreshes the list. A plus after the count means more files may load.
+- Cloud mode and chat connection dialogs keep the main effects visible and put the rest under **Details**. Key storage hints are shorter. The sign-in screen uses a static folder icon.
+
+## 0.9.0-pre.2 for Windows 11
+
+This preview includes the shared restore work from the 0.8 branch. The current stable release is [0.7.6](https://github.com/AkumaHacai/NoTelegram-file-sync/releases/tag/v0.7.6).
+
+- Resize the window and use Ctrl+F to search. In compact mode the menu next to the chat title opens the chat list. Settings now has separate tabs for preferences and additional tools.
+- Review which restore parts were confirmed before an interruption. If Telegram is unavailable, retry the check. A local read problem and a damaged backup have different messages.
+- General now lists uploaded documents even when Telegram returns no results for a document-only filter. The request keeps the selected topic, and the client checks each message before showing a file.
+- Keep scheduled work due when a destination is temporarily unavailable. The app checks the selected group or topic, including General, and Saved Messages before starting the job.
+- Reconcile cloud writes after a lost response. An ambiguous send stays pending until the server result is known. Repeated idle checks preserve useful entries in job history.
+- Keep other jobs running while a file needs a decision. A pending question takes priority in the tray. Quit NoTFS and sign out of Telegram are separate actions.
+- Windows Installer now orders previews within the same release. The upgrade tests compare installed files with the portable package and verify a synthetic profile.
+
+## 0.9.0-pre.1 for Windows 11
+
+[Preview branch](https://github.com/AkumaHacai/NoTelegram-file-sync/tree/codex/0.9-background) / [Windows guide in Russian](docs/desktop.md) / [Test plan](docs/technical-plan.md#09)
+
+- Check an encrypted backup before downloading its volumes. Choose the destination, supply the key and check which parts are available, how much data to download and how much space each drive needs. Keep your original key file or access to the key message and its password.
+- To resume, select the same backup and parent folder. NoTFS reuses verified data when available. Open the restore report in Transfers to review the result and skipped files. Clearing completed transfers or exiting discards the reports.
+- Starting at Windows sign-in and staying in the notification area after closing the window are independent choices. Both start off. Pause defers new work. Full exit stops transfers. Download online-only files before disconnecting a folder.
+- A later chat refresh can reconnect a saved folder after a partial response. A manually cancelled transfer stays cancelled on exit. File Explorer commands stay in the current Windows session.
+- After an interrupted restore, verified encrypted volumes expire after seven days of inactivity. Cleanup runs when the profile next opens. Source exclusions stay in a completed restore report without marking the restore as incomplete.
+- A locked file can wait in the background while other folders run. The tray flags deferred decisions and paused folders. Automatic sign-in retries temporary connection failures. Scheduled work checks the exact destination even when the chat list is incomplete.
+- Hidden startup delays the update check until the window opens. The notification icon can return after an Explorer restart. A second launch explains when NoTFS is closing or is already open in another Windows session.
+- The welcome screen puts [Telegram feedback](https://t.me/ReplyForMe_app) in the top right and omits the routine credentials status. First-use help and the test network warning remain visible when relevant.
+
+Exit all copies before installing the matching x64 or ARM64 MSI, or extract the ZIP into an empty directory. Disable Windows startup before moving or uninstalling that copy. These preview packages are unsigned. Compare each file with `SHA256SUMS.txt` and keep independent backups. Stable updates stay on 0.7.6. See the candidate and published installer checks in [Actions](https://github.com/AkumaHacai/NoTelegram-file-sync/actions/workflows/installer.yml). Physical sleep, a new Windows session, all key locations on a clean profile and live topic routing still need manual verification.
+
 ## 0.7.6 · File versions, Telegram topics and folder management
 
 [Windows 11 stable release](https://github.com/AkumaHacai/NoTelegram-file-sync/releases/tag/v0.7.6) · [Test results](docs/status.md#076-release-checks) · [Changes since 0.7.5](https://github.com/AkumaHacai/NoTelegram-file-sync/compare/v0.7.5...v0.7.6)

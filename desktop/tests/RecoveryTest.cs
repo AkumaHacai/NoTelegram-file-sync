@@ -85,6 +85,26 @@ internal static class RecoveryTest
             var legacy=Path.Combine(prefs,selected.Scope("user")+".json");
             File.WriteAllText(legacy,JsonSerializer.Serialize(selected));
             Require(RecoveryTree.Load(legacy,"user").Files.Single().Id==edit.Id);
+            File.WriteAllText(legacy,JsonSerializer.Serialize(selected with {Author=selected.Author+1}));
+            try { RecoveryTree.Load(legacy,"user"); throw new Exception("Retargeted recovery author"); }
+            catch(InvalidDataException){}
+            // A registry script from a backup requires explicit consent. A
+            // synchronization tree rejects this extension even before mounting.
+            var registry=item with {Name="run.reg",Tree="Home/run.reg"};
+            Require(registry.Restricted && !DriveLink.SafeDocument(registry.Name));
+            try { TreePlan.Build(selected.Chat,[registry]); throw new Exception("Mounted a registry script"); }
+            catch(InvalidDataException){}
+            foreach(string name in new[]{"setup.ps1","setup.exe"})
+            {
+                var executable=item with {Name=name,Tree="Home/"+name};
+                var snapshot=TreePlan.Build(selected.Chat,[executable]).Single();
+                var stored=Path.Combine(prefs,snapshot.Scope("user")+".json");
+                File.WriteAllText(stored,JsonSerializer.Serialize(snapshot));
+                Require(RecoveryTree.Load(stored,"user").Files.Single().Restricted);
+                File.WriteAllText(stored,JsonSerializer.Serialize(snapshot with {Files=[executable with {Token=new string('d',64)}]}));
+                try { RecoveryTree.Load(stored,"user"); throw new Exception("Replaced restricted file"); }
+                catch(InvalidDataException){}
+            }
             var log=new StringWriter();
             using var client=new DriveClient(new StringReader("""
                 {"event":"treeEntry","index":0}

@@ -42,7 +42,9 @@ fn separate_topics_general_and_legacy_view_isolate_identical_files() -> Result<(
     let (mut client, sent) = fake(replies);
     let list = client.drive_topics(GROUP, false)?;
     assert_eq!(list.len(), 3);
-    assert_eq!(list[1].title, list[2].title);
+    assert_eq!(list[0].topic_name.as_deref(), Some("General"));
+    assert_eq!(list[1].topic_name.as_deref(), Some("Work"));
+    assert_eq!(list[1].topic_name, list[2].topic_name);
     assert_ne!(list[1].id, list[2].id);
     for t in list {
         assert_eq!(t.group_id, GROUP);
@@ -103,7 +105,7 @@ fn only_selected_topic_is_persisted_and_renames_do_not_redirect_sends() -> Resul
     let key = choices[1].id;
     first.drive_select(key)?;
     let mut renamed = topic(2);
-    renamed["info"]["name"] = json!("Renamed");
+    renamed["info"]["name"] = json!("Renamed › 新");
     let mut closed = renamed.clone();
     closed["info"]["is_closed"] = json!(true);
     let mut hidden = renamed.clone();
@@ -134,7 +136,9 @@ fn only_selected_topic_is_persisted_and_renames_do_not_redirect_sends() -> Resul
     assert!(client.drive_select(key).is_err());
     client.topics = crate::topics::TopicBook::load(&cache, ME)?;
     assert!(client.drive_select(choices[0].id).is_err());
-    assert!(client.drive_select(key)?.title.ends_with("Renamed"));
+    let selected = client.drive_select(key)?;
+    assert_eq!(selected.topic_name.as_deref(), Some("Renamed › 新"));
+    assert_eq!(selected.title, supergroup()["title"]);
     assert_eq!(client.drive_send_caption(&path, CAPTION)?.chat_id, key);
     for _ in 0..4 {
         let error = client.drive_require_write().unwrap_err();
@@ -751,5 +755,138 @@ fn damaged_topic_cache_cannot_redirect_a_saved_job_or_block_other_chats() -> Res
     assert_eq!(client.drive_select(0)?.id, 0);
     assert_eq!(client.drive_select(GROUP)?.id, GROUP);
     assert_eq!(fs::read(path)?, b"broken");
+    Ok(())
+}
+
+#[test]
+fn cold_scheduled_topics_are_rechecked_by_id_including_general() -> Result<()> {
+    for n in [1, 2, 3] {
+        for closed in [true, false] {
+            let mut selected = topic(n);
+            selected["info"]["is_closed"] = json!(closed);
+            let (mut client, sent) = fake(vec![
+                supergroup(),
+                forum(),
+                listing(&[1, 2, 3], 0),
+                json!({"@type":"error","code":400,"message":"Chat not found"}),
+                json!({"@type":"chats","total_count":1,"chat_ids":[GROUP]}),
+                supergroup(),
+                forum(),
+                selected,
+            ]);
+            let target = client
+                .drive_topics(GROUP, false)?
+                .into_iter()
+                .find(|t| t.topic_id == n)
+                .unwrap();
+            let result = client.with_drive_target_info(target.id, |session, live| {
+                live.require_write()?;
+                assert_eq!(session.drive_target_id(), target.id);
+                assert_eq!((live.group_id, live.topic_id), (GROUP, n));
+                Ok(())
+            });
+            assert_eq!(result.is_err(), closed, "{result:?}");
+            assert_eq!(client.drive_target_id(), 0);
+            let calls = sent.borrow();
+            assert_eq!(calls.iter().filter(|q| kind(q) == "getChats").count(), 1);
+            assert!(calls.iter().all(|q| kind(q).starts_with("get")));
+            assert_eq!(calls.last().unwrap()["forum_topic_id"], n);
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn general_keeps_its_topic_but_omits_the_empty_query_document_filter() -> Result<()> {
+    // TDLib 1.8.71 returned no rows with this combination even when the
+    // document was visible in the history and in a nonempty filename search.
+    for (n, term) in [(1, ""), (1, "report"), (2, "")] {
+        let (mut client, sent) = fake(vec![
+            supergroup(),
+            forum(),
+            listing(&[1, 2], 0),
+            supergroup(),
+            forum(),
+            topic(n),
+            supergroup(),
+            forum(),
+            topic(n),
+            json!({"@type":"foundChatMessages","messages":[tagged(79,1),tagged(78,2),post()],"next_from_message_id":0}),
+        ]);
+        let target = client.drive_topics(GROUP, false)?[(n - 1) as usize].clone();
+        client.drive_select(target.id)?;
+        let result = client.drive_search(None, term)?;
+        assert_eq!(result.files.len(), 1);
+        assert_eq!(result.files[0].id, 80 - i64::from(n));
+        let sent = sent.borrow();
+        let request = sent.last().unwrap();
+        assert_eq!(kind(request), "searchChatMessages");
+        assert_eq!(request["chat_id"], GROUP);
+        assert_eq!(
+            request["topic_id"],
+            json!({"@type":"messageTopicForum","forum_topic_id":n})
+        );
+        assert_eq!(request["query"], term);
+        if n == 1 && term.is_empty() {
+            assert!(
+                request["filter"].is_null(),
+                "General drops documents with the empty search filter"
+            );
+        } else {
+            assert_eq!(kind(&request["filter"]), "searchMessagesFilterDocument");
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn general_catalog_paginates_past_text_and_filters_neighbors_and_other_authors() -> Result<()> {
+    let boundary = 8 << 20;
+    let mut text = tagged(11 << 20, 1);
+    text["content"] = json!({"@type":"messageText","text":{"text":"report"}});
+    let mut other = tagged(6 << 20, 1);
+    other["sender_id"]["user_id"] = json!(ME + 1);
+    for own in [false, true] {
+        let (mut client, sent) = fake(vec![
+            supergroup(),
+            forum(),
+            listing(&[1], 0),
+            supergroup(),
+            forum(),
+            topic(1),
+            supergroup(),
+            forum(),
+            topic(1),
+            json!({"@type":"foundChatMessages","messages":[text,tagged(10<<20,2),post()],"next_from_message_id":boundary}),
+            supergroup(),
+            forum(),
+            topic(1),
+            json!({"@type":"foundChatMessages","messages":[tagged(7<<20,1),other,tagged(5<<20,2)],"next_from_message_id":0}),
+        ]);
+        let target = client.drive_topics(GROUP, false)?[0].id;
+        client.drive_select(target)?;
+        let first = client.drive_catalog(None, "", own)?;
+        assert!(first.files.is_empty());
+        assert_eq!(first.next, Some(boundary));
+        let last = client.drive_catalog(first.next, "", own)?;
+        assert_eq!(last.next, None);
+        assert_eq!(last.files.len(), if own { 1 } else { 2 });
+        assert!(last.files.iter().all(|f| f.chat_id == target));
+        assert_eq!(last.files[0].id, 7 << 20);
+        assert!(last.files[0].mine);
+        if !own {
+            assert!(!last.files[1].mine && last.files[1].caption.is_empty());
+        }
+        let sent = sent.borrow();
+        let requests: Vec<_> = sent
+            .iter()
+            .filter(|q| kind(q) == "searchChatMessages")
+            .collect();
+        assert_eq!(requests.len(), 2);
+        assert_eq!(requests[1]["from_message_id"], boundary);
+        assert!(requests.iter().all(|r| r["chat_id"] == GROUP
+            && r["topic_id"]["forum_topic_id"] == 1
+            && r["filter"].is_null()));
+    }
     Ok(())
 }

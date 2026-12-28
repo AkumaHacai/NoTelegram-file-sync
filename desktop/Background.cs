@@ -21,8 +21,14 @@ public sealed partial class MainWindow
     private TaskCompletionSource? _dialogReady;
     private async Task WaitForDialog(CancellationToken token)
     {
-        while(_busy) await (_dialogReady??=new(TaskCreationOptions.RunContinuationsAsynchronously)).Task.WaitAsync(token);
+        while(_busy || _confirming || _question!=null)
+        {
+            if(_busy) await (_dialogReady??=new(TaskCreationOptions.RunContinuationsAsynchronously)).Task.WaitAsync(token);
+            else await Task.Delay(100,token);
+        }
         token.ThrowIfCancellationRequested();
+        if(!AppWindow.IsVisible && !_quitting && !App.Smoke && !App.Preview)
+            ReceivePath(ExplorerRequest.Show);
     }
 
     private TransferJob Schedule(Target target,string label,Func<TransferJob,Task> work,Action? cancelled=null) =>
@@ -167,11 +173,11 @@ public sealed partial class MainWindow
         using(ExecutionContext.SuppressFlow()) _=IndexFiles(target,[file]);
     }
 
-    private async Task VerifySelection(Target target,DriveFile file)
+    private async Task VerifySelection(Target target,DriveFile file,CancellationToken cancel=default)
     {
         // A refresh may have replaced the adapter's allowed-document list while
         // the item waited in the queue. Check the original selection again.
-        var live=await Client.CheckFileAsync(target.Id,file.Id);
+        var live=await Client.CheckFileAsync(target.Id,file.Id,cancel);
         if(live.Name!=file.Name || live.Size!=file.Size || live.Date!=file.Date || live.Mine!=file.Mine ||
             file.Version!=null && live.CatalogDocument!=file.CatalogDocument)
             throw new InvalidOperationException("Файл изменился или недоступен. Обновите список");

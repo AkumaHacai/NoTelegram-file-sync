@@ -194,6 +194,9 @@ enum Request {
     Select {
         chat: i64,
     },
+    CheckTarget {
+        chat: i64,
+    },
     CompareFolder {
         paths: Option<Vec<String>>,
         #[serde(default)]
@@ -244,6 +247,8 @@ enum Request {
         token: String,
     },
     RestoreBackup {
+        #[serde(default)]
+        step: backup::RestoreStep,
         decision: Option<Decision>,
         chat: i64,
         id: i64,
@@ -329,11 +334,15 @@ impl<R: BufRead, W: Write> Pipe<R, W> {
     }
 
     fn error(&mut self, error: anyhow::Error) -> Result<()> {
+        let mut send = |mut reply: Value| {
+            backup::report_failure(&error, &mut reply);
+            self.send(reply)
+        };
         if error.is::<tfs_telegram::transfer::Cancelled>() {
-            return self.send(json!({"ok":false,"cancelled":true,"error":"Передача отменена"}));
+            return send(json!({"ok":false,"cancelled":true,"error":"Передача отменена"}));
         }
         if error.is::<sync::MassEdit>() {
-            return self.send(
+            return send(
                 json!({"ok":false,"error":error.to_string(),"stop":"massEdit","transient":false}),
             );
         }
@@ -348,7 +357,7 @@ impl<R: BufRead, W: Write> Pipe<R, W> {
                 "access"
             };
             let message = stop.map_or_else(|| error.to_string(), ToString::to_string);
-            return self.send(json!({"ok":false,"error":message,"stop":reason,"transient":false}));
+            return send(json!({"ok":false,"error":message,"stop":reason,"transient":false}));
         }
         let message = error.to_string();
         let backup = match message.as_str() {
@@ -361,7 +370,7 @@ impl<R: BufRead, W: Write> Pipe<R, W> {
         if let Some(reason) = backup {
             reply["backupFailure"] = json!(reason);
         }
-        self.send(reply)
+        send(reply)
     }
 }
 
@@ -411,7 +420,8 @@ fn listed_file(session: &Session, file: &DriveFile) -> Value {
 
 fn target_row(target: &tfs_telegram::DriveTarget) -> Value {
     json!({"id":target.id,"title":target.title,"kind":target.kind,
-        "forum":target.forum,"groupId":target.group_id,"topicId":target.topic_id,"closed":target.closed})
+        "forum":target.forum,"groupId":target.group_id,"topicId":target.topic_id,
+        "topicName":target.topic_name,"closed":target.closed})
 }
 
 #[derive(Default)]
@@ -502,7 +512,7 @@ impl Request {
     }
 
     fn check_destination(&self, active: i64) -> Result<()> {
-        if let Self::Select { chat } = self {
+        if let Self::Select { chat } | Self::CheckTarget { chat } = self {
             ensure!(*chat <= 0, "Личные чаты недоступны");
         }
         if let Some(chat) = self.worker_chat() {
@@ -647,6 +657,14 @@ impl Library {
                 row["ok"] = json!(true);
                 Ok(row)
             }
+            // A directory page can be incomplete after wake. Validate this
+            // exact destination without retargeting the visible library.
+            Request::CheckTarget { chat } => session.with_drive_target_info(chat, |_, target| {
+                target.require_write()?;
+                let mut row = target_row(target);
+                row["ok"] = json!(true);
+                Ok(row)
+            }),
             Request::Select { chat } => {
                 let target = session.drive_select(chat)?;
                 *self = Self {
@@ -715,13 +733,18 @@ impl Library {
                 )?;
                 // Publication is final even when the subsequent download fails or is cancelled.
                 if let Some(key) = recovery_key {
-                    result["verified"] = json!(job.verify(session, &root, key, report).is_ok());
+                    let verified = job.verify(session, &root, key, report).is_ok();
+                    result["verified"] = json!(verified);
+                    if verified {
+                        result["status"] = json!("contentVerified");
+                    }
                 }
                 result["file"] = display(&root);
                 self.seen.insert(root.id, root);
                 Ok(result)
             }
             Request::RestoreBackup {
+                step,
                 decision,
                 chat,
                 id,
@@ -747,7 +770,14 @@ impl Library {
                     // Downloads remain available even after a subscription expires.
                     limit: tfs_telegram::PREMIUM_LIMIT,
                 };
-                job.restore(session, &root, key, &dest, decision, report)
+                job.restore(
+                    session,
+                    &root,
+                    key,
+                    &dest,
+                    backup::RestoreRequest { step, decision },
+                    report,
+                )
             }
             Request::RemoveFolders { .. } => removal::folders(session, profile.path()),
             Request::RemovePlan { root, .. } => {
@@ -917,6 +947,13 @@ impl Library {
     }
 }
 
+// Called only after taking the exclusive SessionDir lock.
+fn cleanup_profile(profile: &std::path::Path) -> bool {
+    backup::cleanup_cache(profile);
+    let staging_pending = sync::cleanup_staging(profile).is_err();
+    tfs_agent::Restore::recover_pending(profile).is_err() || staging_pending
+}
+
 fn serve(test: bool, pipe: &mut Pipe<impl BufRead, impl Write>) -> Result<()> {
     let Some(first) = pipe.read()? else {
         return Ok(());
@@ -930,9 +967,7 @@ fn serve(test: bool, pipe: &mut Pipe<impl BufRead, impl Write>) -> Result<()> {
     };
     let path = paths::resolve(&telegram::profile_path(!test)?)?;
     let profile = SessionDir::open(&path)?;
-    let staging_pending = sync::cleanup_staging(profile.path()).is_err();
-    let cleanup_pending =
-        tfs_agent::Restore::recover_pending(profile.path()).is_err() || staging_pending;
+    let cleanup_pending = cleanup_profile(profile.path());
     let mut login = LoginChannel { pipe, verify };
     let mut session = match &proxy {
         Some(route) => Session::connect_via(profile.path(), test, &mut login, route)?,

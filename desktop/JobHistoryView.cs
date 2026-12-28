@@ -6,7 +6,7 @@ namespace TfsDesktop;
 
 public sealed partial class MainWindow
 {
-    private static string JobTime(DateTimeOffset time)=>time.ToLocalTime().ToString("g");
+    private static string JobTime(DateTimeOffset time)=>DisplayTime.Full(time);
     private static string RetryLabel(DateTimeOffset time)=>T("Повтор запланирован на {0}",JobTime(time));
     private string DueText(DateTimeOffset due)=>due<=DateTimeOffset.UtcNow && _transfers.Active ?
         T("Ожидает завершения другой передачи."):NextLabel(due);
@@ -18,7 +18,7 @@ public sealed partial class MainWindow
         JobStatus.Running=>"Выполняется",_=>"Ошибка"
     });
 
-    private static string LastResult(JobRun run)=>T("Последний запуск — {0}. {1}",JobTime(run.Started),JobStatusText(run.Status));
+    private static string LastResult(JobRun run)=>T("Последний запуск в {0}. {1}",JobTime(run.Started),JobStatusText(run.Status));
 
     private static string ReasonText(JobReason reason)=>T(reason switch
     {
@@ -48,28 +48,49 @@ public sealed partial class MainWindow
         JobKind.Sync=>"Синхронизация",JobKind.Export=>DatabaseTitle,_=>"Резервная копия"
     });
 
-    private static Grid HistoryRow(JobRun run)
+    private static Grid HistoryRow(JobRun run,string? path=null)
     {
-        var grid=new Grid{ColumnSpacing=12,Margin=new Thickness(0,6,0,6),HorizontalAlignment=HorizontalAlignment.Stretch};
+        var grid=new Grid{ColumnSpacing=11,Padding=new Thickness(0,10,0,10),
+            HorizontalAlignment=HorizontalAlignment.Stretch,RowSpacing=4};
         grid.ColumnDefinitions.Add(new ColumnDefinition{Width=GridLength.Auto});
         grid.ColumnDefinitions.Add(new ColumnDefinition());
+        grid.ColumnDefinitions.Add(new ColumnDefinition{Width=GridLength.Auto,MaxWidth=156});
+        grid.ColumnDefinitions.Add(new ColumnDefinition{Width=GridLength.Auto});
+        grid.RowDefinitions.Add(new RowDefinition{Height=GridLength.Auto});
+        grid.RowDefinitions.Add(new RowDefinition{Height=GridLength.Auto});
+        void Add(FrameworkElement element,int col,int row,int span=1)
+        {
+            Grid.SetColumn(element,col);
+            Grid.SetRow(element,row);
+            Grid.SetRowSpan(element,span);
+            grid.Children.Add(element);
+        }
         var icon=new FontIcon{FontSize=17,Glyph=run.Status switch
         {
             JobStatus.Completed=>"\uE73E",JobStatus.Running=>"\uE895",JobStatus.Failed=>"\uE783",
             JobStatus.Warning=>"\uE7BA",_=>"\uE769"
         }};
-        var text=new StackPanel{Spacing=3};
         string kind=JobKindText(run);
-        string title=$"{JobStatusText(run.Status)}   {JobTime(run.Started)}";
-        var label=Note($"{kind}   {run.Binding.Folder}");
-        label.TextTrimming=TextTrimming.CharacterEllipsis;
-        label.MaxLines=1;
-        text.Children.Add(Note(title,true));
-        text.Children.Add(label);
-        Grid.SetColumn(text,1);
-        grid.Children.Add(icon);
-        grid.Children.Add(text);
-        AutomationProperties.SetName(grid,title+" "+label.Text);
+        string source=path??run.Binding.Folder;
+        string state=run is {Reason:JobReason.Busy,Status:JobStatus.Warning} ? T("Файл занят") : JobStatusText(run.Status);
+        var folder=SecondaryText(source);
+        folder.MaxLines=1;
+        folder.TextTrimming=TextTrimming.CharacterEllipsis;
+        folder.FlowDirection=FlowDirection.LeftToRight;
+        folder.TextReadingOrder=TextReadingOrder.UseFlowDirection;
+        ToolTipService.SetToolTip(folder,source);
+        var stamp=SecondaryText(DisplayTime.Short(run.Started));
+        stamp.HorizontalAlignment=HorizontalAlignment.Right;
+        ToolTipService.SetToolTip(stamp,JobTime(run.Started));
+        var status=SecondaryText(state);
+        status.HorizontalAlignment=HorizontalAlignment.Right;
+        Add(icon,0,0,2);
+        Add(Note(kind,true),1,0);
+        Add(folder,1,1);
+        Add(stamp,2,0);
+        Add(status,2,1);
+        Add(new FontIcon{Glyph=Locale.Current==2?"\uE76B":"\uE76C",FontSize=11},3,0,2);
+        AutomationProperties.SetName(grid,string.Join(", ",kind,source,JobTime(run.Started),state));
         return grid;
     }
 
@@ -78,14 +99,17 @@ public sealed partial class MainWindow
         var panel=new StackPanel{Spacing=5};
         var totals=run.Totals;
         var name=run.Binding.Saved?T("Избранное"):run.Binding.Destination;
-        panel.Children.Add(Note($"{run.Binding.Folder}   /   {name}",true));
+        panel.Children.Add(DialogRow("\uE8B7",run.Binding.Kind==JobKind.Export?run.Binding.Folder:current?.Source??run.Binding.Folder,path:true));
+        panel.Children.Add(DialogRow("\uE716",name));
+        panel.Children.Add(Note(T("Начало в {0}",JobTime(run.Started))));
         string trigger=T(run.Start switch
         {
             JobStart.Manual=>"Вручную",JobStart.BusyFiles=>"Повтор для занятых файлов",
             JobStart.Interval when run.Binding.Kind==JobKind.Sync=>"Автоматически",
             JobStart.Interval=>"По интервалу",_=>"По расписанию"
         });
-        panel.Children.Add(Note(trigger+(run.Retries>0?"   "+T("Повторов — {0}",run.Retries):"")));
+        panel.Children.Add(Note(trigger));
+        if(run.Retries>0) panel.Children.Add(Note(T("Повторных попыток {0}",run.Retries)));
         if(run.Previous!=JobReason.None && run.Previous!=run.Reason)
             panel.Children.Add(Note(T(run.Previous switch
             {
@@ -94,7 +118,7 @@ public sealed partial class MainWindow
                 _=>"Прошлая попытка не завершилась."
             })));
         if(run.Due is {} due && run.Started-due>=TimeSpan.FromMinutes(1))
-            panel.Children.Add(Note(T("Плановое время — {0}",JobTime(due))));
+            panel.Children.Add(Note(T("Запланировано на {0}",JobTime(due))));
         if(run.Finished is {} finished && run.Status!=JobStatus.Interrupted)
             panel.Children.Add(Note(T("Завершено в {0}",JobTime(finished))));
         if(run.Reason!=JobReason.None) panel.Children.Add(Note(ReasonText(run.Reason),true));
@@ -167,66 +191,101 @@ public sealed partial class MainWindow
         }
         while(true)
         {
-            var panel=new StackPanel{Spacing=9,MinWidth=Math.Clamp(PageRoot.ActualWidth-140,0,460)};
-            var list=new ListView{MaxHeight=152,SelectionMode=ListViewSelectionMode.Single,
-                HorizontalContentAlignment=HorizontalAlignment.Stretch};
-            AutomationProperties.SetName(list,T(JobHistoryTitle));
-            var mode=new ComboBox{HorizontalAlignment=HorizontalAlignment.Stretch,
-                HorizontalContentAlignment=HorizontalAlignment.Stretch};
-            mode.Items.Add(T("Все задания"));
-            mode.Items.Add(T("Требует внимания"));
-            if(filter!=null) mode.Items.Add(T("Выбранная папка"));
-            mode.SelectedIndex=filter==null?0:2;
-            AutomationProperties.SetName(mode,T("Показать задания"));
-            var clear=new Button{Content=T("Очистить"),IsEnabled=!_transfers.Active && history.Items.Count>0};
-            var toolbar=new Grid{ColumnSpacing=8};
-            toolbar.ColumnDefinitions.Add(new ColumnDefinition());
-            toolbar.ColumnDefinitions.Add(new ColumnDefinition{Width=GridLength.Auto});
-            Grid.SetColumn(clear,1);
-            toolbar.Children.Add(mode);
-            toolbar.Children.Add(clear);
-            panel.Children.Add(toolbar);
-            panel.Children.Add(list);
-            var details=new StackPanel();
-            panel.Children.Add(details);
-            var dialog=FolderDialog(JobHistoryTitle,panel,"Повторить");
-            if(dialog.Content is ScrollViewer scroll)
-                scroll.MaxHeight=Math.Clamp(PageRoot.ActualHeight-234,310,520);
+            var panel=new StackPanel{Spacing=8};
+            var dialog=QuestionDialog(JobHistoryTitle,panel,"",378);
             dialog.CloseButtonText=T("Закрыть");
-            dialog.DefaultButton=ContentDialogButton.Close;
+            var list=new ListView{MaxHeight=324,SelectionMode=ListViewSelectionMode.None,IsItemClickEnabled=true};
+            AutomationProperties.SetAutomationId(list,"JobHistoryList");
+            AutomationProperties.SetName(list,T(JobHistoryTitle));
+            var empty=Note(T("В этой группе пока нет запусков."));
+            var details=new StackPanel{Visibility=Visibility.Collapsed};
+            panel.Children.Add(list);
+            panel.Children.Add(empty);
+            panel.Children.Add(details);
+            var menu=new MenuFlyout();
+            var options=new Button{Content=new FontIcon{Glyph="\uE712",FontSize=16},Flyout=menu,
+                Style=(Style)Application.Current.Resources["SubtleButtonStyle"]};
+            AutomationProperties.SetName(options,T("Показать задания"));
+            var heading=new Grid{Width=((ScrollViewer)dialog.Content).Width,ColumnSpacing=8};
+            heading.ColumnDefinitions.Add(new ColumnDefinition());
+            heading.ColumnDefinitions.Add(new ColumnDefinition{Width=GridLength.Auto});
+            var title=Note(T(JobHistoryTitle),true);
+            title.FontSize=20;
+            title.VerticalAlignment=VerticalAlignment.Center;
+            heading.Children.Add(title);
+            Grid.SetColumn(options,1);
+            heading.Children.Add(options);
+            dialog.Title=heading;
             JobRun? selected=null;
             bool clearing=false;
-            void Select()
-            {
-                details.Children.Clear();
-                selected=(list.SelectedItem as Grid)?.Tag as JobRun;
-                var current=selected==null?null:CurrentJob(selected);
-                dialog.IsPrimaryButtonEnabled=selected!=null && !_transfers.Active &&
-                    CanRetry(selected,current,DateTimeOffset.UtcNow);
-                dialog.SecondaryButtonText=selected?.Retryable==true?T("Завершить повторы"):"";
-                dialog.IsSecondaryButtonEnabled=!_transfers.Active;
-                if(selected!=null) details.Children.Add(HistoryDetails(selected,current));
-                else details.Children.Add(Note(T("В этой группе пока нет запусков.")));
-            }
+            int mode=filter==null?0:2;
+
             void Fill()
             {
                 list.Items.Clear();
+                var sources=new Dictionary<string,string>();
+                foreach(var item in Schedules())
+                    if(Binding(item) is {Kind:not JobKind.Export} binding) sources.TryAdd(binding.Key,item.Source);
                 foreach(var run in history.Items)
                 {
-                    if(mode.SelectedIndex==1 && run.Status is JobStatus.Completed or JobStatus.Running ||
-                        mode.SelectedIndex==2 && filter?.Contains(run.Binding.Key)!=true) continue;
-                    var row=HistoryRow(run);
+                    if(mode==1 && run.Status is JobStatus.Completed or JobStatus.Running ||
+                        mode==2 && filter?.Contains(run.Binding.Key)!=true) continue;
+                    var row=HistoryRow(run,sources.GetValueOrDefault(run.Binding.Key));
                     row.Tag=run;
-                    list.Items.Add(row);
+                    var entry=new ListViewItem{Content=row,Tag=run,Padding=new Thickness(4,0,4,0),
+                        HorizontalContentAlignment=HorizontalAlignment.Stretch};
+                    AutomationProperties.SetName(entry,AutomationProperties.GetName(row));
+                    list.Items.Add(entry);
                 }
-                list.Visibility=VisibleIf(list.Items.Count>0);
-                if(list.Items.Count>0) list.SelectedIndex=0;
-                Select();
+                empty.Visibility=VisibleIf(list.Items.Count==0);
+                list.Visibility=VisibleIf(list.Items.Count!=0);
             }
-            Fill();
-            list.SelectionChanged+=(_,_)=>Select();
-            mode.SelectionChanged+=(_,_)=>Fill();
+            void FilterOption(string label,int index)
+            {
+                var choice=new RadioMenuFlyoutItem{Text=T(label),IsChecked=mode==index};
+                choice.Click+=(_,_)=>{mode=index; Fill();};
+                menu.Items.Add(choice);
+            }
+            FilterOption("Все задания",0);
+            FilterOption("Требует внимания",1);
+            if(filter!=null) FilterOption("Выбранная папка",2);
+            menu.Items.Add(new MenuFlyoutSeparator());
+            var clear=new MenuFlyoutItem{Text=T("Очистить"),IsEnabled=!_transfers.Active && history.Items.Count>0};
             clear.Click+=(_,_)=>{clearing=true;dialog.Hide();};
+            menu.Items.Add(clear);
+            Fill();
+            list.ItemClick+=(_,args)=>
+            {
+                if(args.ClickedItem is not FrameworkElement {Tag:JobRun run}) return;
+                selected=run;
+                var current=CurrentJob(run);
+                list.Visibility=options.Visibility=Visibility.Collapsed;
+                title.Text=JobKindText(run);
+                details.Children.Clear();
+                details.Children.Add(HistoryDetails(run,current));
+                details.Visibility=Visibility.Visible;
+                dialog.PrimaryButtonText=CanRetry(run,current,DateTimeOffset.UtcNow)?T("Повторить"):"";
+                dialog.IsPrimaryButtonEnabled=!_transfers.Active;
+                dialog.SecondaryButtonText=run.Retryable?T("Завершить повторы"):"";
+                dialog.IsSecondaryButtonEnabled=!_transfers.Active;
+                dialog.CloseButtonText=T("Назад");
+                ((ScrollViewer)dialog.Content).ChangeView(null,0,null,true);
+            };
+            dialog.CloseButtonClick+=(_,args)=>
+            {
+                if(selected==null) return;
+                args.Cancel=true;
+                var previous=selected;
+                selected=null;
+                details.Visibility=Visibility.Collapsed;
+                title.Text=T(JobHistoryTitle);
+                list.Visibility=options.Visibility=Visibility.Visible;
+                dialog.PrimaryButtonText=dialog.SecondaryButtonText="";
+                dialog.CloseButtonText=T("Закрыть");
+                var item=list.Items.OfType<ListViewItem>().First(i=>ReferenceEquals(i.Tag,previous));
+                list.ScrollIntoView(item);
+                item.Focus(FocusState.Programmatic);
+            };
             var action=await dialog.ShowAsync();
             if(_transfers.Active) return;
             if(clearing)

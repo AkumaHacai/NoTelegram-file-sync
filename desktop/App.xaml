@@ -48,6 +48,53 @@
                     <SolidColorBrush x:Key="IconBrush" Color="{ThemeResource SystemColorWindowColor}" />
                 </ResourceDictionary>
             </ResourceDictionary.ThemeDictionaries>
+            <Style x:Key="MutedSymbol" TargetType="FontIcon">
+                <Setter Property="Foreground" Value="{ThemeResource SubtleBrush}"/>
+            </Style>
+            <Style x:Key="SelectedTopic" TargetType="Border">
+                <Setter Property="Background" Value="{ThemeResource SelectionBrush}"/>
+            </Style>
+            <Style x:Key="WideSelection" TargetType="Grid">
+                <Setter Property="Background" Value="{ThemeResource SelectionBrush}"/>
+            </Style>
+            <Style x:Key="ActiveQueue" TargetType="Button" BasedOn="{StaticResource SubtleButtonStyle}">
+                <Setter Property="Foreground" Value="{ThemeResource BrandBrush}"/>
+            </Style>
+            <DataTemplate x:Key="RestoreOffline">
+                <Viewbox Width="20" Height="20" AutomationProperties.AccessibilityView="Raw">
+                    <Canvas Width="22" Height="22">
+                        <Path Stroke="{ThemeResource SystemFillColorCautionBrush}" StrokeThickness="1.5"
+                              StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round"
+                              Data="M2,2 L20,20 M7.6,4.6 A6,6 0 0 1 17,8.5 A4.3,4.3 0 0 1 20,15 M15,17 H6 A4.7,4.7 0 0 1 6,7.6"/>
+                    </Canvas>
+                </Viewbox>
+            </DataTemplate>
+            <Style x:Key="CloudUpload" TargetType="Button" BasedOn="{StaticResource DefaultButtonStyle}">
+                <Setter Property="MinWidth" Value="230"/>
+                <Setter Property="MinHeight" Value="32"/>
+                <Setter Property="Padding" Value="4,4"/>
+                <Setter Property="FontSize" Value="13"/>
+                <Setter Property="ContentTemplate">
+                    <Setter.Value>
+                        <DataTemplate>
+                            <TextBlock Text="{Binding}" TextAlignment="Center" TextWrapping="Wrap"/>
+                        </DataTemplate>
+                    </Setter.Value>
+                </Setter>
+            </Style>
+            <Style x:Key="RestoreAvailable" TargetType="FontIcon">
+                <Setter Property="Glyph" Value="&#xE73E;"/>
+                <Setter Property="FontSize" Value="15"/>
+                <Setter Property="Foreground" Value="{ThemeResource SystemFillColorSuccessBrush}"/>
+            </Style>
+            <Style x:Key="RestoreWarning" TargetType="FontIcon">
+                <Setter Property="Glyph" Value="&#xE7BA;"/>
+                <Setter Property="FontSize" Value="19"/>
+                <Setter Property="Foreground" Value="{ThemeResource SystemFillColorCautionBrush}"/>
+            </Style>
+            <Style x:Key="RestoreDeficit" TargetType="TextBlock">
+                <Setter Property="Foreground" Value="{ThemeResource SystemFillColorCautionBrush}"/>
+            </Style>
             <Style x:Key="Panel" TargetType="Border">
                 <Setter Property="Background" Value="{ThemeResource PanelBrush}"/>
                 <Setter Property="BorderBrush" Value="{ThemeResource PanelEdge}"/>
@@ -62,6 +109,17 @@
                 <Setter Property="Foreground" Value="{ThemeResource HeadingBrush}"/>
             </Style>
 
+            <DataTemplate x:Key="RestrictedPath">
+                <Grid ColumnDefinitions="Auto,*" ColumnSpacing="10">
+                    <FontIcon Glyph="&#xE8A5;" FontSize="16" VerticalAlignment="Center"/>
+                    <TextBlock Text="{Binding}" Grid.Column="1" FlowDirection="LeftToRight"
+                               TextReadingOrder="UseFlowDirection" TextWrapping="Wrap" VerticalAlignment="Center"/>
+                </Grid>
+            </DataTemplate>
+            <Style x:Key="DialogDivider" TargetType="Border">
+                <Setter Property="Height" Value="1"/>
+                <Setter Property="Background" Value="{ThemeResource PanelEdge}"/>
+            </Style>
             <Style x:Key="Detail" TargetType="TextBlock">
                 <Setter Property="FontSize" Value="15"/>
                 <Setter Property="TextWrapping" Value="Wrap"/>
@@ -82,6 +140,22 @@
                 <Setter Property="Height" Value="42"/>
                 <Setter Property="Padding" Value="12,0"/>
                 <Setter Property="CornerRadius" Value="7"/>
+            </Style>
+            <Style x:Key="SettingsPresenter" TargetType="FlyoutPresenter">
+                <Setter Property="Padding" Value="0"/>
+                <Setter Property="MaxWidth" Value="464"/>
+                <Setter Property="CornerRadius" Value="8"/>
+            </Style>
+            <Style x:Key="SettingsLink" TargetType="HyperlinkButton">
+                <Setter Property="Foreground" Value="{ThemeResource HeadingBrush}"/>
+                <Setter Property="HorizontalAlignment" Value="Stretch"/>
+                <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+            </Style>
+            <Style x:Key="SettingsFooter" TargetType="Border">
+                <Setter Property="Background" Value="{ThemeResource PageBrush}"/>
+                <Setter Property="Padding" Value="22,16"/>
+                <Setter Property="BorderThickness" Value="0,1,0,0"/>
+                <Setter Property="BorderBrush" Value="{ThemeResource PanelEdge}"/>
             </Style>
             <Style x:Key="ManagerCommand" TargetType="Button" BasedOn="{StaticResource Secondary}">
                 <Setter Property="Height" Value="38"/>

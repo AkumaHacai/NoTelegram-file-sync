@@ -1,6 +1,13 @@
 using TfsDesktop;
 using System.Text.Json;
 
+if(args is ["--stalled-fixture"])
+{
+    Console.WriteLine("ready");
+    await Task.Delay(TimeSpan.FromMinutes(1));
+    return;
+}
+
 if(args is ["--read-fixture",var fixture])
 {
     Console.WriteLine(Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(await File.ReadAllBytesAsync(fixture))));
@@ -87,6 +94,26 @@ if(args is ["--vss-test"] || args is ["--copy-tree"])
 #endif
 
 if(args.Contains("--cloud-native")) { await NativeTest.Run(); await TreeTest.Run(); await ProviderTest.Run(); return; }
+var originalCulture=System.Globalization.CultureInfo.CurrentCulture;
+try
+{
+    var instant=new DateTimeOffset(2026,12,31,23,49,0,TimeSpan.FromHours(-8));
+    foreach(string code in new[]{"ru","en","fa","zh-Hans"})
+    {
+        var culture=System.Globalization.CultureInfo.GetCultureInfo(code);
+        System.Globalization.CultureInfo.CurrentCulture=culture;
+        var local=instant.ToLocalTime();
+        Check(DisplayTime.Full(instant)==local.ToString("g",culture));
+        Check(DisplayTime.Short(instant,instant).Contains(local.ToString("t",culture)));
+        Check(DisplayTime.Date(instant,instant)==local.ToString("M",culture));
+        Check(DisplayTime.Short(instant,instant.AddYears(1))==local.ToString("g",culture));
+        Check(DisplayTime.Short(instant.ToOffset(TimeSpan.FromHours(10)),instant)==DisplayTime.Short(instant,instant));
+        Check(DisplayTime.Date(instant,instant.AddYears(1))==local.ToString("d",culture));
+        Check(new DriveFile(4,"date.txt",1,-1).DateLabel=="");
+    }
+}
+finally { System.Globalization.CultureInfo.CurrentCulture=originalCulture; }
+Console.WriteLine("Passed: local time zone, year boundaries, short and full dates in ru/en/fa/zh-Hans.");
 await UpdateTest.Run();
 ScheduleTest.Calendar();
 await FolderChangesTest.Run();
@@ -723,7 +750,7 @@ var attention=new TransferQueue().Enqueue(0,"Saved","Backup",job=>
 });
 Check(attention is { State: TransferState.Warning,Detail:"unverified",Active:false,Percent:null });
 var observed=new TransferQueue();
-protocol.ObserveProvider=(chat,name,_)=>Task.FromResult(observed.Observe(chat,"Group",name));
+protocol.ObserveProvider=(chat,name,_,_)=>Task.FromResult(observed.Observe(chat,"Group",name));
 var remote=new DriveClient.CloudStore(protocol,-4,false);
 var listing=await remote.List(null);
 var firstDoc=listing.Files.Single();
@@ -795,6 +822,7 @@ Check(JsonSerializer.Deserialize<JsonElement>(readLog.ToString()).GetProperty("a
 Check(JsonSerializer.Deserialize<JsonElement>(readLog.ToString()).GetProperty("folder").GetString()==treeDestination);
 Console.WriteLine("Passed: recover across empty history pages with an independent destination.");
 await RecoveryTest.Run();
+await BackupRestoreTest.Run();
 await TopicRemovalTest.Run();
 #if WINDOWS
 ExplorerTest.Run();
@@ -820,6 +848,48 @@ internal static class QueueTests
 
     internal static async Task Run()
     {
+        var child=new System.Diagnostics.ProcessStartInfo(Environment.ProcessPath!)
+        {
+            RedirectStandardInput=true,RedirectStandardOutput=true,RedirectStandardError=true,
+            UseShellExecute=false,CreateNoWindow=true
+        };
+        if(Path.GetFileNameWithoutExtension(child.FileName).Equals("dotnet",StringComparison.OrdinalIgnoreCase))
+            child.ArgumentList.Add(typeof(QueueTests).Assembly.Location);
+        child.ArgumentList.Add("--stalled-fixture");
+        using(var process=System.Diagnostics.Process.Start(child)!)
+        using(var adapter=new DriveClient(process,new EventWaitHandle(false,EventResetMode.ManualReset)))
+        {
+            if(await process.StandardOutput.ReadLineAsync()!="ready") throw new Exception("Stalled fixture");
+            await adapter.ShutdownAsync(100).WaitAsync(TimeSpan.FromSeconds(5));
+            if(!process.HasExited) throw new Exception("Orphaned adapter");
+        }
+
+        var suspended=new TransferQueue();
+        int starts=0;
+        suspended.SetAvailability(true,false);
+        using var cancelledRead=new CancellationTokenSource();
+        var read=suspended.AdmitProvider(1,"","",cancelledRead.Token);
+        cancelledRead.Cancel();
+        try { await read; throw new Exception("Read passed pause"); }
+        catch(OperationCanceledException) {}
+        var provider=suspended.AdmitProvider(1,"","",default);
+        var held=suspended.Enqueue(1,"","",_=>{starts++;return Task.CompletedTask;});
+        suspended.SetAvailability(true,true);
+        suspended.SetAvailability(true,false);
+        suspended.SetAvailability(false,true);
+        if(starts!=0 || suspended.Waiting!=2 || provider.IsCompleted) throw new Exception("Pause lost on reconnect");
+        suspended.SetAvailability(false,false);
+        suspended.SetAvailability(false,false);
+        var admitted=await provider.WaitAsync(TimeSpan.FromSeconds(2));
+        if(admitted.State!=TransferState.Running) throw new Exception("Provider did not resume");
+        admitted.Finish(TransferState.Succeeded);
+        if(starts!=1 || held.State!=TransferState.Succeeded) throw new Exception("Duplicate resume");
+        suspended.SetAvailability(true,false);
+        var pending=suspended.Enqueue(1,"","",_=>throw new Exception());
+        suspended.Stop();
+        suspended.SetAvailability(false,false);
+        if(pending.State!=TransferState.Cancelled || suspended.Active) throw new Exception("Shutdown started queued work");
+
         var queue=new TransferQueue();
         using var signal=new EventWaitHandle(false,EventResetMode.ManualReset);
         var pipe=new DelayedReply();

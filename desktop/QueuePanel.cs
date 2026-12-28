@@ -40,10 +40,21 @@ public sealed class TransferRow : INotifyPropertyChanged
     public Visibility ShowDetail => Detail.Length > 0 || _percent != null ? Visibility.Visible : Visibility.Collapsed;
     public Visibility ErrorMark => _state is TransferState.Failed or TransferState.Warning ? Visibility.Visible : Visibility.Collapsed;
     public Visibility ShowCancel => Job.CanCancel ? Visibility.Visible : Visibility.Collapsed;
+    private readonly Action<RestoreReport> showReport;
+    private bool HasReport => !Job.Active && Job.Receipt!=null;
+    public Visibility ShowReport => HasReport ? Visibility.Visible : Visibility.Collapsed;
+    public int SummarySpan => HasReport ? 1 : 2;
+    public string ReportLabel => Locale.T("Отчёт");
+    public string ReportName => Locale.T("Отчёт о восстановлении «{0}»",Job.Receipt?.Name ?? "");
+    public void OpenReport()
+    {
+        if(!Job.Active && Job.Receipt is {} report) showReport(report);
+    }
 
-    internal TransferRow(TransferJob job)
+    internal TransferRow(TransferJob job,Action<RestoreReport> showReport)
     {
         Job = job;
+        this.showReport=showReport;
         WasActive = job.Active;
         Title = DriveClient.Display(job.Title, 300);
         Chat = DriveClient.Display(job.ChatTitle, 200);
@@ -98,6 +109,16 @@ public sealed partial class MainWindow
         });
     }
 
+    private async void OpenRestoreReport(RestoreReport report)
+    {
+        QueuePopup.Hide();
+        await Run("Отчёт",async ()=>
+        {
+            Progress.Visibility=Visibility.Collapsed;
+            await RestoreDialog.ReportDialog(this,report).ShowAsync();
+        });
+    }
+
     private void ShowTransfers(object sender,RoutedEventArgs args) => QueuePopup.ShowAt(QueueButton);
 
     private void RenderQueue()
@@ -111,9 +132,9 @@ public sealed partial class MainWindow
             _queueIssues = issues;
             _queueLanguage = Locale.Current;
             QueueCount.Text = active.ToString();
-            QueueCount.Visibility=QueueAccent.Visibility=TransferSummary.Visibility=VisibleIf(active>0);
-            IdleCount.Visibility=VisibleIf(active==0 && issues==0);
-            QueueBadge.Visibility=VisibleIf(active>0 || issues==0);
+            QueueCount.Visibility=QueueAccent.Visibility=VisibleIf(active>0);
+            SetQueueLayout(active>0);
+            QueueBadge.Visibility=VisibleIf(active>0);
             QueueAlert.Visibility=VisibleIf(issues>0);
             SyncStatus.MaxWidth=active>0?212:302;
             var label = T("Активные передачи ({0})", active);
@@ -131,11 +152,14 @@ public sealed partial class MainWindow
                 TransferState.Queued=>T("В очереди"),
                 _=>current.Detail.Length>0?current.Detail:T("Выполняется")
             };
-            var percent=current.Percent is double p?$"{p:0}%  ":"";
-            string context=current.Chat!=_destination.Id?DriveClient.Display(current.ChatTitle,30)+" — ":"";
-            TransferLabel.Text=percent+context+DriveClient.Display(stage,100);
+            TransferPercent.Text=current.Percent is double p?$"{p:0}%":"";
+            TransferPercent.Visibility=VisibleIf(current.Percent!=null);
+            TransferContext.Text=DriveClient.Display(current.ChatTitle,80);
+            TransferContext.Visibility=VisibleIf(current.Chat!=_destination.Id);
+            TransferLabel.Text=DriveClient.Display(stage,100);
             TransferProgress.Value=current.Percent??0;
-            var description=DriveClient.Display(current.ChatTitle,80)+" — "+DriveClient.Display(current.Title,120)+"\n"+TransferLabel.Text;
+            var description=string.Join("\n",new[]{TransferContext.Text,DriveClient.Display(current.Title,120),
+                TransferPercent.Text,TransferLabel.Text}.Where(value=>value.Length>0));
             AutomationProperties.SetItemStatus(TransferSummary,description);
             ToolTipService.SetToolTip(TransferSummary,description);
         }
@@ -163,7 +187,7 @@ public sealed partial class MainWindow
             if (index < _queueRows.Count && ReferenceEquals(_queueRows[index].Job, job))
                 _queueRows[index].Refresh();
             else
-                _queueRows.Insert(index, new TransferRow(job));
+                _queueRows.Insert(index, new TransferRow(job,OpenRestoreReport));
             index++;
         }
         foreach (var job in jobs) if (job.Active) Present(job);

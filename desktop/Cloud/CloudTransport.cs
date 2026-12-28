@@ -37,7 +37,7 @@ internal sealed partial class DriveClient
     internal sealed class CloudStore(DriveClient owner,long chat,bool test) : ICloudStore
     {
         public Task<CloudImports> Import(string folder,string[] paths,CancellationToken cancel,Action<SyncUpdate> progress) =>
-            owner.Provider(chat,paths.FirstOrDefault()??"",true,async ()=>
+            owner.Provider(chat,paths.FirstOrDefault()??"",true,cancel,async ()=>
         {
             var result=await owner.RequestAsync(new {op="cloudimport",folder,chat,paths},cancel,progress);
             return result.Deserialize<CloudImports>(Json) ?? throw new InvalidDataException();
@@ -71,7 +71,7 @@ internal sealed partial class DriveClient
         }
 
         public Task Read(CloudDoc doc,Func<string,Task> consume,CancellationToken cancel,bool fresh=true) =>
-            owner.Provider(chat,doc.Name,false,async ()=>
+            owner.Provider(chat,doc.Name,false,cancel,async ()=>
         {
             var result=await owner.RequestAsync(new {op="cloudget",chat,id=doc.Id,version=doc.Version,fresh},cancel);
             var path=Lease(result);
@@ -89,7 +89,7 @@ internal sealed partial class DriveClient
         });
 
         public Task<CloudDoc> Write(CloudDoc doc,Func<string,Task> produce,CancellationToken cancel) =>
-            owner.Provider(chat,doc.Name,true,async ()=>
+            owner.Provider(chat,doc.Name,true,cancel,async ()=>
         {
             var result=await owner.RequestAsync(new {op="cloudstage",chat,id=doc.Id,version=doc.Version},cancel);
             string path=Lease(result);

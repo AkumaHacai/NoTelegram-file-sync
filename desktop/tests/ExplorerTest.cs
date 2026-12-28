@@ -1,5 +1,7 @@
 #if WINDOWS
 using Microsoft.Win32;
+using System.IO.Pipes;
+using System.Security.Principal;
 using TfsDesktop;
 
 internal static class ExplorerTest
@@ -51,6 +53,8 @@ internal static class ExplorerTest
             listener=primary.Listen(request=>inbox.Writer.TryWrite(request));
             Task.Factory.StartNew(()=>
             {
+                using(var login=new Activation(channel))
+                    Check(login.Forward(ExplorerRequest.Show,signIn:true),"duplicate sign-in launch");
                 const string folder=@"D:\2026\Проект 你好";
                 foreach(var request in new ExplorerRequest[]{ExplorerRequest.Show,new(ExplorerRequest.Choose,""),
                     new(ExplorerRequest.Backup,folder),new(ExplorerRequest.Upload,folder+@"\данные.txt"),
@@ -62,10 +66,53 @@ internal static class ExplorerTest
                     var received=inbox.Reader.ReadAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(5)).GetAwaiter().GetResult();
                     Check(received==request,"wrong action delivered to running window");
                 }
+                primary.BeginShutdown();
+                using var exiting=new Activation(channel);
+                bool refused=false;
+                try { exiting.Forward(new(ExplorerRequest.Sync,folder)); }
+                catch(ActivationException failure) { refused=failure.Message==ActivationException.Closing; }
+                Check(refused && !inbox.Reader.TryRead(out _),"Explorer request silently dropped during shutdown");
+                Check(exiting.Forward(ExplorerRequest.Show,signIn:true),"duplicate sign-in during shutdown");
             },CancellationToken.None,TaskCreationOptions.LongRunning,TaskScheduler.Default).GetAwaiter().GetResult();
         }
         listener.WaitAsync(TimeSpan.FromSeconds(5)).GetAwaiter().GetResult();
         Console.WriteLine("Passed: eight single-instance Explorer activations on an isolated local pipe.");
+    }
+
+    private static void AnotherSession()
+    {
+        // Simulate an owner with the same SID but no mutex in our Windows session.
+        // An older preview also exposed a pipe without a session number.
+        var channel=Guid.NewGuid();
+        using var user=WindowsIdentity.GetCurrent();
+        var name=$"TFS-{user.User?.Value}-offline-{channel:N}";
+        using var owner=new Mutex(true,@"Global\"+name);
+        using var inbox=new NamedPipeServerStream(name,PipeDirection.In,1,
+            PipeTransmissionMode.Byte,PipeOptions.Asynchronous|PipeOptions.CurrentUserOnly);
+        using var stop=new CancellationTokenSource(TimeSpan.FromSeconds(6));
+        async Task<bool> ReadPipe()
+        {
+            try { await inbox.WaitForConnectionAsync(stop.Token); }
+            catch(OperationCanceledException) { return false; }
+            using var reader=new StreamReader(inbox);
+            await reader.ReadToEndAsync(stop.Token);
+            return true;
+        }
+        var connected=ReadPipe();
+        try
+        {
+            bool rejected=Task.Factory.StartNew(()=>
+            {
+                using var second=new Activation(channel);
+                try { second.Forward(new(ExplorerRequest.Sync,@"D:\private")); }
+                catch(ActivationException failure) { return failure.Message==ActivationException.OtherSession; }
+                return false;
+            },CancellationToken.None,TaskCreationOptions.LongRunning,TaskScheduler.Default).GetAwaiter().GetResult();
+            stop.Cancel();
+            Check(rejected && !connected.GetAwaiter().GetResult(),"path sent to a different Windows session");
+        }
+        finally { owner.ReleaseMutex(); }
+        Console.WriteLine("Passed: no Explorer path forwarded across Windows sessions.");
     }
 
     private static void Registration(string temp)
@@ -77,6 +124,16 @@ internal static class ExplorerTest
         try
         {
             using var user=Registry.CurrentUser.CreateSubKey(sandbox,true,RegistryOptions.Volatile);
+            var startup=new StartupOptions(user,@"C:\Program Files\NoTFS\TfsDesktop.exe",RegistryOptions.Volatile);
+            Check(!startup.SignIn && !startup.Background,"opt-in defaults");
+            startup.Save(true,false);
+            Check(startup.SignIn && !startup.Background,"startup only");
+            startup.Save(true,true);
+            Check(startup.SignIn && startup.Background,"both options");
+            startup.Save(false,true);
+            Check(!startup.SignIn && startup.Background,"background only");
+            startup.Save(false,false);
+            Check(!startup.SignIn && !startup.Background,"disable both");
             object? Read(string key,string? name=null)
             {
                 using var item=user.OpenSubKey(key);
@@ -317,6 +374,7 @@ internal static class ExplorerTest
     {
         Commands();
         Forwarding();
+        AnotherSession();
         var temp=Directory.CreateTempSubdirectory("NoTFS-Explorer-");
         try
         {

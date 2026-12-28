@@ -315,7 +315,11 @@ impl Session {
             .into_iter()
             .filter_map(multipart::project)
             .collect();
-        if !query.is_empty() && own {
+        // The unfiltered General stream already includes captioned media.
+        // Mixing in a second cursor can duplicate or skip rows after text-only pages.
+        if (query.is_empty() && self.topics.resolve(self.drive_chat)?.topic == 1)
+            || (!query.is_empty() && own)
+        {
             return Ok(documents);
         }
         let tagged = if query.is_empty() {
@@ -407,14 +411,20 @@ impl Session {
     ) -> Result<DrivePage> {
         ensure!(before.is_none_or(|id| id > 0), "Неверная граница страницы");
         ensure!(!query.contains('\0'), "Неверный запрос поиска");
-        self.check_target(chat)?;
+        let target = self.check_target(chat)?;
         // TDLib doesn't guarantee arbitrary filter combinations. In Cloud Files
         // use one criterion: documents for listing, plain text for version checks.
         // Always enforce the active chat, document type and authorship locally.
         let sender = (search == Search::Discovery)
             .then(|| json!({"@type":"messageSenderUser","user_id":self.user}));
-        let filter = (!matches!(search, Search::Own | Search::Sync) || query.is_empty())
-            .then(|| json!({"@type":"searchMessagesFilterDocument"}));
+        // An empty document search in General can return zero rows even for
+        // confirmed uploads. Keep the explicit topic and select files locally.
+        let documents_only = if query.is_empty() {
+            target.topic_id != 1
+        } else {
+            !matches!(search, Search::Own | Search::Sync)
+        };
+        let filter = documents_only.then(|| json!({"@type":"searchMessagesFilterDocument"}));
         let page = self.client.call(
             json!({
                 "@type":"searchChatMessages", "chat_id":self.wire(chat)?, "topic_id":self.topic_param(chat)?, "query":query, "sender_id":sender,

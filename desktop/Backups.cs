@@ -12,24 +12,33 @@ public sealed partial class MainWindow
     private static bool IsBackup(DriveFile? file) =>
         file?.IsBackup == true;
 
+    private void ShowFileSummary() =>
+        FileSummary.Visibility=VisibleIf(Selected==null && (!_compact || StatusBadge.Visibility==Visibility.Visible));
+
     private void UpdateFileActions()
     {
         var file = Selected;
         bool backup = IsBackup(file);
         SelectionPanel.Visibility = VisibleIf(file != null);
-        FileSummary.Visibility = VisibleIf(file == null);
-        SelectedFileName.Text = file?.DisplayName ?? "";
+        ShowFileSummary();
+        SelectedFileName.Text = file==null ? "" : _compact ? T("Выбран 1 файл") : file.DisplayName;
         bool restricted=file is {LocalOnly:false,Restricted:true} && !backup;
+        SaveButton.Content=T(_compact ? "Сохранить" : "Скачать");
         SaveButton.Visibility = VisibleIf(!backup && !restricted && file?.LocalOnly!=true);
         SaveButton.IsEnabled = !_busy && !backup && file != null;
         OpenButton.IsEnabled = !_busy && file != null;
         OpenButton.Content = T(restricted ? "Скачать без запуска" : file?.LocalOnly==true ? "Показать в папке" : backup ? "Восстановить…" : "Открыть");
-        ActionHint.Text = restricted ? T("Файл можно сохранить. NoTFS не будет его запускать.") : file?.LocalOnly==true ? DriveClient.Display(file.LocalPath) : backup ? T("Ключ ({0})", ModeText(file!.KeyMode)) : T("Временная копия. Правки не синхронизируются.");
+        ActionHint.Text = restricted ? T("Файл можно сохранить. NoTFS не будет его запускать.") : file?.LocalOnly==true ? DriveClient.Display(file.LocalPath) : backup ? T("Ключ ({0})", ModeText(file!.KeyMode)) : T("Правки копии не синхронизируются");
+        ActionHint.Visibility=VisibleIf(!_compact || restricted || backup || file?.LocalOnly==true);
+        string info=file==null ? "" : file.DisplayName+"\n"+ActionHint.Text;
+        ToolTipService.SetToolTip(SelectedFileName,info);
+        AutomationProperties.SetHelpText(SelectedFileName,info);
+        ToolTipService.SetToolTip(OpenButton,ActionHint.Text);
     }
 
     private ContentDialog FolderDialog(string title, StackPanel body, string primary)
     {
-        return new ContentDialog
+        var dialog = new ContentDialog
         {
             XamlRoot = PageRoot.XamlRoot, FlowDirection = Manager.FlowDirection, Language = PageRoot.Language,
             Title = T(title), PrimaryButtonText = T(primary), CloseButtonText = T("Отмена"),
@@ -41,6 +50,13 @@ public sealed partial class MainWindow
                 Padding = new Thickness(0,0,9,0), HorizontalContentAlignment = HorizontalAlignment.Stretch, Content = body
             }
         };
+        // A foreground operation may have been hidden while awaiting I/O.
+        // Automatic busy-file questions are deferred before reaching here.
+        dialog.Opened+=(_,_)=>{
+            if(!AppWindow.IsVisible && !_quitting && !App.Smoke && !App.Preview)
+                ReceivePath(ExplorerRequest.Show);
+        };
+        return dialog;
     }
 
     private static TextBlock Note(string text, bool strong = false) => new()
@@ -58,7 +74,7 @@ public sealed partial class MainWindow
     {
         var panel = new StackPanel { Spacing = 12 };
         panel.Children.Add(PathText(path));
-        panel.Children.Add(Note(T("Копия — один зашифрованный архив. Для восстановления нужен ключ.")));
+        panel.Children.Add(Note(T("Файлы сохранятся в зашифрованном архиве. Для восстановления нужен ключ.")));
         panel.Children.Add(Note(T("NoTFS отправит файлы из этой папки и подпапок. Участники чата увидят их содержимое и пути.")));
         panel.Children.Add(Note(SyncFrequency()));
         var dialog = FolderDialog("Что сделать с папкой?", panel, "Создать копию");
@@ -154,7 +170,7 @@ public sealed partial class MainWindow
             "restore" => "Восстанавливаем файлы…",
             _ => "Резервная копия…"
         });
-        job.Report(stage+"  "+Counts(progress.Files,progress.Bytes,progress.Parts),
+        job.Report(stage+"\n"+Counts(progress.Files,progress.Bytes,progress.Parts),
             total>0 && progress.Stage=="pack" ? 100d*progress.Bytes/total : null);
     }
 
@@ -412,7 +428,7 @@ public sealed partial class MainWindow
                 throw new InvalidOperationException("Папка или лимит изменились. Проверьте состав копии заново.");
             plan=captured with {PreSkipped=omitted.Count,Skipped=captured.Skipped+omitted.Count,
                 Exclusions=[..plan.Exclusions??[],..captured.Exclusions??[]]};
-            description+="  "+T(ShadowTitle);
+            description+="\n"+T(ShadowTitle);
         }
         if(!App.Preview && (_session.Limit!=plan.Limit || _session.Premium!=plan.Premium))
         {
@@ -425,7 +441,7 @@ public sealed partial class MainWindow
         panel.Children.Add(Note(description,true));
         panel.Children.Add(PathText(database?.Label??source));
         ShowSecrets(panel,selection);
-        panel.Children.Add(Note(T("Файлов в копии — {0} ({1})",plan.Files, DriveFile.Bytes(plan.Bytes)),true));
+        panel.Children.Add(Note(T("Файлов в копии {0} ({1})",plan.Files, DriveFile.Bytes(plan.Bytes)),true));
         if(plan.Sqlite is {Length:>0} databases)
         {
             panel.Children.Add(new Expander {Header=Note(T("Снимки SQLite ({0})",databases.Length)),
@@ -510,7 +526,7 @@ public sealed partial class MainWindow
             return;
         }
         var selectedRoot=review?.Choice.Scope.Identity??throw new InvalidOperationException(ReviewSchedule);
-        Schedule(target,WithName("Резервная копия",DriveClient.Display(Path.GetFileName(source))),async job=>
+        Schedule(target,T("Резервная копия «{0}»",DriveClient.Display(Path.GetFileName(source))),async job=>
         {
             try
             {
@@ -535,75 +551,82 @@ public sealed partial class MainWindow
     {
         if (!DestinationActive) throw new InvalidOperationException(AccessChanged);
         Progress.Visibility = Visibility.Collapsed;
-        long chat = _destination.Id;
-        string? dest = null;
-        var panel = new StackPanel { Spacing = 12 };
-        panel.Children.Add(Note(file.DisplayName,true));
-        panel.Children.Add(Note(TargetLabel(_destination)));
-        panel.Children.Add(Note(T("1. Укажите ключ или пароль копии.")));
-        var dialog = FolderDialog("Восстановление из копии", panel, "Восстановить");
-        KeyInput? input = null;
-        void CheckReady() => dialog.IsPrimaryButtonEnabled = input?.Ready == true && dest != null;
-        CheckReady();
-        // A catalog caption can be edited in another client. Keep its suggested
-        // location selectable so the user can recover even without the hint.
-        var location = new ComboBox
+        var target = _destination;
+        long chat = target.Id;
+        void CheckPath(string path)
         {
-            ItemsSource = Modes.Select(mode => T("Ключ ({0})", ModeText(mode))).ToList(),
-            SelectedIndex = Math.Max(0,Array.IndexOf(Modes,file.KeyMode)),
-            HorizontalAlignment = HorizontalAlignment.Stretch
-        };
-        AutomationProperties.SetName(location,T("Ключи копий"));
-        var fields = new StackPanel { Spacing = 8 };
-        panel.Children.Add(location);
-        panel.Children.Add(fields);
-        void ChangeLocation()
-        {
-            if (location.SelectedIndex < 0) return;
-            input?.TakePassword();
-            fields.Children.Clear();
-            input = new KeyInput(fields,Modes[location.SelectedIndex],true,PickKey,CheckReady);
-            CheckReady();
+            if (Inside(SpaceRoot,path) || CloudNative.IsCloudPath(Path.GetDirectoryName(path)!) ||
+                CloudRoots().Concat(_folders.Values).Any(root=>Inside(root,path)))
+                throw new InvalidOperationException("Выберите место вне синхронизируемой папки.");
         }
-        ChangeLocation();
-        location.SelectionChanged += (_,_) => ChangeLocation();
-        panel.Children.Add(Note(T("2. Выберите папку для восстановления.")));
-        panel.Children.Add(Note(T("Файлы появятся в новой папке. Существующие файлы останутся на месте.")));
-        AddPathPicker(panel, "Где создать папку…", () => PickNewPath(), path => { dest = path; CheckReady(); });
-        if (await dialog.ShowAsync() != ContentDialogResult.Primary || input?.Ready != true || dest == null || App.Preview)
-        {
-            input?.TakePassword();
-            return;
-        }
-        var target=_destination;
-        var mode=input.Mode;
-        var key=input.Path;
-        var password=input.TakePassword();
-        Schedule(target,WithName("Восстановление из копии",file.DisplayName),async job=>
+
+        var session=_session;
+        var owner=Client;
+        string? checkedParent=null;
+        static string? ParentIdentity(string path)
         {
             try
             {
+                if(Path.Exists(path)) return null;
+                using var root=CloudNative.LockRoot(Path.GetDirectoryName(path)!);
+                return CloudNative.RootIdentity(root);
+            }
+            catch(Exception) { return null; } // An optional historical hint must not hide a restore error.
+        }
+
+        async Task<RestorePreview> Check(KeyInput key, string dest, CancellationToken cancel)
+        {
+            if (App.Preview) throw new InvalidOperationException(AccessChanged);
+            await VerifySelection(target,file,cancel);
+            cancel.ThrowIfCancellationRequested();
+            CheckPath(dest);
+            checkedParent=null;
+            string? parent=ParentIdentity(dest);
+            var verified=await owner.CheckBackupAsync(file.Id,key.Path,dest,chat,_=>{},key.Mode,key.Password,cancel);
+            if(verified.Retained.Parts>0 && parent==ParentIdentity(dest)) checkedParent=parent;
+            return verified;
+        }
+
+        var editor = new RestoreDialog(this,file,PickKey,()=>PickNewPath(),Check);
+        if (!await editor.ShowAsync()) return;
+        var mode = editor.Key.Mode;
+        var key = editor.Key.Path;
+        var dest = editor.Destination!;
+        var plan = editor.Preview!;
+        var password = editor.Key.TakePassword();
+        Schedule(target,WithName("Восстановление",RestoreReport.CopyName(file)),async job=>
+        {
+            job.RestoreMessage=file.Id;
+            try
+            {
+                if(owner!=_client || !ReferenceEquals(session,_session)) throw new OperationCanceledException();
                 await VerifySelection(target,file);
-                void CheckPath()
-                {
-                    if(CloudRoots().Concat(_folders.Values).Any(root=>Inside(root,dest)))
-                        throw new InvalidOperationException("Выберите место вне синхронизируемой папки.");
-                }
-                CheckPath();
+                CheckPath(dest);
                 var result=await Client.RestoreBackupAsync(file.Id,key,dest,chat,p=>ShowBackupProgress(job,p),mode,password,async paths=>
                 {
                     await WaitForDialog(job.Token);
                     var choice=await RestrictedFilesDialog(chat,_session!.Account,paths).ShowAsync();
                     job.Token.ThrowIfCancellationRequested();
-                    CheckPath();
+                    CheckPath(dest);
                     return choice==ContentDialogResult.Primary;
-                });
-                Notify((result.Skipped>0?T("Пропущено при создании копии {0}",result.Skipped)+". ":"")+
-                    (result.Declined>0?T("Пропущено при восстановлении {0}",result.Declined)+". ":"")+T("Сохранено в {0}",dest),
-                    result.Skipped+result.Declined>0?InfoBarSeverity.Warning:InfoBarSeverity.Success,
-                    T("Восстановлено файлов {0} ({1})",result.Files,DriveFile.Bytes(result.Bytes)));
+                },preview:plan);
+                RecordRestore(job,RestoreReport.Restored(file,dest,result));
+                Notify(T("Сохранено в {0}",dest),
+                    job.Warning==null ? InfoBarSeverity.Success : InfoBarSeverity.Warning,
+                    job.Warning ?? T("Восстановлено файлов {0} ({1})",result.Files,DriveFile.Bytes(result.Bytes)));
+            }
+            catch(Exception ex) when(job.Receipt==null)
+            {
+                bool same=ex is TemporaryDriveException && owner==_client && ReferenceEquals(session,_session)
+                    && checkedParent!=null && checkedParent==ParentIdentity(dest);
+                var report=RestoreReport.Stopped(file,dest,plan,ex,same);
+                job.Receipt=report;
+                if(report.Saved is {} saved)
+                    Notify(T("Для продолжения выберите ту же копию и папку."),InfoBarSeverity.Warning,
+                        T("Сохранено частей {0} из {1}",saved.Parts,plan.Parts));
+                throw;
             }
             finally { password=""; }
-        });
+        },()=>password="");
     }
 }

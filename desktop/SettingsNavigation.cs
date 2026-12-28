@@ -181,7 +181,7 @@ public sealed partial class MainWindow
             {
                 var entries=await new SyncLog(PreferencesDirectory,profile).Read();
                 history.Text=entries.Length==0 ? T("Ошибок нет.") : string.Join("\r\n\r\n",entries.Select(e=>
-                    $"{e.Time.LocalDateTime:g}   {e.Target}\r\n{Path.Combine(e.Folder,e.Relative.Replace('/','\\'))}\r\n{SyncReason(e.Reason)}"));
+                    $"{DisplayTime.Full(e.Time)}\r\n{e.Target}\r\n{Path.Combine(e.Folder,e.Relative.Replace('/','\\'))}\r\n{SyncReason(e.Reason)}"));
             }
             catch { history.Text=T("Не удалось прочитать журнал синхронизации."); }
         }

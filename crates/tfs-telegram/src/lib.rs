@@ -22,7 +22,7 @@ pub use drive::{
 };
 pub use probe::RangeSample;
 pub use protocol::connection::Proxy;
-pub use protocol::{SyncStop, stops_sync};
+pub use protocol::{MissingMessage, SyncStop, stops_sync};
 pub use target::DriveTarget;
 #[cfg(test)]
 mod tests;

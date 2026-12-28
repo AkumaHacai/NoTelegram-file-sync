@@ -17,6 +17,7 @@ public sealed partial class MainWindow
     private bool DestinationActive => _targets.Any(t => t.Id == _destination.Id);
     private const string AccessChanged = "Доступ к чату изменился. Выберите другой чат или Избранное.";
     private ExplorerRequest? _pendingPath;
+    private bool _processingPath;
     private readonly Dictionary<long,string> _folders=[];
     private string? _folder=>_folders.GetValueOrDefault(_destination.Id);
     private DispatcherQueueTimer? _syncTimer;
@@ -91,7 +92,7 @@ public sealed partial class MainWindow
         return WithName(target.Kind=="private_channel"?"Канал":"Группа", target.DisplayName(110));
     }
     private string ChatIdentity(Target target)=>target.TopicId>0 ?
-        WithName("Группа",DriveClient.Display(target.Title,256))+target.Identity : TargetLabel(target)+target.Identity;
+        WithName("Группа",TargetOption.Caption(target))+target.Identity : TargetLabel(target)+target.Identity;
     private string Destination(Target target) => (Test ? Network+"\n" : "")+$"ID {_session?.Account}\n{ChatIdentity(target)}";
 
     private void UpdateAccount()
@@ -110,8 +111,9 @@ public sealed partial class MainWindow
         else if(MassPaused(_destination.Id)) SyncStatus.Text=T("Приостановлено");
         else if(SyncStatus.Text.Length==0) SyncStatus.Text=IsLive(_destination.Id)?SyncFrequency():T("По расписанию");
         StatusBadge.Visibility=VisibleIf(_space!=null || _folder!=null);
+        ShowFileSummary();
         ToolTipService.SetToolTip(StatusBadge,_space==null && _folder!=null && _comparisonBase==_folder && _comparison?.AuditTime is {} audit
-            ? folder+"\n"+T("Полная проверка — {0}",audit.ToString("g")) : folder);
+            ? folder+"\n"+T("Последняя полная проверка в {0}",DisplayTime.Full(audit)) : folder);
         StatusIcon.Glyph=_space!=null ? "\uE753" : "\uE895";
         if (_session==null) return;
         _=RefreshExplorerFolders();
@@ -155,16 +157,27 @@ public sealed partial class MainWindow
         try
         {
             var available=await owner.TargetsAsync();
-            if(owner!=_client || _session==null) return;
+            if(owner!=_client || _session==null || _stopping || _quitting) return;
+            _directoryUnavailable=false;
             var live=available.Select(group=>group.Id).ToHashSet();
             _targets.RemoveAll(t=>t.Id!=_destination.Id && !live.Contains(t.Id) && !Connected(t.Id));
             foreach(var group in available) UpdateTarget(group);
             RebuildSidebar();
             if(TargetPopup.IsOpen) UpdateTargetRows();
+            TryResumeWaits();
             _=WarmPages(owner);
+            if(_awaitingDirectory.Count!=0) await RestoreAvailableRules(owner,available);
         }
-        catch(Exception) when(owner!=_client || _session==null) {}
-        catch { Notify("Не удалось загрузить список. Нажмите «Обновить».",InfoBarSeverity.Warning); }
+        catch(Exception) when(owner!=_client || _session==null || _stopping || _quitting) {}
+        catch
+        {
+            _directoryUnavailable=_syncRules.Keys.Any(id=>id<0) || _rules.Any(r=>r.Target.Id<0);
+            Notify("Не удалось загрузить список. Нажмите «Обновить».",InfoBarSeverity.Warning);
+        }
+        finally
+        {
+            if(owner==_client && _session!=null && !_stopping && !_quitting) { PlanRecovery(); RefreshTray(); }
+        }
     }
 
     private async Task LoadTargets()
@@ -199,6 +212,7 @@ public sealed partial class MainWindow
     private async Task ChangeTargetAsync(Target target)
     {
         if (!target.Allowed || !_targets.Contains(target)) return;
+        CloseChats();
         if (target.WholeForum) {await BrowseTopics(target);return;}
         if (target.Id==_destination.Id) return;
         if (App.Preview) { ShowPreview(target); return; }
@@ -213,10 +227,21 @@ public sealed partial class MainWindow
 
     internal void ReceivePath(ExplorerRequest request)
     {
+        if(_quitting) return;
+        if(!AppWindow.IsVisible) AppWindow.Show();
         if(AppWindow.Presenter is OverlappedPresenter { State: OverlappedPresenterState.Minimized } p) p.Restore();
         Activate();
+        if(!App.Smoke) TrayHost.SetForegroundWindow(WinRT.Interop.WindowNative.GetWindowHandle(this));
+        if(!_confirming)
+        {
+            CheckUpdatesWhenVisible();
+            foreach(var (file,record) in _pendingFiles.Where(p=>NeedsChoice(p.Value)).ToArray())
+                _pendingFiles[file]=record with {NextProbe=DateTimeOffset.MinValue};
+            DispatcherQueue.TryEnqueue(TryResumeWaits);
+        }
         if(request==ExplorerRequest.Show) return;
-        if(_pendingPath!=null || _busy) { Notify("Дождитесь окончания операции.",InfoBarSeverity.Warning); return; }
+        if(_pendingPath==request) return;
+        if(_pendingPath!=null) { Notify("Дождитесь окончания операции.",InfoBarSeverity.Warning); return; }
         _pendingPath=request;
         if(_session==null) Notify(DriveLink.IsLink(request.Path) ? "Войдите, чтобы перейти к файлам." : "Войдите в Telegram и подтвердите выбор из Проводника.",InfoBarSeverity.Informational);
         else _=ProcessPending();
@@ -224,8 +249,16 @@ public sealed partial class MainWindow
 
     private async Task ProcessPending()
     {
-        if(_session==null || _pendingPath is not {} request || _busy) return;
-        _pendingPath=null;
+        if(_session==null || _pendingPath is not {} request || _busy || _processingPath || !_explorerReady || _quitting) return;
+        // Keep the command claimed while showing its confirmation. An identical
+        // second launch must not queue another dialog during reconnect.
+        _processingPath=true;
+        try { await ProcessExplorerRequest(request); }
+        finally { _pendingPath=null; _processingPath=false; TryResumeWaits(); }
+    }
+
+    private async Task ProcessExplorerRequest(ExplorerRequest request)
+    {
         long? manage=null;
         await Run("Проверяем выбранные файлы…",async ()=>
         {
@@ -451,6 +484,7 @@ public sealed partial class MainWindow
     private void SyncTick(DispatcherQueueTimer timer,object args)
     {
         if(timer!=_syncTimer || _stopping || _session==null) return;
+        if(_transfers.Blocked) { RefreshTray(); return; }
         DispatchChanges(Environment.TickCount64,DateTimeOffset.UtcNow);
     }
 
@@ -572,7 +606,7 @@ public sealed partial class MainWindow
                 var start=scheduled!=null?JobStart.Calendar:manual?JobStart.Manual:JobStart.Interval;
                 await TrackJob(job,binding,start,scheduled?.DueAt,true,previous,trace=>Execute(job,trace));
             }
-        },()=>{ if(IsLive(id)) Pause(); });
+        },()=>{ if(!_transfers.Stopping && IsLive(id)) Pause(); });
 
         async Task Execute(TransferJob job,JobAttempt? trace)
         {
@@ -592,7 +626,13 @@ public sealed partial class MainWindow
             SyncResult result;
             try
             {
-                if(scheduled!=null) await SaveSyncRule(id,scheduled.Next(DateTimeOffset.UtcNow));
+                if(scheduled!=null || previous!=null) await CheckScheduledAccess(target,scheduled!=null);
+                if(scheduled!=null)
+                {
+                    job.Token.ThrowIfCancellationRequested();
+                    if(_syncRules.GetValueOrDefault(id)!=scheduled) throw new OperationCanceledException();
+                    await SaveSyncRule(id,scheduled.Next(DateTimeOffset.UtcNow));
+                }
                 job.Token.ThrowIfCancellationRequested();
                 using var rootPin=CloudNative.LockRoot(path);
                 string identity=CloudNative.RootIdentity(rootPin);
@@ -682,7 +722,8 @@ public sealed partial class MainWindow
             }
             if(result.RetryConnection) KeepInterruptedBatch();
             else if(retry==null) pending?.Reconciled();
-            if(result.Issues is {Length:>0} issues)
+            bool notify=trace?.RepeatedWarning!=true;
+            if(notify && result.Issues is {Length:>0} issues)
             {
                 job.Warning=DriveClient.Display(issues[0].Relative,120)+"\n"+SyncReason(issues[0].Reason)+"\n"+T("Подробности в журнале синхронизации.");
                 await RecordSyncIssues(profile,target,path,issues);
@@ -695,14 +736,14 @@ public sealed partial class MainWindow
             if(_destination.Id==id)
             {
                 _rowStages.Clear();
-                SyncStatus.Text=T("Проверено в {0}",DateTime.Now.ToString("HH:mm"));
+                SyncStatus.Text=T("Проверено в {0}",DisplayTime.Clock(DateTimeOffset.Now));
                 if(manual || result.Uploaded>0 || result.Downloaded>0) RequestReload(id,retry);
                 else await UpdateComparison(retry);
             }
-            if(manual || result.Conflicts+result.Skipped>0 || changes==null && result.Uploaded+result.Downloaded>0)
+            if(notify && (manual || result.Conflicts+result.Skipped>0 || changes==null && result.Uploaded+result.Downloaded>0))
                 Notify(T("Отправлено {0}, скачано {1}, конфликтов {2}, пропущено {3}.",result.Uploaded,result.Downloaded,result.Conflicts,result.Skipped),
                     result.Conflicts+result.Skipped>0 ? InfoBarSeverity.Warning : InfoBarSeverity.Success,TargetLabel(target));
-            if(result.Exclusions is {Length:>0} excluded)
+            if(notify && result.Exclusions is {Length:>0} excluded)
                 Status.ActionButton=SkippedFiles(excluded,result.Busy??[],result.ExcludedCount);
         }
     }

@@ -7,7 +7,6 @@
 Не удалось завершить операцию. Проверьте доступ к файлам и соединение с NoTFS.|Check file access and your NoTFS connection.|دسترسی به فایل‌ها و اتصال به NoTFS را بررسی کنید.|请检查文件权限和 NoTFS 连接。
 Не удалось выполнить операцию. Повторите попытку.|Operation failed. Please try again.|عملیات ناموفق بود. دوباره تلاش کنید.|操作失败。请重试。
 Параметры из окружения|Using environment settings|تنظیمات محیط|使用环境变量
-Параметры сохранены в Windows|Settings saved in Windows|تنظیمات در ویندوز ذخیره شده است|设置已保存在 Windows 中
 Сначала укажите API ID и API Hash, затем войдите по QR-коду.|Enter your API ID and API Hash, then scan a QR code to sign in.|ابتدا API ID و API Hash را وارد کنید، سپس با کد QR وارد شوید.|先输入 API ID 和 API Hash，再扫码登录。
 Параметры API заданы в окружении.|API credentials are set in the environment.|مشخصات API در محیط تنظیم شده‌اند.|已通过环境变量设置 API 凭据。
 Для входа используются переменные окружения. Кнопка ниже удалит только данные, сохранённые в Windows.|Sign-in uses environment variables. The button below only removes credentials saved in Windows.|برای ورود از متغیرهای محیطی استفاده می‌شود. دکمهٔ زیر فقط اطلاعات ذخیره‌شده در ویندوز را حذف می‌کند.|登录使用环境变量。下方按钮只会删除保存在 Windows 中的凭据。
@@ -16,13 +15,13 @@
 Как получить API ID и API Hash|How to get an API ID and API Hash|چگونه API ID و API Hash بگیرم؟|如何获取 API ID 和 API Hash
 1. Войдите на my.telegram.org по номеру телефона. Код придёт в Telegram. Введите его только на этом сайте.|1. Sign in to my.telegram.org with your phone number. Enter the code sent via Telegram only on that site.|۱. با شمارهٔ تلفن خود وارد my.telegram.org شوید. کدی را که در تلگرام دریافت می‌کنید فقط در همان سایت وارد کنید.|1. 使用手机号登录 my.telegram.org。仅在该网站输入 Telegram 发来的验证码。
 2. Откройте API development tools. Если приложения ещё нет, заполните форму. Скопируйте API ID и API Hash в NoTFS.|2. Open API development tools. If you have no app yet, fill out the form. Copy your API ID and API Hash into NoTFS.|۲. بخش API development tools را باز کنید. اگر هنوز برنامه‌ای ندارید فرم را پر کنید. API ID و API Hash را در NoTFS وارد کنید.|2. 打开 API development tools。如果还没有应用，请填写表格。将 API ID 和 API Hash 复制到 NoTFS。
-3. Нажмите «Продолжить вход». Для сканирования QR-кода в Telegram на телефоне выберите «Настройки → Устройства → Подключить устройство».|3. Select Continue login. To scan the QR code in Telegram on your phone, open Settings → Devices → Link Desktop Device.|۳. روی «ادامهٔ ورود» بزنید. برای اسکن کد QR در تلگرام گوشی، «تنظیمات ← دستگاه‌ها ← اتصال دستگاه» را انتخاب کنید.|3. 选择「继续登录」。在手机上的 Telegram 中打开「设置 → 设备 → 连接桌面设备」，扫描二维码。
+3. Нажмите «Продолжить вход». На телефоне откройте настройки Telegram. В разделе «Устройства» нажмите «Подключить устройство» и отсканируйте QR-код.|3. Select Continue login. Open Telegram settings on your phone. Under Devices, tap Link Desktop Device and scan the QR code.|۳. «ادامهٔ ورود» را بزنید. در تنظیمات تلگرام گوشی بخش «دستگاه‌ها» را باز کنید، روی «اتصال دستگاه» بزنید و کد QR را اسکن کنید.|3. 点击“继续登录”。在手机上打开 Telegram 设置，在“设备”中选择“连接桌面设备”并扫描二维码。
 Сайт не открывается?|Can’t open the site?|سایت باز نمی‌شود؟|无法打开网站？
 Памятка для СНГ|Help for CIS users|راهنمای ورود در CIS|独联体用户指南
 Откройте my.telegram.org на телефоне через мобильный интернет. Если на ПК уже настроен zapret, проверьте доступ с ним без WARP.|Open my.telegram.org on your phone using mobile data. If zapret is already set up on your PC, try it without WARP.|سایت my.telegram.org را با اینترنت همراه روی گوشی باز کنید. اگر zapret روی رایانه تنظیم شده است، آن را بدون WARP امتحان کنید.|在手机上通过移动数据打开 my.telegram.org。如果电脑上已配置 zapret，请尝试单独使用它，不要同时开启 WARP。
 Если Telegram просит подождать, повторите попытку через указанное время.|If Telegram asks you to wait, try again after the time shown.|اگر تلگرام از شما خواست صبر کنید، بعد از زمان اعلام‌شده دوباره تلاش کنید.|如果 Telegram 要求等待，请在指定时间后重试。
 Данные получены, но NoTFS не подключается?|Have your credentials but can’t connect in NoTFS?|مشخصات را دارید ولی NoTFS وصل نمی‌شود؟|已获取应用信息，但 NoTFS 无法连接？
-Сверьте API ID и API Hash. Убедитесь, что тестовая сеть выключена. В NoTFS выберите «Прокси → Автоматически → Проверить». Это не влияет на браузер.|Check your API ID and API Hash. Make sure the test network is off. In NoTFS, choose Proxy → Automatic → Test. This does not affect your browser.|API ID و API Hash را بررسی و شبکهٔ آزمایشی را غیرفعال کنید. در NoTFS به «پروکسی ← خودکار ← آزمایش» بروید. این تنظیم روی مرورگر اثری ندارد.|核对 API ID 和 API Hash，确保测试网络已关闭。在 NoTFS 中选择「代理 → 自动 → 测试」。此设置不影响浏览器。
+Сверьте API ID и API Hash. Выключите тестовую сеть. В разделе «Прокси» выберите «Автоматически» и нажмите «Проверить». Это не меняет настройки браузера.|Check your API ID and API Hash. Turn off the test network. In Proxy, select Automatic and then Test. This does not change your browser settings.|API ID و API Hash را بررسی و شبکهٔ آزمایشی را خاموش کنید. در بخش «پروکسی»، «خودکار» را انتخاب کنید و «آزمایش» را بزنید. تنظیمات مرورگر تغییر نمی‌کند.|核对 API ID 和 API Hash，关闭测试网络。在“代理”中选择“自动”，再点击“测试”。此操作不会更改浏览器设置。
 Не отправляйте никому код входа, QR-код, API Hash и пароли.|Never share your login code, QR code, API Hash or passwords.|کد ورود، کد QR، API Hash و گذرواژه‌ها را برای هیچ‌کس نفرستید.|请勿向任何人发送登录验证码、二维码、API Hash 或密码。
 Попробуйте другую сеть, например мобильный интернет. Прокси в NoTFS действует только в приложении.|Try another network, such as mobile data. The NoTFS proxy only works inside the app.|شبکهٔ دیگری مانند اینترنت همراه را امتحان کنید. پروکسی NoTFS فقط در خود برنامه کار می‌کند.|请尝试其他网络，例如移动数据。NoTFS 代理仅在应用内生效。
 Ошибка при создании приложения?|Can’t create the app?|هنگام ایجاد برنامه خطا می‌بینید؟|创建应用时出错？
@@ -53,7 +52,7 @@ Windows не удалось открыть файл. Сохраните его �
 Отправить|Send|ارسال|发送
 Отмена|Cancel|لغو|取消
 Отправляем файл {0} из {1}…|Sending {0} of {1}…|در حال ارسال {0} از {1}…|正在发送第 {0} 个，共 {1} 个…
-Отправлено файлов — {0}.|Files sent — {0}.|فایل‌های ارسال‌شده — {0}|已发送 {0} 个文件。
+Отправлено файлов {0}.|Sent {0} files.|{0} فایل ارسال شد.|已发送 {0} 个文件。
 Подтверждено {0} из {1}. Обновите список. {2}|Confirmed {0} of {1}. Refresh the list. {2}|{0} از {1} تأیید شد. فهرست را تازه کنید. {2}|已确认 {0}/{1}。请刷新列表。{2}
 Завершаем сессию…|Logging out…|در حال خروج…|正在退出…
 Сессия Telegram завершена.|Logged out of Telegram.|از تلگرام خارج شدید.|已退出 Telegram。
@@ -107,11 +106,11 @@ QR-код недействителен. Повторите вход с новы�
 Не удалось запустить NoTFS.|Could not start NoTFS.|اجرای NoTFS ممکن نیست.|无法启动 NoTFS。
 Истекло время входа. Повторите подключение.|Login timed out. Connect again.|زمان ورود تمام شد. دوباره متصل شوید.|登录超时。请重新连接。
 Сессия Telegram закрыта. Подключитесь заново.|Your Telegram session ended. Log in again.|نشست تلگرام بسته شد. دوباره وارد شوید.|Telegram 会话已关闭。请重新连接。
-до {0} на часть|up to {0} per part|حداکثر {0} برای هر بخش|每部分最多 {0}
+до {0} на часть|up to {0} per part|هر بخش تا {0}|每部分最多 {0}
 Резервная копия…|Back up a folder…|پشتیبان‌گیری از پوشه…|备份文件夹…
-Резервная копия|Back up folder|پشتیبان‌گیری از پوشه|备份文件夹
+Резервная копия|Backup|نسخهٔ پشتیبان|备份
 Что сделать с папкой?|What would you like to do?|با پوشه چه می‌کنید؟|如何处理文件夹？
-Копия — один зашифрованный архив. Для восстановления нужен ключ.|Back up once to an encrypted archive. You’ll need a key to restore your files.|یک نسخهٔ پشتیبان رمزگذاری‌شده می‌سازید. برای بازیابی فایل‌ها به کلید نیاز دارید.|备份会创建一次性加密归档。恢复文件需要密钥。
+Файлы сохранятся в зашифрованном архиве. Для восстановления нужен ключ.|Files are saved in an encrypted archive. You need a key to restore them.|فایل‌ها در یک بایگانی رمزگذاری‌شده ذخیره می‌شوند. برای بازیابی به کلید نیاز دارید.|文件将保存到加密归档中。恢复文件时需要密钥。
 Синхронизация отправляет файлы и изменения каждую минуту, пока открыто окно. Участники чата видят содержимое.|Sync sends files and changes every minute while this window is open. Chat members can see the contents.|تا وقتی این پنجره باز است، همگام‌سازی هر دقیقه فایل‌ها و تغییرات را ارسال می‌کند. اعضای گفتگو محتوا را می‌بینند.|窗口打开期间，同步功能每分钟发送文件和更改。聊天成员可以看到文件内容。
 Создать копию|Back up|پشتیبان‌گیری|备份
 Проверка папки|Checking folder|بررسی پوشه|正在检查文件夹

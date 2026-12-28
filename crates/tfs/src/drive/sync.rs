@@ -248,6 +248,8 @@ struct Index {
     deferred: bool,
     #[serde(default)]
     last_audit: u64,
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    blocked: BTreeSet<String>,
     records: BTreeMap<String, Record>,
 }
 
@@ -292,7 +294,9 @@ impl Index {
         let index: Self = serde_json::from_reader(BufReader::new(File::open(path)?))
             .context("Повреждён индекс синхронизации. Передача приостановлена")?;
         ensure!(
-            index.records.len() <= MAX_ENTRIES && index.cursor >= 0,
+            index.records.len() <= MAX_ENTRIES
+                && index.blocked.len() <= MAX_ENTRIES
+                && index.cursor >= 0,
             "Недопустимый индекс синхронизации"
         );
         Ok(index)
@@ -1000,6 +1004,7 @@ struct Stats {
     review: Option<Review>,
     unconfirmed: bool,
     issues: Vec<Value>,
+    notices: Vec<[u8; 32]>,
     retry_connection: bool,
     unreadable: BTreeSet<String>,
     audited: i64,
@@ -1027,8 +1032,36 @@ impl Exclusion {
 }
 
 impl Stats {
-    fn issue(&mut self, relative: &str, reason: &str) {
+    // The UI only receives bounded examples. Hash every path/reason pair so
+    // changing the last omitted item is still a new warning. Order is irrelevant.
+    fn notice(&mut self, relative: &str, reason: &str) {
+        let mut hash = blake3::Hasher::new();
+        hash.update(reason.as_bytes());
+        hash.update(b"\0");
+        hash.update(relative.as_bytes());
+        self.notices.push(*hash.finalize().as_bytes());
+    }
+
+    fn warning_key(&mut self) -> Option<String> {
+        if self.notices.is_empty() {
+            return None;
+        }
+        self.notices.sort_unstable();
+        Some(blake3::hash(self.notices.as_flattened()).to_string())
+    }
+
+    fn conflict(&mut self, id: &str) {
+        self.conflicts += 1;
+        self.notice(id, "conflict");
+    }
+
+    fn skipped(&mut self, relative: &str, reason: &str) {
         self.skipped += 1;
+        self.notice(relative, reason);
+    }
+
+    fn issue(&mut self, relative: &str, reason: &str) {
+        self.skipped(relative, reason);
         if reason == "pending" && !self.unconfirmed {
             self.unconfirmed = true;
             // Older clients rely on this example to request reconciliation.
@@ -1052,6 +1085,9 @@ impl Stats {
 
     fn skip(&mut self, path: String, meta: &Metadata, reason: &'static str, backup: bool) {
         self.skipped += 1;
+        if !backup {
+            self.notice(&path, reason);
+        }
         self.excluded_count += 1;
         if let Some(items) = &mut self.exclusions
             && (backup || items.len() < 200)
@@ -1069,6 +1105,30 @@ struct Local {
     relative: String,
     size: u64,
     modified: Option<u64>,
+}
+
+// Remember only the path hash. A policy skip is never trusted by timestamp
+// or name: prove the current reason on each sweep, under pinned parents.
+fn blocked_reason(root: &Path, label: &str, item: &Local, limit: u64) -> Option<&'static str> {
+    if item.size > limit {
+        return Some("size");
+    }
+    if caption_too_long(label, &item.relative) {
+        return Some("path");
+    }
+    if directory_entry(&item.relative, item.size) {
+        return None;
+    }
+    let (parent, _pins) = destination(root, &item.relative, false).ok()?;
+    let path = parent.join(item.relative.rsplit('/').next()?);
+    files::source(&path)
+        .err()
+        .filter(|e| e.is::<files::Database>())
+        .map(|_| "databaseType")
+}
+
+fn caption_too_long(label: &str, relative: &str) -> bool {
+    PREFIX.len() + 66 + label.encode_utf16().count() + relative.encode_utf16().count() > MAX_CAPTION
 }
 
 fn read_reason(error: &anyhow::Error) -> &'static str {
@@ -1707,7 +1767,7 @@ fn audit_group(
         if !tagged.contains_key(&k) && !index.records.contains_key(&k) {
             // An untagged same-size file may be a manual upload. No hash proof:
             // flag the collision instead of guessing or silently duplicating it.
-            stats.conflicts += 1;
+            stats.conflict(&k);
             stats.collisions.insert(k);
         }
     }
@@ -1873,10 +1933,26 @@ fn run_progress(
             || now
                 .checked_sub(index.last_audit)
                 .is_none_or(|elapsed| elapsed >= 86_400));
+    let mut blocked = BTreeSet::new();
     if !repair && imports.is_none() {
         let mut changed = 0;
         let mut unstamped = Vec::new();
         for (id, item) in &local {
+            if complete_scan
+                && index.blocked.contains(id)
+                && index.records.get(id).is_none_or(|r| r.id > 0)
+            {
+                tfs_telegram::transfer::check()?;
+                if let Some(reason) = blocked_reason(&root, label, item, limit) {
+                    stats.issue(&item.relative, reason);
+                    blocked.insert(id.clone());
+                    continue;
+                }
+                // A changed policy, replacement or unreadable file needs a
+                // real reconciliation, even when size and mtime match.
+                full = true;
+                rehash.insert(id.clone());
+            }
             let Some(r) = index.records.get(id) else {
                 full = true;
                 continue;
@@ -1941,8 +2017,8 @@ fn run_progress(
                         if let Err(e) = unavailable {
                             stats.failure(&item.relative, read_reason(&e), e)?;
                         } else {
+                            stats.skipped(&item.relative, "busy");
                             busy.push(item.relative.clone());
-                            stats.skipped += 1;
                         }
                         local.remove(&id);
                         stats.unreadable.insert(id);
@@ -2031,9 +2107,16 @@ fn run_progress(
         }
         let relative = item.relative;
         let incoming = remote.remove(&id);
+        if blocked.contains(&id) {
+            continue;
+        }
         if item.size > limit {
             stats.issue(&relative, "size");
-            retry_page |= incoming.is_some();
+            if complete_scan && index.records.get(&id).is_none_or(|r| r.id > 0) {
+                blocked.insert(id);
+            } else {
+                retry_page |= incoming.is_some();
+            }
             continue;
         }
         let old = index.records.get(&id);
@@ -2060,7 +2143,9 @@ fn run_progress(
             && record.modified == item.modified
             && record.size == item.size
         {
-            stats.conflicts += u64::from(record.conflict());
+            if record.conflict() {
+                stats.conflict(&id);
+            }
             continue;
         }
         let candidate = if imports.is_some() {
@@ -2105,16 +2190,18 @@ fn run_progress(
             Some("read")
         } else if meta.len() > limit {
             Some("size")
-        } else if PREFIX.len() + 66 + label.encode_utf16().count() + relative.encode_utf16().count()
-            > MAX_CAPTION
-        {
+        } else if caption_too_long(label, &relative) {
             Some("path")
         } else {
             None
         };
         if let Some(reason) = reason {
             stats.issue(&relative, reason);
-            retry_page |= newer.is_some();
+            if complete_scan && matches!(reason, "size" | "path") {
+                blocked.insert(id);
+            } else {
+                retry_page |= newer.is_some();
+            }
             continue;
         }
         let source = if imports.is_some() || snapshot.is_some() {
@@ -2127,9 +2214,13 @@ fn run_progress(
             other => {
                 if let Err(e) = other {
                     stats.issue(&relative, read_reason(&e));
+                    if complete_scan && e.is::<files::Database>() {
+                        blocked.insert(id);
+                        continue;
+                    }
                 } else {
+                    stats.skipped(&relative, "busy");
                     busy.push(relative);
-                    stats.skipped += 1;
                 }
                 retry_page |= newer.is_some();
                 continue;
@@ -2307,7 +2398,7 @@ fn run_progress(
                 published.insert(id.clone(), (base_id, sent.id));
             }
         } else if record.remote != record.local {
-            stats.conflicts += 1;
+            stats.conflict(&id);
         }
         // Snapshot timestamps never describe the original. Leave the live wait in place,
         // even on exact byte matches, until the writer actually releases the file.
@@ -2362,7 +2453,7 @@ fn run_progress(
                     && item.file.id != sent
                 {
                     published.remove(&id);
-                    stats.conflicts += 1;
+                    stats.conflict(&id);
                     if let Some(batch) = imports.as_deref_mut() {
                         batch.remove(&item.relative);
                     }
@@ -2418,7 +2509,7 @@ fn run_progress(
             return false; // A local removal is not a request to delete or re-download.
         }
         if !approved && super::cloud::restricted(&item.file) {
-            stats.skipped += 1;
+            stats.skipped(&item.relative, "restricted");
             return false;
         }
         true
@@ -2459,12 +2550,12 @@ fn run_progress(
             continue;
         }
         let Ok((parent, _pins)) = destination(&root, &item.relative, true) else {
-            stats.skipped += 1;
+            stats.skipped(&item.relative, "destination");
             retry_page = true;
             continue;
         };
         if fs::symlink_metadata(parent.join(&item.file.name)).is_ok() {
-            stats.conflicts += 1;
+            stats.conflict(&id);
             retry_page = true;
             continue;
         }
@@ -2503,6 +2594,10 @@ fn run_progress(
     }
     // Keep the old watermark when a local lock prevented us from checking a
     // corresponding remote version. A later pass must see the conflict too.
+    if complete_scan && index.blocked != blocked {
+        index.blocked = blocked;
+        dirty = true;
+    }
     if saved_folder && !retry_page && index.outbound_only == receive {
         index.outbound_only = !receive;
         dirty = true;
@@ -2510,14 +2605,17 @@ fn run_progress(
     if audit
         && !retry_page
         && !stats.retry_connection
-        && stats.issues.is_empty()
-        && stats.skipped == stats.excluded_count as u64
+        && !stats.unconfirmed
+        && stats.skipped == (stats.excluded_count + index.blocked.len()) as u64
         && busy.is_empty()
         && revisit.is_empty()
     {
         index.last_audit = now;
         dirty = true;
     }
+    // A skipped path is not a receipt. Keep the remote watermark until
+    // it has been checked or disappears from this folder.
+    retry_page |= !index.blocked.is_empty();
     if dirty || (!retry_page && cursor != index.cursor) {
         if !retry_page {
             index.cursor = cursor;
@@ -2526,6 +2624,9 @@ fn run_progress(
     }
     journal.clear()?;
     result["ok"] = json!(true);
+    if let Some(key) = stats.warning_key() {
+        result["warningKey"] = json!(key);
+    }
     if let Some(excluded) = stats.exclusions
         && !excluded.is_empty()
     {

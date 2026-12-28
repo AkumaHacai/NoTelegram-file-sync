@@ -15,6 +15,15 @@ internal sealed class TransferJob(long chat,string chatTitle,string title,Action
     internal string Title {get;}=title;
     internal string Detail {get;private set;}="";
     internal string? Warning {get;set;}
+    internal RestoreReport? Receipt {get;set;}
+    internal string? BindingKey {get;set;}
+    internal long? RestoreMessage {get;set;}
+    internal bool Resolved {get;set;}
+    internal bool Resolves(TransferJob failed) => Chat==failed.Chat && (
+        BindingKey!=null && BindingKey==failed.BindingKey ||
+        RestoreMessage!=null && RestoreMessage==failed.RestoreMessage &&
+        Receipt is RestoreReport.Completed done && failed.Receipt is RestoreReport.Interrupted stopped &&
+        done.Folder==stopped.Folder);
     internal double? Percent {get;private set;}
     internal TransferState State {get;set;}=TransferState.Queued;
     internal void OnOwner(Action action)
@@ -40,9 +49,14 @@ internal sealed class TransferJob(long chat,string chatTitle,string title,Action
         OnOwner(Apply);
     }
 
-    internal void Cancel()
+    internal bool StoppedByExit {get;private set;}
+    internal void Cancel()=>Cancel(false);
+
+    internal void Cancel(bool exiting)
     {
         if(!CanCancel) return;
+        // A second cancellation during shutdown cannot change the first intent.
+        StoppedByExit=exiting;
         var waiting=State==TransferState.Queued;
         State=TransferState.Cancelling;
         cancellation.Cancel();
@@ -67,20 +81,81 @@ internal sealed class TransferQueue
 {
     private readonly List<TransferJob> jobs=[];
     private bool pumping;
+    internal bool Paused {get;private set;}
+    internal bool Offline {get;private set;}
+    internal bool Stopping {get;private set;}
+    internal bool Blocked=>Paused || Offline || Stopping;
+    internal int Waiting=>jobs.Count(j=>j.State==TransferState.Queued);
+
+    // Keep the user's pause independent from transient network changes.
+    internal void SetAvailability(bool paused,bool offline)
+    {
+        if(Stopping || (paused==Paused && Offline==offline)) return;
+        Paused=paused;
+        Offline=offline;
+        Update();
+        if(!Blocked)
+        {
+            foreach(var ready in providers.Values.ToArray()) ready.TrySetResult();
+            if(!pumping) _=Pump();
+        }
+    }
+
+    internal void Stop()
+    {
+        Stopping=true;
+        foreach(var job in jobs.ToArray()) job.Cancel(exiting:true);
+        Update();
+    }
+
     internal IReadOnlyList<TransferJob> Jobs=>jobs;
     internal bool Active=>jobs.Any(j=>j.Active);
+    internal bool HasFailure=>jobs.Any(j=>j.State==TransferState.Failed && !j.Resolved);
     internal event Action? Changed;
     internal Func<Exception,string> Describe=ex=>ex.Message;
 
     private void Update()
     {
-        while(jobs.Count>30 && jobs.Count(j=>!j.Active)>30)
-            jobs.RemoveAt(jobs.FindIndex(j=>!j.Active));
+        // Reports remain available until explicit clear or sign-out.
+        while(jobs.Count>30 && jobs.Count(j=>!j.Active && j.Receipt==null)>30)
+            jobs.RemoveAt(jobs.FindIndex(j=>!j.Active && j.Receipt==null));
         Changed?.Invoke();
     }
 
     // Explorer callbacks may already hold a folder lock needed by a queued
     // action. They join the same pipe semaphore without waiting on the UI pump.
+    private readonly Dictionary<TransferJob,TaskCompletionSource> providers=[];
+
+    internal async Task<TransferJob> AdmitProvider(long chat,string label,string title,CancellationToken cancel)
+    {
+        cancel.ThrowIfCancellationRequested();
+        if(Stopping) throw new OperationCanceledException();
+        if(!Blocked) return Observe(chat,label,title);
+        var job=new TransferJob(chat,label,title,Update);
+        jobs.Add(job);
+        Update();
+        using var linked=CancellationTokenSource.CreateLinkedTokenSource(cancel,job.Token);
+        try
+        {
+            while(Blocked && !Stopping)
+            {
+                var ready=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                providers[job]=ready;
+                await ready.Task.WaitAsync(linked.Token);
+            }
+            linked.Token.ThrowIfCancellationRequested();
+            job.State=TransferState.Running;
+            Update();
+            return job;
+        }
+        catch(OperationCanceledException)
+        {
+            job.Cancel();
+            throw;
+        }
+        finally { providers.Remove(job); }
+    }
+
     internal TransferJob Observe(long chat,string chatTitle,string title)
     {
         var job=new TransferJob(chat,chatTitle,title,Update){State=TransferState.Running};
@@ -94,7 +169,8 @@ internal sealed class TransferQueue
         var job=new TransferJob(chat,chatTitle,title,Update){Work=work,OnCancelled=onCancelled};
         jobs.Add(job);
         Update();
-        if(!pumping) _=Pump();
+        if(Stopping) job.Cancel();
+        else if(!Blocked && !pumping) _=Pump();
         return job;
     }
 
@@ -103,7 +179,7 @@ internal sealed class TransferQueue
         pumping=true;
         try
         {
-            while(jobs.FirstOrDefault(j=>j.State==TransferState.Queued) is {} job)
+            while(!Blocked && jobs.FirstOrDefault(j=>j.State==TransferState.Queued && j.Work!=null) is {} job)
             {
                 job.State=TransferState.Running;
                 Update();
@@ -111,6 +187,11 @@ internal sealed class TransferQueue
                 try
                 {
                     await job.Work!(job);
+                    // Resolve only the matching retry. Keep the failed job and
+                    // its receipt in history until the user clears them.
+                    if(job.Warning==null && (job.BindingKey!=null || job.RestoreMessage!=null))
+                        foreach(var prior in jobs)
+                            if(prior.State==TransferState.Failed && job.Resolves(prior)) prior.Resolved=true;
                     // A committed send wins a late cancellation race.
                     job.Finish(job.Warning==null?TransferState.Succeeded:TransferState.Warning,job.Warning);
                 }

@@ -28,7 +28,7 @@ Before each new backup choose **Settings → Backup keys**. Use **Backups → Ba
 | Backup chat | The backup password, held separately | Catalog, parts and `.tfswrapped` in the group |
 
 1. On PC B, start each case with a clean Windows profile or a fresh VM snapshot. Install the same build. Do not copy the application profile, cache, database, Telegram session or source files from PC A.
-2. Sign in to the same Telegram account. Open the group and **Backups**. Confirm that the snapshot appears from the chat history. Select **Restore…** and supply the matching recovery material. Choose a new empty parent directory.
+2. Sign in to the same Telegram account. Open the group and **Backups**. Confirm that the snapshot appears from the chat history. Select **Restore…**, choose a new empty parent directory, then select the key source and supply the matching key file or password. Select **Check**. Expand **Disk space** and verify the **Drive**, **Required** and **Free** columns before selecting **Restore**.
 3. Locate the restored directory that directly contains `note.txt`. Run the same script from a separate checkout on PC B. Replace the example path. The verifier derives the expected SHA-256 values from the fixture in the script.
 
 ```powershell
@@ -39,6 +39,7 @@ A pass requires matching paths, lengths, SHA-256 values and both directories, wi
 
 ## Failure cases
 
+- Use a disposable fixture with insufficient space on both the cache and destination drives. Check that each row shows the amount needed on that drive. Change the destination to a drive with enough free space. Only the cache warning should remain, with no change-folder action. On a shared volume expect one combined requirement. Use simulated free-space readings to avoid filling a real disk.
 - Try a different sample's key and a deliberately wrong backup password. Each attempt must fail without overwriting existing files or reporting a complete restore. Retry with the correct recovery material in another fresh directory.
 - Simulate an unavailable part using a disposable test transport or a separate test snapshot with a missing part. Never remove a message from a backup you need. Record whether the failure was simulated or observed in Telegram.
 - Interrupt connectivity during a restore, then retry after reconnecting. Record any partial output. Treat the operation as incomplete until the verifier passes.
@@ -68,4 +69,8 @@ For the next live test record the commit, OS build, CPU, package type, key locat
 
 Создайте тестовые файлы первой командой на ПК A и выберите папку, путь к которой выведет скрипт. В **Настройки → Ключи копий** по очереди выберите **На компьютере**, **Избранное** и **Чат с копией**. В каждом случае создайте новый снимок в своей тестовой группе. Передавайте на ПК Б только отдельный ключ или пароль. Для каждой проверки нужен чистый профиль Windows без кэша и сессии с ПК A.
 
-На ПК Б войдите в тот же аккаунт и откройте **Резервные копии → Восстановить…** в том же чате. Проверьте папку с `note.txt` командой `-Verify`. В отчёте отметьте результат сверки, поведение с неверным ключом и паролем, при недоступной части и обрыве связи. Не включайте в него реальные пути, ключи или данные чата. [Руководство](desktop.md#backup-и-восстановление) · [Сводка](status.md)
+На ПК Б войдите в тот же аккаунт и откройте **Резервные копии → Восстановить…** в том же чате. Выберите папку назначения, укажите ключ или введите пароль и нажмите **Проверить**. Раскройте **Место на дисках**, сверьте столбцы **Диск**, **Нужно** и **Свободно**, затем нажмите **Восстановить**.
+
+Проверьте папку с `note.txt` командой `-Verify`. Откройте **Передачи → Отчёт** и сверьте число файлов и размер с результатом на диске. При отдельном прогоне с пропусками раскройте **Не восстановлено** и сравните имена с выбранными пропусками. Прервите ещё одно восстановление после первой части. Сверьте число сохранённых частей, очистите очередь и повторно проверьте ту же копию с той же родительской папкой. Должна появиться кнопка **Продолжить**.
+
+В протоколе испытаний отметьте результат сверки, поведение с неверным ключом и паролем, при недоступной части и обрыве связи. Не включайте в него реальные пути, ключи или данные чата. См. [руководство](desktop.md#backup-и-восстановление) и [сводку проверок](status.md).

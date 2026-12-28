@@ -3,7 +3,8 @@
 Войти в Telegram|Log in to Telegram|ورود به تلگرام|登录 Telegram
 Настройки|Settings|تنظیمات|设置
 Telegram-бот обратной связи|Telegram feedback bot|ربات بازخورد تلگرام|Telegram 反馈机器人
-NoTFS использует Telegram API и получает доступ к вашим чатам. При синхронизации файлы и пути видны участникам чата. Только резервные копии шифруются перед отправкой.|NoTFS uses the Telegram API and can access your chats. Chat members can read synced files and paths. Only backups are encrypted by NoTFS before upload.|برنامهٔ NoTFS از Telegram API استفاده می‌کند و به گفتگوهایتان دسترسی دارد. اعضای گفتگو می‌توانند فایل‌های همگام‌شده و مسیرهایشان را ببینند. برنامه فقط نسخه‌های پشتیبان را پیش از ارسال رمزگذاری می‌کند.|NoTFS 使用 Telegram API，可访问你的聊天。聊天成员可以查看同步的文件及其路径。只有备份会在上传前由 NoTFS 加密。
+Обратная связь|Feedback|بازخورد|反馈
+NoTFS использует Telegram API и получает доступ к вашим чатам. При синхронизации участники видят файлы и пути к ним. NoTFS шифрует только резервные копии.|NoTFS uses the Telegram API and can access your chats. Chat members can read synced files and paths. Only backups are encrypted by NoTFS before upload.|برنامهٔ NoTFS از Telegram API استفاده می‌کند و به گفتگوهایتان دسترسی دارد. اعضای گفتگو می‌توانند فایل‌های همگام‌شده و مسیرهایشان را ببینند. برنامه فقط نسخه‌های پشتیبان را پیش از ارسال رمزگذاری می‌کند.|NoTFS 使用 Telegram API，可访问你的聊天。聊天成员可以查看同步的文件及其路径。只有备份会在上传前由 NoTFS 加密。
 Назад|Back|بازگشت|返回
 Подключение Telegram|Connect to Telegram|اتصال به تلگرام|连接 Telegram
 Только цифры|Digits only|فقط رقم|仅限数字
@@ -19,13 +20,13 @@ NoTFS использует Telegram API и получает доступ к ва
 Продолжить вход|Continue login|ادامهٔ ورود|继续登录
 Вход в Telegram|Telegram login|ورود به تلگرام|登录 Telegram
 QR-код для входа в Telegram|Telegram login QR code|کد QR ورود به تلگرام|Telegram 登录二维码
-Откройте Telegram → Настройки → Устройства → Подключить устройство. Не показывайте QR-код другим.|In Telegram, go to Settings → Devices → Link Desktop Device. Keep your QR code private.|در تلگرام به تنظیمات ← دستگاه‌ها ← اتصال دستگاه بروید. کد QR را به کسی نشان ندهید.|打开 Telegram，前往「设置」→「设备」→「连接桌面设备」。请勿向他人展示二维码。
+На телефоне откройте настройки Telegram. В разделе «Устройства» нажмите «Подключить устройство». Не показывайте QR-код другим.|Open Telegram settings on your phone. Under Devices, tap Link Desktop Device. Keep your QR code private.|در گوشی، تنظیمات تلگرام را باز کنید. در بخش «دستگاه‌ها» روی «اتصال دستگاه» بزنید. کد QR را به کسی نشان ندهید.|在手机上打开 Telegram 设置。在“设备”中点击“连接桌面设备”。请勿向他人展示二维码。
 Пароль двухэтапной проверки Telegram|Telegram two-step verification password|رمز عبور تأیید دومرحله‌ای تلگرام|Telegram 两步验证密码
 Подтвердить|Confirm|تأیید|确认
 Отменить вход|Cancel login|لغو ورود|取消登录
 Файлы|Files|فایل‌ها|文件
 Чат|Chat|گفتگو|聊天
-Выйти|Log out|خروج|退出登录
+Выйти из Telegram|Sign out of Telegram|خروج از تلگرام|退出 Telegram 登录
 Выберите чат|Choose a chat|یک گفتگو انتخاب کنید|选择聊天
 Поиск групп и каналов|Search groups and channels|جستجوی گروه‌ها و کانال‌ها|搜索群组和频道
 Избранное, группы и каналы|Saved Messages, groups and channels|پیام‌های ذخیره‌شده، گروه‌ها و کانال‌ها|收藏夹、群组和频道
@@ -36,12 +37,11 @@ QR-код для входа в Telegram|Telegram login QR code|کد QR ورود 
 Обновить список|Refresh list|تازه‌سازی فهرست|刷新列表
 Синхронизация папки|Folder sync|همگام‌سازی پوشه|文件夹同步
 Папка|Folder|پوشه|文件夹
-Загрузить|Upload|بارگذاری|上传
 Имя файла|File name|نام فایل|文件名
 Дата загрузки|Upload date|تاریخ بارگذاری|上传日期
 Размер|Size|اندازه|大小
 Документы чата|Chat documents|اسناد گفتگو|聊天文档
 Показать ещё|Show more|نمایش بیشتر|显示更多
-Временная копия. Правки не синхронизируются.|Temporary copy. Edits won’t sync.|نسخهٔ موقت است. تغییرات همگام نمی‌شوند.|临时副本。修改不会同步。
+Правки копии не синхронизируются|Temporary copy. Edits won’t sync.|نسخهٔ موقت است. تغییرات همگام نمی‌شوند.|临时副本。修改不会同步。
 Сохранить в папку…|Save to folder…|ذخیره در پوشه…|保存到文件夹…
 Открыть|Open|باز کردن|打开

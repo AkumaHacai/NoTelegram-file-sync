@@ -76,6 +76,37 @@ internal static class TopicRemovalTest
         Check(!restored.Matches(closed,"test","known") && !restored.Matches(other,"test","known") &&
             !restored.Matches(group,"test","known") && !restored.Matches(work,"test","removed"));
         await CheckBackupRouting(work,renamed,general,other);
+        object Destination(Target t)=>new{ok=true,t.Id,t.Title,t.Kind,t.Forum,t.GroupId,t.TopicId,t.Closed};
+        foreach(var unexpected in new[]{general,other,closed,group,work with {GroupId=-1}})
+        {
+            using var invalid=Fake(new(),Destination(unexpected));
+            await Reject(()=>invalid.CheckWriteTargetAsync(work));
+        }
+        var probes=new StringWriter();
+        using(var allowed=Fake(probes,Destination(renamed),Destination(general)))
+        {
+            Check(await allowed.CheckWriteTargetAsync(work)==renamed);
+            Check(await allowed.CheckWriteTargetAsync(general)==general);
+            await Reject(()=>allowed.CheckWriteTargetAsync(closed));
+            await Reject(()=>allowed.CheckWriteTargetAsync(group));
+        }
+        var queried=probes.ToString().Split('\n',StringSplitOptions.RemoveEmptyEntries)
+            .Select(s=>JsonSerializer.Deserialize<JsonElement>(s)).ToArray();
+        Check(queried.All(q=>q.GetProperty("op").GetString()=="checktarget") &&
+            queried.Select(q=>q.GetProperty("chat").GetInt64()).SequenceEqual([work.Id,general.Id]));
+        var personal=new Target(0,"Saved Messages","saved");
+        using(var checkSaved=Fake(new(),Destination(work),new {ok=false,transient=true,error="offline"},Destination(personal)))
+        {
+            await Reject(()=>checkSaved.CheckWriteTargetAsync(personal));
+            try
+            {
+                await checkSaved.CheckWriteTargetAsync(personal);
+                throw new InvalidDataException("A cold directory was accepted");
+            }
+            catch(TemporaryDriveException) {}
+            Check(await checkSaved.CheckWriteTargetAsync(personal)==personal);
+        }
+        Console.WriteLine("Passed: scheduled authorization keeps exact topic IDs, including General, and refuses closed or mismatched destinations.");
         var sink=new StringWriter();
         using(var client=Fake(sink,new {ok=true,topics=new[]{general,work,other}},new {ok=true,topics=new[]{closed}},
             new {ok=true,id=renamed.Id,renamed.Title,renamed.Kind,renamed.Forum,renamed.GroupId,renamed.TopicId,renamed.Closed}))
@@ -123,6 +154,16 @@ internal static class TopicRemovalTest
             List<(int,int)> events=[];
             Check(await client.RemoveConfirmedAsync(renamed,plan,(done,total)=>events.Add((done,total)))==new RemovalResult(11,2));
             Check(events.SequenceEqual([(8,12),(12,12)]));
+
+            using var quiet=Fake(new(),new {@event="removal",done=8,total=12},new {@event="removal",done=12,total=12},
+                new {ok=true,removed=11,retained=2},new {ok=true,roots=new[]{"Work 2"},pending=false});
+            Check(await quiet.RemoveConfirmedAsync(work,plan)==new RemovalResult(11,2));
+            Check((await quiet.RemovalFoldersAsync(work)).Roots.SequenceEqual(["Work 2"]));
+            using var incomplete=Fake(new(),new {@event="removal",done=8,total=12},new {ok=true,removed=8,retained=1},
+                new {ok=true,roots=new[]{root},pending=true});
+            await Reject(()=>incomplete.RemoveConfirmedAsync(work,plan));
+            Check((await incomplete.RemovalFoldersAsync(work)).Pending);
+            Console.WriteLine("OK removal without progress drains the final receipt before listing again");
         }
         var confirm=JsonSerializer.Deserialize<JsonElement>(sink.ToString().Trim().Split('\n').Last());
         Check(confirm.GetProperty("op").GetString()=="removecommit" && confirm.GetProperty("root").GetString()==root &&

@@ -54,6 +54,7 @@ public sealed partial class MainWindow : Window
             args.ItemContainer.FlowDirection=Files.FlowDirection;
             if(args.ItemIndex+3>=Files.Items.Count) QueueNextPage();
         };
+        Status.CloseButtonClick+=(_,_)=>AcknowledgeNotice();
         _dismissStatus = DispatcherQueue.CreateTimer();
         _dismissStatus.Interval = TimeSpan.FromSeconds(7);
         _dismissStatus.IsRepeating = false;
@@ -61,11 +62,19 @@ public sealed partial class MainWindow : Window
 
         AppWindow.Closing += async (_, e) =>
         {
-            if (_authenticating) { AbortAuthentication(); return; }
+            if(_quitting) return;
+            if(_background && _tray?.Visible==true)
+            {
+                e.Cancel=true;
+                if(!_confirming && !OpenDialog) AppWindow.Hide();
+                return;
+            }
+            if (_authenticating) { BeginClosing(); AbortAuthentication(); return; }
             if (!_busy && !_transfers.Active && _spaces.Count==0 && _trees.Count==0 && _catalogs.Count==0 &&
-                _writingWaits is not {IsCompleted:false} && _shortcutWork.IsCompleted) return;
+                _writingWaits is not {IsCompleted:false} && _shortcutWork.IsCompleted) { BeginClosing(); return; }
             e.Cancel = true;
             if(_busy || _transfers.Active) { Notify("Дождитесь окончания операции перед закрытием окна.", InfoBarSeverity.Warning); return; }
+            BeginClosing();
             await Run("Завершаем операции с папкой…",StopProviders);
             DispatcherQueue.TryEnqueue(Close);
         };
@@ -73,6 +82,7 @@ public sealed partial class MainWindow : Window
         Closed += (_, _) => _updateLifetime.Cancel();
         _transfers.Changed+=RenderQueue;
         _transfers.Changed+=FinishWaits;
+        _transfers.Changed+=TryResumeWaits;
         _transfers.Describe=ex=>DriveClient.Display(T(ErrorMessage(ex)));
         AppId.TextChanged+=(_,_)=>FieldError(AppId,AppIdError,false);
         AppHash.PasswordChanged+=(_,_)=>FieldError(AppHash,AppHashError,false);
@@ -90,12 +100,16 @@ public sealed partial class MainWindow : Window
         bool changed = page.Visibility != Visibility.Visible;
         foreach (var panel in new FrameworkElement[] { Welcome, Settings, Authentication, Manager })
             panel.Visibility = VisibleIf(panel == page);
+        WelcomeInfo.Visibility = Welcome.Visibility;
         Viewport.Visibility = VisibleIf(page != Manager);
         Status.IsOpen = false;
         if (changed && page != Manager) Viewport.ChangeView(0, 0, null, true);
+        if(changed && PageRoot.ActualWidth>0)
+            ArrangeWorkspace(PageRoot.ActualWidth,PageRoot.ActualHeight);
     }
 
-    private void Notify(string message, InfoBarSeverity severity = InfoBarSeverity.Success, string? title = null)
+    private void Notify(string message, InfoBarSeverity severity = InfoBarSeverity.Success, string? title = null,
+        [System.Runtime.CompilerServices.CallerMemberName] string command="",long? chat=null)
     {
         _dismissStatus.Stop();
         bool manager = Manager.Visibility == Visibility.Visible;
@@ -106,12 +120,34 @@ public sealed partial class MainWindow : Window
         Status.Title = title == null ? "" : DriveClient.Display(title,120);
         Status.Message = DriveClient.Display(T(message));
         Status.IsOpen = true;
+        _shownError=null;
+        if(TransferJob.Current.Value==null)
+        {
+            var key=(chat??_destination.Id,command);
+            if(severity==InfoBarSeverity.Error) { _noticeErrors.Add(key); _shownError=key; }
+            if(severity==InfoBarSeverity.Success) _noticeErrors.Remove(key);
+        }
+        RefreshTray();
         if (severity is InfoBarSeverity.Success or InfoBarSeverity.Informational) _dismissStatus.Start();
     }
 
+    private static string PartError(string? reason,long part) => T(reason switch
+        {
+            "missing" => "Часть №{0} не найдена.",
+            "changed" => "Часть №{0} изменилась.",
+            "corrupt" => "Часть №{0} повреждена.",
+            "access" => "Нет доступа к части №{0}.",
+            "network" => "Не удалось получить часть №{0}. Повторите попытку.",
+            "throttled" => "Telegram ограничил запросы. Проверьте часть №{0} позже.",
+            _ => "Часть №{0} недоступна."
+        },part);
+
     private static string ErrorMessage(Exception error) => error switch
     {
-        TemporaryDriveException {Message:"истекло время ожидания TDLib"} => T("Telegram не ответил. Проверьте сеть и прокси."),
+        _ when RestoreProblem.From(error) is {Part:>0} problem => PartError(problem.RestoreFailure,problem.Part.Value),
+        TemporaryDriveException {Message:ProxyProfile.NoRoute or ProxyProfile.TgWsMissing or ProxyProfile.SystemMissing
+            or "Telegram ещё не загрузил чат."} => T(error.Message),
+        TemporaryDriveException => T("Telegram не ответил. Проверьте сеть и прокси."),
         InvalidOperationException or InvalidDataException when Locale.Current==0 || Locale.Known(error.Message) => T(error.Message),
         InvalidOperationException when error.Message.StartsWith("ошибка TDLib ",StringComparison.Ordinal)
             => "TDLib " + error.Message.Split(' ')[^1],
@@ -136,9 +172,11 @@ public sealed partial class MainWindow : Window
         }
     }
 
-    private async Task Run(string label, Func<Task> task)
+    private async Task Run(string label, Func<Task> task,
+        [System.Runtime.CompilerServices.CallerMemberName] string command="")
     {
         if (_busy) return;
+        long chat=_destination.Id;
         _busy = true;
         SetTransferControls(true);
         if(label!="Загружаем ещё…") Status.IsOpen = false;
@@ -155,8 +193,13 @@ public sealed partial class MainWindow : Window
         Activity.IsActive=true;
         Activity.Value=0;
         Activity.IsIndeterminate = true;
-        try { await task(); }
-        catch (Exception ex) { Notify(ErrorMessage(ex), InfoBarSeverity.Error); }
+        try
+        {
+            await task();
+            if((!Status.IsOpen || Status.Severity!=InfoBarSeverity.Error) && _noticeErrors.Remove((chat,command)))
+                RefreshTray();
+        }
+        catch (Exception ex) { Notify(ErrorMessage(ex),InfoBarSeverity.Error,command:command,chat:chat); }
         finally
         {
             reveal.Stop();
@@ -169,6 +212,9 @@ public sealed partial class MainWindow : Window
             LanguagePicker.IsEnabled = true;
             _dialogReady?.TrySetResult();
             _dialogReady=null;
+            if(_pendingPath!=null && !_processingPath && _explorerReady && !_quitting)
+                DispatcherQueue.TryEnqueue(()=>_=ProcessPending());
+            TryResumeWaits();
         }
     }
 
@@ -178,8 +224,10 @@ public sealed partial class MainWindow : Window
 
     private void ShowCredentialSource(bool env,bool saved)
     {
-        EnvironmentLabel.Text = (Test ? Network + "\n" : "") + T(env ? "Параметры из окружения" :
-            saved ? "Параметры сохранены в Windows" : "Сначала укажите API ID и API Hash, затем войдите по QR-коду.");
+        var hint = env ? T("Параметры из окружения") :
+            saved ? "" : T("Сначала укажите API ID и API Hash, затем войдите по QR-коду.");
+        EnvironmentLabel.Text = Test ? (hint.Length==0 ? Network : Network+"\n"+hint) : hint;
+        EnvironmentLabel.Visibility = VisibleIf(EnvironmentLabel.Text.Length>0);
         SettingsHelp.Text = T(env && saved ? EnvironmentAndSavedHelp :
             env ? "Параметры API заданы в окружении." :
             saved ? "Параметры защищены Windows. Для замены удалите сохранённые." :
@@ -234,7 +282,7 @@ public sealed partial class MainWindow : Window
         {
             Line("1. Войдите на my.telegram.org по номеру телефона. Код придёт в Telegram. Введите его только на этом сайте.");
             Line("2. Откройте API development tools. Если приложения ещё нет, заполните форму. Скопируйте API ID и API Hash в NoTFS.");
-            Line("3. Нажмите «Продолжить вход». Для сканирования QR-кода в Telegram на телефоне выберите «Настройки → Устройства → Подключить устройство».");
+            Line("3. Нажмите «Продолжить вход». На телефоне откройте настройки Telegram. В разделе «Устройства» нажмите «Подключить устройство» и отсканируйте QR-код.");
         }
         Line("Сайт не открывается?",true);
         Line(regional
@@ -246,7 +294,7 @@ public sealed partial class MainWindow : Window
         {
             Line("Если Telegram просит подождать, повторите попытку через указанное время.");
             Line("Данные получены, но NoTFS не подключается?",true);
-            Line("Сверьте API ID и API Hash. Убедитесь, что тестовая сеть выключена. В NoTFS выберите «Прокси → Автоматически → Проверить». Это не влияет на браузер.");
+            Line("Сверьте API ID и API Hash. Выключите тестовую сеть. В разделе «Прокси» выберите «Автоматически» и нажмите «Проверить». Это не меняет настройки браузера.");
             Line("Не отправляйте никому код входа, QR-код, API Hash и пароли.");
         }
         if(scroll.IsLoaded) scroll.ChangeView(null,0,null,true);
@@ -278,6 +326,7 @@ public sealed partial class MainWindow : Window
     private async void BeginLogin(object sender, RoutedEventArgs e)
     {
         if (_busy) return;
+        if(!ReferenceEquals(sender,this)) { _resumeLogin=false; PlanRecovery(); }
         var pair = Credentials.EnvironmentPair();
         bool saved = SettingsStore.HasSaved;
         bool manual = pair is null && !saved;
@@ -299,6 +348,7 @@ public sealed partial class MainWindow : Window
         ShowPage(Authentication);
         using var check=new CancellationTokenSource();
         _loginCheck=check;
+        bool prompted=false;
         try
         {
             pair ??= await SettingsStore.ReadAsync();
@@ -311,28 +361,33 @@ public sealed partial class MainWindow : Window
                 LoginNetwork.Text=(Test?Network+"\n":"")+T("Подбираем подключение к Telegram…");
                 LoginNetwork.Visibility=Visibility.Visible;
             }
-            bool prompted=false;
+            void Prompted()
+            {
+                prompted=true;
+                _resumeLogin=false;
+                PlanRecovery();
+            }
             Task<Session> Login(ProxyProfile? route)
             {
                 _client?.Dispose();
                 _client=DriveClient.Connect(pair,Test);
                 if(_automatic) LoginNetwork.Text=(Test?Network+"\n":"")+ConnectionText(route);
-                return _client.LoginAsync(bytes=>{ prompted=true; return DisplayQr(bytes); },
-                    ()=>{ prompted=true; return PasswordPrompt(); },route,verify:_automatic);
+                return _client.LoginAsync(bytes=>{ Prompted(); return DisplayQr(bytes); },
+                    ()=>{ Prompted(); return PasswordPrompt(); },route,verify:_automatic);
             }
             (_session,_connectedProxy)=await store.SignIn(choice,Login,()=>prompted,check.Token);
             if (_cancelled) throw new OperationCanceledException();
             var dispatcher=DispatcherQueue;
-            _client!.ObserveProvider=(chat,name,sending)=>
+            _client!.ObserveProvider=(chat,name,sending,cancel)=>
             {
-                var ready=new TaskCompletionSource<TransferJob>(TaskCreationOptions.RunContinuationsAsynchronously);
+                var ready=new TaskCompletionSource<Task<TransferJob>>(TaskCreationOptions.RunContinuationsAsynchronously);
                 if(!dispatcher.TryEnqueue(()=>
                 {
                     var target=_targets.FirstOrDefault(t=>t.Id==chat);
-                    ready.SetResult(_transfers.Observe(chat,target==null?CurrentChatLabel(chat):TargetLabel(target),
-                        WithName(sending?"Отправляется":"Скачать",DriveClient.Display(name))));
+                    ready.SetResult(_transfers.AdmitProvider(chat,target==null?CurrentChatLabel(chat):TargetLabel(target),
+                        WithName(sending?"Отправляется":"Скачать",DriveClient.Display(name)),cancel));
                 })) ready.SetCanceled();
-                return ready.Task;
+                return ready.Task.Unwrap();
             };
         }
         catch (Exception ex)
@@ -343,6 +398,7 @@ public sealed partial class MainWindow : Window
             _connectedProxy = null;
             _automatic = false;
             ShowPage(manual || saved ? Settings : Welcome);
+            LoginFailed(ex,prompted);
             if (!_cancelled)
             {
                 Notify(ErrorMessage(ex), InfoBarSeverity.Error);
@@ -364,6 +420,11 @@ public sealed partial class MainWindow : Window
             ClearAuthentication();
         }
 
+        _resumeLogin=false;
+        PlanRecovery();
+        _noticeErrors.Clear();
+        _shownError=null;
+        RefreshTray();
         _stopping=false;
         ReadHistory();
         ShowPage(Manager);
@@ -377,6 +438,7 @@ public sealed partial class MainWindow : Window
                 try { await SettingsStore.SaveAsync(pair); }
                 catch { Notify("Вход выполнен, но Windows не сохранила параметры API.", InfoBarSeverity.Warning); }
             }
+            if((_background || _signIn) && !App.Smoke && !App.Preview) SaveResumeMarker();
             await LoadJobHistory();
             await LoadWaits();
             await LoadBackupRules();
@@ -385,11 +447,12 @@ public sealed partial class MainWindow : Window
             // local schedules for the rest of the session.
             try { if(!await ResumeSpace()) await LoadPage(false); }
             finally { await LoadSyncRules(); }
-            await ResumeWaits();
         });
         if(_session!=null)
         {
             _explorerReady=true;
+            RefreshTray();
+            TryResumeWaits();
             await RefreshExplorerFolders(force:true);
         }
         if(_session is {CleanupPending:true})
@@ -476,6 +539,8 @@ public sealed partial class MainWindow : Window
     private void AbortAuthentication()
     {
         _cancelled = true;
+        _resumeLogin=false;
+        PlanRecovery();
         _loginCheck?.Cancel();
         _password?.TrySetCanceled();
         _client?.AbortLogin();
@@ -561,7 +626,8 @@ public sealed partial class MainWindow : Window
         string query = Search.Text.Trim();
         bool submitted = query == _query;
         UpdateSection();
-        var rows=Rows().Where(f=>f.IsBackup==_backupsOnly).ToList();
+        var all=Rows();
+        var rows=all.Where(f=>f.IsBackup==_backupsOnly).ToList();
         var matches=rows.Where(f=>(submitted && !f.LocalOnly) || f.Name.Contains(query,StringComparison.OrdinalIgnoreCase)
                 || f.DisplayName.Contains(query,StringComparison.OrdinalIgnoreCase)
                 || f.DisplayPath.Contains(query,StringComparison.OrdinalIgnoreCase)).ToList();
@@ -594,6 +660,14 @@ public sealed partial class MainWindow : Window
         int local=matches.Count(f=>f.LocalOnly);
         FileCount.Text=local>0 ? T(_next.HasValue?"В списке {0}, на ПК {1}, есть ещё":"В списке {0}, на ПК {1}",matches.Count,local) :
             T(Listing.CountLabel(matches.Count,rows.Count,_next.HasValue),matches.Count,rows.Count);
+        int files=_backupsOnly ? all.Count(f=>!f.IsBackup) : rows.Count;
+        int shown=_backupsOnly ? files : matches.Count;
+        TabCount.Text=CompactCount(shown,files,_next.HasValue);
+        string count=_backupsOnly ? T(Listing.CountLabel(files,files,_next.HasValue),files,files) : FileCount.Text;
+        ToolTipService.SetToolTip(FilesTab,count);
+        ToolTipService.SetToolTip(BackupsTab,_backupsOnly ? FileCount.Text : null);
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetHelpText(FilesTab,count);
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetHelpText(BackupsTab,_backupsOnly ? FileCount.Text : "");
         UpdateFileActions();
     }
 
@@ -827,7 +901,7 @@ public sealed partial class MainWindow : Window
             string? approvedSecret=identity==null?null:info.Name;
             var length=info.Length;
             var modified=info.LastWriteTimeUtc;
-            Schedule(target,WithName("Загрузить",DriveClient.Display(info.Name)),async job=>
+            Schedule(target,WithName("Отправить",DriveClient.Display(info.Name)),async job=>
             {
                 info.Refresh();
                 if(owner!=_client || !info.Exists || info.Length!=length || info.LastWriteTimeUtc!=modified ||
@@ -863,11 +937,13 @@ public sealed partial class MainWindow : Window
             panel.Children.Add(Note(T("Файлы из Telegram не откроются без подключения. Загруженные файлы и правки останутся на ПК."),true));
             if(_spaces.Count>0) panel.Children.Add(Note(T("Войдите в этот же аккаунт, чтобы подключить папку и продолжить отправку новых файлов и правок.")));
             if(_trees.Count>0) panel.Children.Add(Note(T(TreeHint)));
-            var dialog=FolderDialog("Выйти из Telegram?",panel,"Выйти");
+            var dialog=FolderDialog("Выйти из Telegram?",panel,"Выйти из Telegram");
             dialog.DefaultButton=ContentDialogButton.Close;
             if(await dialog.ShowAsync()!=ContentDialogResult.Primary) return;
             Progress.Visibility=Visibility.Visible;
         }
+        _resumeLogin=false;
+        File.Delete(ResumeMarker);
         File.Delete(TreeAutoStart);
         await SettingsStore.Folders(Test).Pause();
         await StopProviders();
@@ -883,6 +959,9 @@ public sealed partial class MainWindow : Window
         _client?.Dispose();
         _client = null;
         _session = null;
+        _noticeErrors.Clear();
+        _shownError=null;
+        RefreshTray();
         _connectedProxy = null;
         _automatic = false;
         ClearListing();
@@ -941,8 +1020,7 @@ public sealed partial class MainWindow : Window
 
     internal async Task CheckLayout()
     {
-        if (AppWindow.Presenter is not OverlappedPresenter {IsResizable:false, IsMaximizable:false})
-            throw new InvalidOperationException("Window should be fixed");
+        CheckWindowSize();
         foreach(var theme in new[]{ElementTheme.Light,ElementTheme.Dark})
         {
             PageRoot.RequestedTheme=theme;
@@ -960,19 +1038,21 @@ public sealed partial class MainWindow : Window
                 LanguagePicker.SelectedIndex=language;
                 ShowPage(Welcome);
                 PageRoot.UpdateLayout();
-                CheckFeedback(WelcomeInfo.Child);
-                ShowPage(Settings);
-                PageRoot.UpdateLayout();
+                CheckSmallWelcome();
+                CheckWelcomeFeedback();
                 CheckSettingsInfo((Grid)UpdateSettingsRow.Children.Single());
                 CheckApiHelp();
-                CheckManagerLayout();
+                await CheckManagerLayout();
             }
         }
         PageRoot.RequestedTheme=ElementTheme.Default;
         await CheckSaveDispatch();
+        await CheckAutomaticQuestions();
         await CheckClearSearch(busy:false);
         await CheckClearSearch(busy:true);
         await CheckSettingsDraft();
+        await CheckHistoryNavigation();
+        await RestoreDialog.ExerciseAsync(this);
         StartPreview();
         PrepareTargets(TargetPicker,EventArgs.Empty);
         TargetSearch.Text="  STUDIO ";
@@ -988,8 +1068,11 @@ public sealed partial class MainWindow : Window
         App.Record("Group picker search ready");
     }
 
-    private void CheckManagerLayout()
+    private async Task CheckManagerLayout()
     {
+        if(AppWindow.Presenter is not OverlappedPresenter { IsResizable:true, IsMaximizable:true } ||
+            !double.IsNaN(PageRoot.Width) || !double.IsNaN(PageRoot.Height))
+            throw new InvalidDataException("A fixed-size surface scales the text on small screens");
         ShowPage(Manager);
         _files.Clear();
         _files.Add(new DriveFile(1, new string('W', 220) + ".pdf", 10240, 100000));
@@ -997,7 +1080,9 @@ public sealed partial class MainWindow : Window
         Filter();
         Files.SelectedIndex = 0;
         PageRoot.UpdateLayout();
+        await WaitForInlinePane();
         CheckAxes();
+        await CheckAdaptiveLayout();
         CheckBackupActions();
         foreach (var item in new FrameworkElement[] { Manager, Search, RefreshButton, TargetPicker, AddFolderButton, Files, SaveButton, OpenButton })
         {

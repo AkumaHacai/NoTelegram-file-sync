@@ -94,7 +94,19 @@ def check_product(files, errors):
             errors.append(f"Expected NoTFS in {prop}")
 
     labels = 0
+    keys = set()
+    lookups = []
+    decorative = re.compile(r"[·•‧∙⋅●—←→]")
     for name in sorted(files):
+        if (name.startswith("desktop/") and name.endswith((".cs", ".xaml"))
+                and "/tests/" not in name and not name.endswith("Checks.cs")):
+            for number, line in enumerate(read(name).splitlines(), 1):
+                if name.endswith(".cs"):
+                    for key in re.findall(r'\bT\("([^"\\]+)"', line):
+                        if re.search(r"[А-Яа-яЁё]", key):
+                            lookups.append((name, number, key))
+                if '"' in line and decorative.search(line):
+                    errors.append(f"{name}:{number}: use separate fields and plain instructions")
         if not (name.startswith("desktop/") and name.endswith(".txt")):
             continue
         for number, line in enumerate(read(name).splitlines(), 1):
@@ -102,11 +114,19 @@ def check_product(files, errors):
                 continue
             labels += 1
             fields = line.split("|")
+            if decorative.search(line) or "  " in line or " . " in line:
+                errors.append(f"{name}:{number}: decorative separator or spacing in translation")
+            if fields[0] in keys:
+                errors.append(f"{name}:{number}: duplicate translation key")
+            keys.add(fields[0])
             tokens = [sorted(PLACEHOLDER.findall(f)) for f in fields]
             if len(fields) != 4 or not all(f.strip() for f in fields):
                 errors.append(f"{name}:{number}: expected four translations")
             elif any(t != tokens[0] for t in tokens[1:]):
                 errors.append(f"{name}:{number}: translation placeholders differ")
+    for name, number, key in lookups:
+        if key not in keys:
+            errors.append(f"{name}:{number}: translation missing for {key}")
     return version, labels
 
 

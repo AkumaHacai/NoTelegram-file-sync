@@ -178,6 +178,21 @@ fn reading_or_sending_requires_the_selected_destination() -> Result<()> {
         assert!(private.check_destination(9).is_err());
     }
     assert!(Request::Select { chat: 123 }.check_destination(0).is_err());
+    let probe: Request = serde_json::from_value(json!({"op":"checktarget","chat":-55}))?;
+    assert!(matches!(probe, Request::CheckTarget { chat: -55 }));
+    assert_eq!(probe.worker_chat(), None);
+    probe.check_destination(-99)?;
+    assert!(
+        Request::CheckTarget { chat: 7 }
+            .check_destination(0)
+            .is_err()
+    );
+    assert!(
+        serde_json::from_value::<Request>(
+            json!({"op":"checktarget","chat":-55,"folder":"unexpected"})
+        )
+        .is_err()
+    );
     Ok(())
 }
 
@@ -419,6 +434,7 @@ fn legacy_forum_selection_is_read_only_and_closed_topics_keep_read_access() -> R
         id: -6_000_000_000_000_000_002,
         group_id: -5,
         topic_id: 2,
+        topic_name: Some("Team › Files".into()),
         ..group.clone()
     };
     let closed = tfs_telegram::DriveTarget {
@@ -455,6 +471,8 @@ fn legacy_forum_selection_is_read_only_and_closed_topics_keep_read_access() -> R
     let row = target_row(&selected);
     assert_eq!(row["groupId"], group.id);
     assert_eq!(row["topicId"], 2);
+    assert_eq!(row["title"], "Work");
+    assert_eq!(row["topicName"], "Team › Files");
     assert_eq!(row["id"], selected.id);
     assert_eq!(row["closed"], false);
     assert!(serde_json::from_value::<Request>(json!({"op":"forumtopics","chat":-5})).is_err());
