@@ -152,6 +152,25 @@ internal sealed record WaitingFile(long Chat,string Root,string Identity,string 
     public FileRules Rules {get;init;}=FileRules.Sync;
     [System.Text.Json.Serialization.JsonIgnore] internal DateTimeOffset NextProbe {get;init;}
     [System.Text.Json.Serialization.JsonIgnore] internal bool Offered {get;init;}
+    [System.Text.Json.Serialization.JsonIgnore] internal bool QuestionPending {get;init;}
+
+    // Compare the actual Windows identities, including cloud placeholders,
+    // before and after consent. Never open the content of a locked file.
+    internal string? LockedIdentity()
+    {
+        try
+        {
+            using var root=CloudNative.LockRoot(Root);
+            if(CloudNative.RootIdentity(root)!=Identity) return null;
+            using var parents=CloudFolder.PinParents(Root,Name);
+            if(parents==null) return null;
+            var path=Path.Combine(Root,Name);
+            if(!CloudNative.InUse(path,Cloud)) return null;
+            return CloudNative.WaitIdentity(path);
+        }
+        catch(Exception ex) when(ex is IOException or UnauthorizedAccessException or InvalidDataException)
+        { return null; }
+    }
     internal bool CanSnapshot=>!Cloud && Eviction==null && Action==BusyAction.Wait && ShadowSnapshot.Candidate(Name);
     internal bool ShouldOffer(DateTimeOffset now)=>CanSnapshot && !Offered && now-Since>=TimeSpan.FromMinutes(5);
     [System.Text.Json.Serialization.JsonIgnore] internal int Delay {get;init;}

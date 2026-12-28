@@ -178,6 +178,15 @@ internal static class CloudNative
 
     // Metadata-only access works with a deny-read writer. No data are read
     // through this handle. The snapshot itself still requires normal read ACLs.
+    internal static string WaitIdentity(string path)
+    {
+        using var handle=CreateFileW(path,0,7,0,3,0x00200000,0);
+        var info=new byte[52];
+        if(handle.IsInvalid || !GetFileInformationByHandle(handle,info) || (info[0]&0x10)!=0)
+            throw new IOException();
+        return Identity(info);
+    }
+
     internal static string OrdinaryIdentity(string path)
     {
         using var handle=CreateFileW(path,0,7,0,3,0x00200000,0);

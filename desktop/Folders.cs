@@ -161,6 +161,7 @@ public sealed partial class MainWindow
             foreach(var group in available) UpdateTarget(group);
             RebuildSidebar();
             if(TargetPopup.IsOpen) UpdateTargetRows();
+            TryResumeWaits();
             _=WarmPages(owner);
             if(_awaitingDirectory.Count!=0) await RestoreAvailableRules(owner,available);
         }

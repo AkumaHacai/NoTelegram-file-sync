@@ -40,10 +40,15 @@ public sealed partial class MainWindow
         {
             _windowActive = args.WindowActivationState != WindowActivationState.Deactivated;
             UpdateMotion();
+            QuestionVisibilityChanged();
         };
         AppWindow.Changed += (_, args) =>
         {
-            if (args.DidVisibilityChange || args.DidPresenterChange) UpdateMotion();
+            if (args.DidVisibilityChange || args.DidPresenterChange)
+            {
+                UpdateMotion();
+                QuestionVisibilityChanged();
+            }
         };
         Welcome.Loaded += (_, _) => UpdateMotion();
         Welcome.Unloaded += (_, _) => StopMotion();

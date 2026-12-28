@@ -73,6 +73,7 @@ public sealed partial class MainWindow : Window
         Closed += (_, _) => _updateLifetime.Cancel();
         _transfers.Changed+=RenderQueue;
         _transfers.Changed+=FinishWaits;
+        _transfers.Changed+=TryResumeWaits;
         _transfers.Describe=ex=>DriveClient.Display(T(ErrorMessage(ex)));
         AppId.TextChanged+=(_,_)=>FieldError(AppId,AppIdError,false);
         AppHash.PasswordChanged+=(_,_)=>FieldError(AppHash,AppHashError,false);
@@ -183,6 +184,7 @@ public sealed partial class MainWindow : Window
             LanguagePicker.IsEnabled = true;
             _dialogReady?.TrySetResult();
             _dialogReady=null;
+            TryResumeWaits();
         }
     }
 
@@ -399,11 +401,11 @@ public sealed partial class MainWindow : Window
             // local schedules for the rest of the session.
             try { if(!await ResumeSpace()) await LoadPage(false); }
             finally { await LoadSyncRules(); }
-            await ResumeWaits();
         });
         if(_session!=null)
         {
             _explorerReady=true;
+            TryResumeWaits();
             await RefreshExplorerFolders(force:true);
         }
         if(_session is {CleanupPending:true})
@@ -984,6 +986,7 @@ public sealed partial class MainWindow : Window
         }
         PageRoot.RequestedTheme=ElementTheme.Default;
         await CheckSaveDispatch();
+        await CheckAutomaticQuestions();
         await CheckClearSearch(busy:false);
         await CheckClearSearch(busy:true);
         await CheckSettingsDraft();

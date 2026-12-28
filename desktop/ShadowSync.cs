@@ -34,9 +34,17 @@ public sealed partial class MainWindow
             .OrderBy(p=>p.Value.Offered).ThenBy(p=>p.Value.Since).Take(64).ToArray();
         if(entries.Length==0) return;
         var names=entries.Select(p=>p.Key.Name).ToArray();
-        foreach(var (file,record) in entries) _pendingFiles[file]=record with {Offered=true};
+        var identities=await Task.Run(()=>entries.Select(pair=>pair.Value.LockedIdentity()).ToArray());
+        if(identities.Contains(null) || entries.Any(pair=>_pendingFiles.GetValueOrDefault(pair.Key)!=pair.Value)) return;
         Progress.Visibility=Visibility.Collapsed;
-        if(await ShadowPrompt(target,root,names).ShowAsync()!=ContentDialogResult.Primary) return;
+        var dialog=ShadowPrompt(target,root,names);
+        var answer=candidates==null ? await dialog.ShowAsync() : await AskInForeground(dialog);
+        if(answer==null || !await Task.Run(()=>identities.SequenceEqual(entries.Select(p=>p.Value.LockedIdentity()))) ||
+            _stopping || _connections.GetValueOrDefault(chat)!=connection || _syncJobs.GetValueOrDefault(chat) is {Active:true} ||
+            entries.Any(p=>_pendingFiles.GetValueOrDefault(p.Key) is not {} now ||
+                now.Identity!=p.Value.Identity || now.Since!=p.Value.Since || !now.CanSnapshot)) return;
+        foreach(var (file,_) in entries) _pendingFiles[file]=_pendingFiles[file] with {Offered=true};
+        if(answer!=ContentDialogResult.Primary) return;
         var profile=Profile;
         var client=Client;
         bool test=Test;
