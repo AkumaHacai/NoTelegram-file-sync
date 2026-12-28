@@ -1,6 +1,13 @@
 using TfsDesktop;
 using System.Text.Json;
 
+if(args is ["--stalled-fixture"])
+{
+    Console.WriteLine("ready");
+    await Task.Delay(TimeSpan.FromMinutes(1));
+    return;
+}
+
 if(args is ["--read-fixture",var fixture])
 {
     Console.WriteLine(Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(await File.ReadAllBytesAsync(fixture))));
@@ -821,6 +828,22 @@ internal static class QueueTests
 
     internal static async Task Run()
     {
+        var child=new System.Diagnostics.ProcessStartInfo(Environment.ProcessPath!)
+        {
+            RedirectStandardInput=true,RedirectStandardOutput=true,RedirectStandardError=true,
+            UseShellExecute=false,CreateNoWindow=true
+        };
+        if(Path.GetFileNameWithoutExtension(child.FileName).Equals("dotnet",StringComparison.OrdinalIgnoreCase))
+            child.ArgumentList.Add(typeof(QueueTests).Assembly.Location);
+        child.ArgumentList.Add("--stalled-fixture");
+        using(var process=System.Diagnostics.Process.Start(child)!)
+        using(var adapter=new DriveClient(process,new EventWaitHandle(false,EventResetMode.ManualReset)))
+        {
+            if(await process.StandardOutput.ReadLineAsync()!="ready") throw new Exception("Stalled fixture");
+            await adapter.ShutdownAsync(100).WaitAsync(TimeSpan.FromSeconds(5));
+            if(!process.HasExited) throw new Exception("Orphaned adapter");
+        }
+
         var suspended=new TransferQueue();
         int starts=0;
         suspended.SetAvailability(true,false);

@@ -280,7 +280,7 @@ internal sealed partial class DriveClient : IDisposable
         _writer = writer;
     }
 
-    private DriveClient(Process process,EventWaitHandle signal) : this(process.StandardOutput, process.StandardInput,signal)
+    internal DriveClient(Process process,EventWaitHandle signal) : this(process.StandardOutput, process.StandardInput,signal)
     {
         _process = process;
         _ = DrainAsync(process.StandardError.BaseStream);
@@ -395,7 +395,7 @@ internal sealed partial class DriveClient : IDisposable
         using var probe=Start(TransportOptions(false));
         using var deadline=CancellationTokenSource.CreateLinkedTokenSource(cancel);
         deadline.CancelAfter(TimeSpan.FromSeconds(20));
-        using var registration=deadline.Token.Register(probe.StopProbe);
+        using var registration=deadline.Token.Register(probe.ForceStop);
         try
         {
             var reply=await probe.RequestAsync(new {op="checkproxy",proxy=wire},deadline.Token).ConfigureAwait(false);
@@ -857,7 +857,22 @@ internal sealed partial class DriveClient : IDisposable
         try { _writer.Dispose(); } catch(Exception ex) when(ex is IOException or InvalidOperationException) { }
     }
 
-    private void StopProbe()
+    // Give the adapter EOF first so it can flush TDLib state. A stalled
+    // request must not outlive the owner or overlap a replacement process.
+    internal async Task ShutdownAsync(int graceMs=5000)
+    {
+        if(_disposed || _process==null) return;
+        try { _writer.Close(); } catch(IOException) {}
+        using var limit=new CancellationTokenSource(graceMs);
+        try { await _process.WaitForExitAsync(limit.Token).ConfigureAwait(false); }
+        catch(OperationCanceledException)
+        {
+            ForceStop();
+            await _process.WaitForExitAsync().ConfigureAwait(false);
+        }
+    }
+
+    internal void ForceStop()
     {
         try { if (_process is { HasExited: false }) _process.Kill(); }
         catch (Exception ex) when(ex is InvalidOperationException or System.ComponentModel.Win32Exception) { }
@@ -869,6 +884,11 @@ internal sealed partial class DriveClient : IDisposable
         _disposed = true;
         try { _writer.Dispose(); } catch (IOException) { }
         _reader.Dispose();
+        if(_process is {HasExited:false} && !_process.WaitForExit(1500))
+        {
+            ForceStop();
+            _process.WaitForExit(2000);
+        }
         _process?.Dispose();
         _cancelEvent?.Dispose();
     }
