@@ -201,6 +201,7 @@ public sealed partial class MainWindow
     private async Task ChangeTargetAsync(Target target)
     {
         if (!target.Allowed || !_targets.Contains(target)) return;
+        CloseChats();
         if (target.WholeForum) {await BrowseTopics(target);return;}
         if (target.Id==_destination.Id) return;
         if (App.Preview) { ShowPreview(target); return; }

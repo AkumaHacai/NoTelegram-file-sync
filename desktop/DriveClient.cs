@@ -106,6 +106,7 @@ public sealed record DriveFile(long Id, string Name, long Size, long Date, bool 
     public string SizeLabel => IsBackup ? "" : Bytes(Size);
     public string DateLabel => Date is >0 and <=253402300799
         ? DisplayTime.Short(DateTimeOffset.FromUnixTimeSeconds(Date)) : "";
+    [JsonIgnore] public string FileTooltip => FullDate.Length==0 ? DisplayPath : DisplayPath+"\n"+FullDate;
     [JsonIgnore] public string FullDate => Date is >0 and <=253402300799
         ? DisplayTime.Full(DateTimeOffset.FromUnixTimeSeconds(Date)) : "";
 

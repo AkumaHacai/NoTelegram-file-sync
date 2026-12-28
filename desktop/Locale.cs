@@ -102,6 +102,10 @@ public sealed partial class MainWindow
                 Label(pass.PlaceholderText,v=>pass.PlaceholderText=v);
                 Label(pass.Header as string,v=>pass.Header=v);
                 break;
+            case SplitView { Pane: FrameworkElement pane, Content: FrameworkElement workspace }:
+                CaptureLabels(pane);
+                CaptureLabels(workspace);
+                break;
             case Panel panel:
                 foreach (var child in panel.Children.OfType<FrameworkElement>()) CaptureLabels(child);
                 break;

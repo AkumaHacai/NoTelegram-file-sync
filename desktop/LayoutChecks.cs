@@ -348,7 +348,7 @@ public sealed partial class MainWindow
             _transfers.ClearFinished();
             var failure=_transfers.Enqueue(0,"Test","failed.txt",_=>Task.FromException(new IOException("test")));
             if(failure.State!=TransferState.Failed || QueueAlert.Visibility!=Visibility.Visible ||
-               QueueBadge.Visibility!=Visibility.Collapsed || IdleCount.Visibility!=Visibility.Collapsed)
+               QueueBadge.Visibility!=Visibility.Collapsed)
                 throw new InvalidDataException("Failure looks like an idle queue");
             var warning=_transfers.Enqueue(0,"Test","warning.txt",job=>
             {
@@ -362,7 +362,7 @@ public sealed partial class MainWindow
                !(ToolTipService.GetToolTip(QueueButton) as string ?? "").Contains(T("Требуют внимания ({0})",2)))
                 throw new InvalidDataException("Missing warning or issue count");
             _transfers.ClearFinished();
-            if(QueueAlert.Visibility!=Visibility.Collapsed || IdleCount.Visibility!=Visibility.Visible || QueueBadge.Visibility!=Visibility.Visible)
+            if(QueueAlert.Visibility!=Visibility.Collapsed || QueueBadge.Visibility!=Visibility.Collapsed)
                 throw new InvalidDataException("Attention indicator outlived queue history");
             RestoreDialog.CheckReports(this);
             PageRoot.UpdateLayout();
@@ -1739,9 +1739,9 @@ public sealed partial class MainWindow
         }
         Match("square refresh", BoundsOf(RefreshButton).Width, BoundsOf(RefreshButton).Height);
         Match("queue at toolbar edge", BoundsOf(QueueButton).Right, BoundsOf(RefreshButton).Right);
-        Match("queue centered on tabs", CenterY(QueueButton), CenterY(BackupsTab));
-        if (BoundsOf(QueueButton).Left < BoundsOf(BackupsTab).Right + 5 || QueueButton.ActualWidth < 1)
-            throw new InvalidOperationException("Queue overlaps file tabs");
+        Match("queue centered on folder command", CenterY(QueueButton), CenterY(LocalFolderButton));
+        if (BoundsOf(QueueButton).Left < BoundsOf(LocalFolderButton).Right + 3 || QueueButton.ActualWidth < 1)
+            throw new InvalidOperationException("Queue overlaps folder command");
         CheckQueuePanel();
         Match("toolbar start", BoundsOf(UploadButton).Left, BoundsOf(FileCard).Left + 17);
         Match("toolbar end", BoundsOf(RefreshButton).Right, BoundsOf(FileCard).Right - 17);

@@ -3,9 +3,7 @@ using Microsoft.UI.Composition;
 using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Media;
-using Windows.Graphics;
 using Windows.UI.ViewManagement;
-using WinRT.Interop;
 
 namespace TfsDesktop;
 
@@ -18,23 +16,7 @@ public sealed partial class MainWindow
 
     private void SetupVisuals()
     {
-        if (AppWindow.Presenter is OverlappedPresenter presenter)
-        {
-            presenter.IsResizable = false;
-            presenter.IsMaximizable = false;
-        }
-        // Keep the 820 × 610 composition intact on displays with less available
-        // space. The Viewbox applies the same scale to labels and controls.
-        var bounds = DisplayArea.GetFromWindowId(AppWindow.Id, DisplayAreaFallback.Primary).WorkArea;
-        double dpiScale = GetDpiForWindow(WindowNative.GetWindowHandle(this)) / 96.0;
-        double fit = Math.Min((bounds.Width - 36) / PageRoot.Width, (bounds.Height - 36) / PageRoot.Height);
-        double scale = Math.Min(dpiScale, fit);
-        // The title bar already belongs to our XAML surface. ResizeClient would
-        // add the standard caption a second time above and below the artwork.
-        AppWindow.Resize(new SizeInt32((int)Math.Round(PageRoot.Width * scale)+2,
-            (int)Math.Round(PageRoot.Height * scale)+2));
-        AppWindow.Move(new PointInt32(bounds.X + (bounds.Width - AppWindow.Size.Width) / 2,
-            bounds.Y + (bounds.Height - AppWindow.Size.Height) / 2));
+        SetupWindowSize();
 
         Activated += (_, args) =>
         {

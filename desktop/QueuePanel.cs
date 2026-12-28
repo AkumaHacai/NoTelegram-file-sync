@@ -133,8 +133,7 @@ public sealed partial class MainWindow
             _queueLanguage = Locale.Current;
             QueueCount.Text = active.ToString();
             QueueCount.Visibility=QueueAccent.Visibility=TransferSummary.Visibility=VisibleIf(active>0);
-            IdleCount.Visibility=VisibleIf(active==0 && issues==0);
-            QueueBadge.Visibility=VisibleIf(active>0 || issues==0);
+            QueueBadge.Visibility=VisibleIf(active>0);
             QueueAlert.Visibility=VisibleIf(issues>0);
             SyncStatus.MaxWidth=active>0?212:302;
             var label = T("Активные передачи ({0})", active);

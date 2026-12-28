@@ -960,8 +960,7 @@ public sealed partial class MainWindow : Window
 
     internal async Task CheckLayout()
     {
-        if (AppWindow.Presenter is not OverlappedPresenter {IsResizable:false, IsMaximizable:false})
-            throw new InvalidOperationException("Window should be fixed");
+        CheckWindowSize();
         foreach(var theme in new[]{ElementTheme.Light,ElementTheme.Dark})
         {
             PageRoot.RequestedTheme=theme;
@@ -979,10 +978,11 @@ public sealed partial class MainWindow : Window
                 LanguagePicker.SelectedIndex=language;
                 ShowPage(Welcome);
                 PageRoot.UpdateLayout();
+                CheckSmallWelcome();
                 CheckWelcomeFeedback();
                 CheckSettingsInfo((Grid)UpdateSettingsRow.Children.Single());
                 CheckApiHelp();
-                CheckManagerLayout();
+                await CheckManagerLayout();
             }
         }
         PageRoot.RequestedTheme=ElementTheme.Default;
@@ -1008,8 +1008,11 @@ public sealed partial class MainWindow : Window
         App.Record("Group picker search ready");
     }
 
-    private void CheckManagerLayout()
+    private async Task CheckManagerLayout()
     {
+        if(AppWindow.Presenter is not OverlappedPresenter { IsResizable:true, IsMaximizable:true } ||
+            !double.IsNaN(PageRoot.Width) || !double.IsNaN(PageRoot.Height))
+            throw new InvalidDataException("A fixed-size surface scales the text on small screens");
         ShowPage(Manager);
         _files.Clear();
         _files.Add(new DriveFile(1, new string('W', 220) + ".pdf", 10240, 100000));
@@ -1017,7 +1020,9 @@ public sealed partial class MainWindow : Window
         Filter();
         Files.SelectedIndex = 0;
         PageRoot.UpdateLayout();
+        await WaitForInlinePane();
         CheckAxes();
+        await CheckAdaptiveLayout();
         CheckBackupActions();
         foreach (var item in new FrameworkElement[] { Manager, Search, RefreshButton, TargetPicker, AddFolderButton, Files, SaveButton, OpenButton })
         {
