@@ -45,6 +45,17 @@ public sealed partial class MainWindow
             };
             AutomationProperties.SetAutomationId(Dialog,"BackupRestore");
             form.Children.Add(Caption(file));
+
+            var picker=new StackPanel { Spacing=6 };
+            picker.Children.Add(Note(T("Папка назначения")));
+            var row=Columns(8,Star,GridLength.Auto);
+            AutomationProperties.SetName(folder,T("Папка назначения"));
+            AutomationProperties.SetAutomationId(folder,"RestoreFolder");
+            row.Children.Add(folder);
+            Add(row,FolderButton("Обзор…","RestoreBrowse"),1);
+            picker.Children.Add(row);
+            form.Children.Add(picker);
+
             var location = new ComboBox
             {
                 ItemsSource=new[]{T("Ключ на компьютере"),T("Ключ в «Избранном»"),T("Ключ в чате с копией")},
@@ -68,15 +79,6 @@ public sealed partial class MainWindow
             ChangeLocation();
             location.SelectionChanged+=(_,_)=>ChangeLocation();
 
-            var picker=new StackPanel { Spacing=6 };
-            picker.Children.Add(Note(T("Папка назначения")));
-            var row=Columns(8,Star,GridLength.Auto);
-            AutomationProperties.SetName(folder,T("Папка назначения"));
-            AutomationProperties.SetAutomationId(folder,"RestoreFolder");
-            row.Children.Add(folder);
-            Add(row,FolderButton("Обзор…","RestoreBrowse"),1);
-            picker.Children.Add(row);
-            form.Children.Add(picker);
             AutomationProperties.SetLiveSetting(error,AutomationLiveSetting.Assertive);
             AutomationProperties.SetAutomationId(error,"RestoreError");
             form.Children.Add(error);

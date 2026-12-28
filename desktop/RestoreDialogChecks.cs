@@ -38,6 +38,33 @@ public sealed partial class MainWindow
             {
                 if (!condition) throw new InvalidDataException("Restore dialog: "+action);
             }
+            // Only inspect our own layout, not native control templates such
+            // as PasswordBox, where masking characters are expected.
+            static void CheckSeparators(UIElement item)
+            {
+                Expect(item is not Microsoft.UI.Xaml.Shapes.Ellipse,"no drawn dot separator");
+                if (item is TextBlock text) Expect(!Locale.HasDotSeparator(text.Text),"no text dot separator");
+                if (item is Panel panel)
+                    foreach(var child in panel.Children) CheckSeparators(child);
+                if (item is Expander { Content:UIElement content }) CheckSeparators(content);
+            }
+            static TextBlock Cell(Grid grid,int row,int column) =>
+                grid.Children.OfType<TextBlock>().Single(c=>Grid.GetRow(c)==row && Grid.GetColumn(c)==column);
+            static void CheckTable(Grid grid,int disks,params string[] headings)
+            {
+                Expect(grid.RowDefinitions.Count==disks+1 && grid.ColumnDefinitions.Count==headings.Length,"disk table dimensions");
+                for(int col=0;col<headings.Length;col++)
+                    Expect(Locale.Known(headings[col]) && Cell(grid,0,col).Text==T(headings[col]),"disk table heading "+col);
+            }
+            void CheckForm()
+            {
+                dialog.Dialog.UpdateLayout();
+                var location=dialog.form.Children.OfType<ComboBox>().Single();
+                var bottom=dialog.folder.TransformToVisual(dialog.form).TransformPoint(new(0,dialog.folder.ActualHeight));
+                var top=location.TransformToVisual(dialog.form).TransformPoint(new(0,0));
+                Expect(dialog.folder.ActualHeight>0 && location.ActualHeight>0 && bottom.Y<top.Y,"destination before key");
+                CheckSeparators(dialog.form);
+            }
             static Button? Find(DependencyObject root,string id)
             {
                 if (root is Button b && (AutomationProperties.GetAutomationId(b)==id || Equals(b.Content,id))) return b;
@@ -64,8 +91,9 @@ public sealed partial class MainWindow
             async Task SetupInput()
             {
                 await Wait(()=>dialog.form.IsLoaded);
+                CheckForm();
                 var location=dialog.form.Children.OfType<ComboBox>().Single();
-                var fields=(StackPanel)dialog.form.Children[2];
+                var fields=dialog.form.Children.OfType<StackPanel>().Single(p=>p.Children.OfType<PasswordBox>().Any());
                 var password=fields.Children.OfType<PasswordBox>().First();
                 password.Password="offline sample";
                 location.SelectedIndex=0;
@@ -81,12 +109,19 @@ public sealed partial class MainWindow
             await Click(CheckLabel);
             Expect(!open.IsCompleted && dialog.Preview==low && !dialog.Confirming &&
                 dialog.Dialog.SecondaryButtonText=="" && dialog.host.Content is StackPanel { Width:260 },"compact shortage");
+            var single=(StackPanel)dialog.host.Content;
+            CheckSeparators(single);
+            Expect(single.Children.OfType<Grid>().SelectMany(g=>g.Children.OfType<TextBlock>()).Select(t=>t.Text)
+                .SequenceEqual([@"D:\Копии",T("Нужно"),DriveFile.Bytes(output.Required),T("Свободно"),DriveFile.Bytes(output.Available)]),
+                "separate labels and values for a single drive");
             await Click("RestoreChangeFolder");
             Expect(dialog.Preview==low && dialog.Destination==first && checks.Count==3,"cancelled folder picker");
             await Click(CheckLabel);
             Expect(!open.IsCompleted && dialog.Preview==ready && dialog.Dialog.PrimaryButtonText==T("Восстановить"),"explicit confirmation");
             var disks=((StackPanel)dialog.host.Content).Children.OfType<Expander>().Single();
-            Expect(!disks.IsExpanded && ((Grid)disks.Content).RowDefinitions.Count==3,"two disks");
+            Expect(!disks.IsExpanded,"disk details start collapsed");
+            CheckTable((Grid)disks.Content,2,"Диск","Нужно","Свободно");
+            CheckSeparators((StackPanel)dialog.host.Content);
             await Click(T("Назад"));
             Expect(dialog.Preview==null && dialog.Key.Ready && dialog.Destination==first,"back preserves inputs only");
             await Click(CheckLabel);
@@ -101,6 +136,11 @@ public sealed partial class MainWindow
             int attempt=0, picks=0;
             var cacheOnly=low with { Space=new(false,[
                 cache with { Available=cache.Required-1,Shortfall=1 },ready.Space.Disks[1]]) };
+            var bothLow=low with { Space=new(false,[
+                cache with { Available=7_500_000_000,Shortfall=3_000_000_000 },output]) };
+            var shared=new RestoreDisk("both","D:",21_000_000_000,20_000_000_000,1_000_000_000);
+            var sharedLow=low with { Space=new(false,[shared]) };
+            var sharedReady=ready with { Space=new(true,[shared with {Available=shared.Required,Shortfall=0}]) };
             dialog=new RestoreDialog(owner,file with {KeyMode="local"},()=>Task.FromResult<string?>(@"C:\Test\key.tfskey"),
                 ()=>++picks==2 ? throw new IOException() : Task.FromResult<string?>(first), (key,_,_)=>
                 {
@@ -112,10 +152,11 @@ public sealed partial class MainWindow
                         missing.Data[typeof(RestoreProblem)]=new RestoreProblem("missing",6,null,null,null,null);
                         throw missing;
                     }
-                    return Task.FromResult(attempt==2 ? cacheOnly : attempt==3 ? low : ready);
+                    return Task.FromResult(attempt switch { 2=>cacheOnly,3=>bothLow,4=>sharedLow,_=>sharedReady });
                 });
             open=dialog.ShowAsync();
             await Wait(()=>dialog.form.IsLoaded);
+            CheckForm();
             await Click(T("Выбрать ключ .tfskey…"));
             await Click("RestoreBrowse");
             await Click(CheckLabel);
@@ -124,14 +165,39 @@ public sealed partial class MainWindow
             await Click(CheckLabel);
             Expect(dialog.Preview==cacheOnly && Find(dialog.Dialog,"RestoreChangeFolder")==null &&
                 !dialog.Confirming,"separate cache deficit");
+            var amounts=((StackPanel)dialog.host.Content).Children.OfType<Grid>()
+                .SelectMany(row=>row.Children.OfType<TextBlock>()).Select(t=>t.Text).ToArray();
+            Expect(amounts.Any(s=>s.Contains(cache.Required.ToString("N0"))) &&
+                amounts.Any(s=>s.Contains((cache.Required-1).ToString("N0"))),"one byte deficit survives rounding");
             await Click(CheckLabel);
+            Expect(dialog.Preview==bothLow && !dialog.Confirming && dialog.Dialog.PrimaryButtonText==CheckLabel &&
+                ((Grid)dialog.Dialog.Title).Children.OfType<TextBlock>().Single().Text==T("Мало места на двух дисках"),
+                "two insufficient drives require another check");
+            var body=(StackPanel)dialog.host.Content;
+            CheckSeparators(body);
+            var deficits=body.Children.OfType<Grid>().Single(g=>g.RowDefinitions.Count>0);
+            CheckTable(deficits,2,"Диск","Не хватает");
+            for(int i=0;i<2;i++)
+            {
+                var disk=bothLow.Space.Disks[i];
+                var value=Cell(deficits,i+1,1);
+                var help=AutomationProperties.GetHelpText(value);
+                Expect(Cell(deficits,i+1,0).Text.Contains(disk.Disk) && value.Text==DriveFile.Bytes(disk.Shortfall) &&
+                    help.Contains(DriveFile.Bytes(disk.Required)) && help.Contains(DriveFile.Bytes(disk.Available)),
+                    "individual deficit and space details for "+disk.Disk);
+            }
             await Click("RestoreChangeFolder");
             Expect(dialog.Destination==null && !dialog.Dialog.IsPrimaryButtonEnabled &&
                 dialog.Preview==null && dialog.error.Visibility==Visibility.Visible,"invalid replacement clears stale folder");
             await Click("RestoreBrowse");
             await Click(CheckLabel);
+            Expect(dialog.Preview==sharedLow && !dialog.Confirming && Find(dialog.Dialog,"RestoreChangeFolder")!=null &&
+                ((Grid)dialog.Dialog.Title).Children.OfType<TextBlock>().Single().Text==T("Не хватает {0}",DriveFile.Bytes(shared.Shortfall)),
+                "one combined shortfall on a shared volume");
+            await Click(CheckLabel);
+            CheckTable((Grid)((StackPanel)dialog.host.Content).Children.OfType<Expander>().Single().Content,1,"Диск","Нужно","Свободно");
             await Click(T("Восстановить"));
-            Expect(await open.WaitAsync(timeout.Token) && dialog.Preview==ready && attempt==4,"fresh local restore");
+            Expect(await open.WaitAsync(timeout.Token) && dialog.Preview==sharedReady && attempt==5,"fresh local restore");
 
             bool cancelled=false;
             dialog=new RestoreDialog(owner,file,()=>Task.FromResult<string?>(null),()=>Task.FromResult<string?>(first),
@@ -148,6 +214,7 @@ public sealed partial class MainWindow
             await Click(T("Отмена"));
             Expect(!await open.WaitAsync(timeout.Token) && cancelled && !dialog.Key.Ready && dialog.Preview==null,
                 "cancel in-flight check and clear password");
+            App.Record("Offline restore dialog: folder first, no dot separators, labeled disk columns, individual and shared deficits passed");
             App.Record("Offline restore dialog: setup, shortage, retry, back, folder change, missing part, local key, resume and cancellation passed");
         }
     }

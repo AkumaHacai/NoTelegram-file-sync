@@ -2,7 +2,6 @@ using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Automation.Peers;
 using Microsoft.UI.Xaml.Controls;
-using Ellipse = Microsoft.UI.Xaml.Shapes.Ellipse;
 
 namespace TfsDesktop;
 
@@ -44,6 +43,7 @@ public sealed partial class MainWindow
             var label=SingleLine(muted ? Muted(full) : Note(full));
             label.FlowDirection=FlowDirection.LeftToRight;
             label.TextReadingOrder=TextReadingOrder.UseFlowDirection;
+            if (Dialog.FlowDirection==FlowDirection.RightToLeft) label.TextAlignment=TextAlignment.Right;
             AutomationProperties.SetName(label,full);
             // Keep the drive and the final folder distinguishable even when
             // two destinations share a long prefix. The tooltip keeps the path.
@@ -56,18 +56,6 @@ public sealed partial class MainWindow
             return label;
         }
 
-        private static Grid Pair(TextBlock first,TextBlock second,double maxFirst,double gap)
-        {
-            var row=Columns(gap,GridLength.Auto,GridLength.Auto,Star);
-            row.ColumnDefinitions[0].MaxWidth=maxFirst;
-            row.Children.Add(first);
-            var divider=new Ellipse { Width=2,Height=2,Style=(Style)Application.Current.Resources["RestoreDivider"] };
-            AutomationProperties.SetAccessibilityView(divider,AccessibilityView.Raw);
-            Add(row,divider,1);
-            Add(row,second,2);
-            return row;
-        }
-
         private static FrameworkElement Caption(DriveFile file)
         {
             string label=file.DisplayName;
@@ -77,15 +65,27 @@ public sealed partial class MainWindow
             if (file.Date is <=0 or >253402300799) return name;
             var date=DateTimeOffset.FromUnixTimeSeconds(file.Date).LocalDateTime;
             string stamp=date.ToString(date.Year==DateTime.Now.Year ? "M" : "d");
-            return Pair(name,Note(stamp,true),245,4);
+            var caption=Columns(12,Star,GridLength.Auto);
+            caption.Children.Add(name);
+            Add(caption,Muted(stamp),1);
+            return caption;
         }
 
-        private static Grid MeasureRow(string label,long bytes)
+        private static Grid MeasureRow(string label,string amount)
         {
             var row=Columns(12,Star,GridLength.Auto);
             row.Children.Add(Note(T(label)));
-            Add(row,Note(DriveFile.Bytes(bytes),true),1);
+            Add(row,Note(amount,true),1);
             return row;
+        }
+
+        private static (string Need,string Free) SpaceValues(RestoreDisk disk)
+        {
+            string need=DriveFile.Bytes(disk.Required), free=DriveFile.Bytes(disk.Available);
+            // A small deficit can be invisible after rounding both sizes.
+            if (disk.Shortfall>0 && need==free)
+                return (T("{0:N0} Б",disk.Required),T("{0:N0} Б",disk.Available));
+            return (need,free);
         }
 
         private static string Availability(RestorePreview plan)
@@ -116,37 +116,62 @@ public sealed partial class MainWindow
             Add(status,available,1);
             body.Children.Add(status);
             var totals=new StackPanel { Spacing=8 };
-            totals.Children.Add(MeasureRow(resume ? "Осталось скачать" : "Скачать из Telegram",plan.TransferBytes));
-            totals.Children.Add(MeasureRow("Размер папки",plan.Bytes));
+            totals.Children.Add(MeasureRow(resume ? "Осталось скачать" : "Скачать из Telegram",DriveFile.Bytes(plan.TransferBytes)));
+            totals.Children.Add(MeasureRow("Размер папки",DriveFile.Bytes(plan.Bytes)));
             body.Children.Add(totals);
             body.Children.Add(DiskDetails(plan));
             host.Content=body;
         }
 
-        private static Expander DiskDetails(RestorePreview plan)
+        private static Grid DiskTable(RestoreSpace space)
         {
-            var disks=Columns(12,Star,GridLength.Auto,GridLength.Auto);
-            disks.RowSpacing=6;
-            void Row(string title,string need,string free)
+            // The review compares required and free space. If both drives are
+            // low, show the amount to free on each drive in the same position.
+            var table=space.Ready ? Columns(24,Star,GridLength.Auto,GridLength.Auto)
+                                  : Columns(24,Star,GridLength.Auto);
+            table.RowSpacing=8;
+            void Row(params TextBlock[] cells)
             {
-                int i=disks.RowDefinitions.Count;
-                disks.RowDefinitions.Add(new RowDefinition { Height=GridLength.Auto });
-                if (i>0) Add(disks,Note(title),0,i);
-                var required=i==0?Muted(need):Note(need,true);
-                var available=i==0?Muted(free):Note(free);
-                required.HorizontalAlignment=available.HorizontalAlignment=HorizontalAlignment.Right;
-                Add(disks,required,1,i);
-                Add(disks,available,2,i);
+                int i=table.RowDefinitions.Count;
+                table.RowDefinitions.Add(new RowDefinition { Height=GridLength.Auto });
+                for (int col=0;col<cells.Length;col++)
+                {
+                    if (col>0) cells[col].HorizontalAlignment=HorizontalAlignment.Right;
+                    Add(table,cells[col],col,i);
+                }
             }
-            Row("",T("Нужно"),T("Свободно"));
-            foreach(var disk in plan.Space.Disks)
+            var header=Muted(T("Диск"));
+            AutomationProperties.SetAutomationId(header,"RestoreDriveHeader");
+            if (space.Ready) Row(header,Muted(T("Нужно")),Muted(T("Свободно")));
+            else Row(header,Muted(T("Не хватает")));
+            foreach(var disk in space.Disks)
             {
                 string role=T(disk.Role switch { "cache"=>"Кэш","output"=>"Папка",_=>"Кэш и папка" });
-                Row(disk.Disk+"  "+role,DriveFile.Bytes(disk.Required),DriveFile.Bytes(disk.Available));
+                var drive=Note(disk.Disk+"  "+role);
+                var (need,free)=SpaceValues(disk);
+                if (space.Ready)
+                {
+                    Row(drive,Note(need,true),Note(free));
+                    continue;
+                }
+                var deficit=Note(DriveFile.Bytes(disk.Shortfall),true);
+                deficit.Style=(Style)Application.Current.Resources["RestoreDeficit"];
+                AutomationProperties.SetAutomationId(deficit,disk.Role=="cache" ? "RestoreCacheShortfall" : "RestoreFolderShortfall");
+                AutomationProperties.SetName(deficit,drive.Text+", "+T("Не хватает {0}",deficit.Text));
+                string details=T("Нужно {0}",need)+"\n"+T("Свободно {0}",free);
+                AutomationProperties.SetHelpText(deficit,details);
+                ToolTipService.SetToolTip(drive,details);
+                ToolTipService.SetToolTip(deficit,details);
+                Row(drive,deficit);
             }
+            return table;
+        }
+
+        private static Expander DiskDetails(RestorePreview plan)
+        {
             var details=new Expander
             {
-                Header=T("Место на дисках"), Content=disks,
+                Header=T("Место на дисках"), Content=DiskTable(plan.Space),
                 HorizontalAlignment=HorizontalAlignment.Stretch,HorizontalContentAlignment=HorizontalAlignment.Stretch
             };
             AutomationProperties.SetAutomationId(details,"RestoreDisks");
@@ -157,11 +182,12 @@ public sealed partial class MainWindow
         private void Shortage(RestoreSpace space)
         {
             var low=space.Disks.Where(d=>d.Shortfall>0).ToArray();
+            bool two=low.Length==2;
             var title=Columns(10,GridLength.Auto,Star);
-            title.Width=260;
+            title.Width=two ? 306 : 260;
             title.Children.Add(new FontIcon { Style=(Style)Application.Current.Resources["RestoreWarning"] });
-            var warning=Note(low.Length==1 ? T("Не хватает {0}",DriveFile.Bytes(low[0].Shortfall)) :
-                T("Недостаточно места"),true);
+            var warning=Note(two ? T("Мало места на двух дисках") :
+                T("Не хватает {0}",DriveFile.Bytes(low[0].Shortfall)),true);
             warning.FontSize=20;
             AutomationProperties.SetAutomationId(warning,"RestoreShortfall");
             AutomationProperties.SetLiveSetting(warning,AutomationLiveSetting.Assertive);
@@ -169,22 +195,30 @@ public sealed partial class MainWindow
             Dialog.Title=title;
             Dialog.PrimaryButtonText=CheckLabel;
             Dialog.SecondaryButtonText="";
-            var body=new StackPanel { Width=260,Spacing=10 };
-            foreach(var disk in low)
+            var body=new StackPanel { Width=title.Width,Spacing=two ? 16 : 10 };
+            if (two) body.Children.Add(DiskTable(space));
+
+            // Moving the output cannot free space on a separate cache volume.
+            bool cacheOnly=!two && low[0].Role=="cache";
+            var location=Columns(10,GridLength.Auto,Star,GridLength.Auto);
+            location.Children.Add(new FontIcon { Glyph=cacheOnly?"\uEDA2":"\uE8B7", FontSize=17 });
+            if (cacheOnly)
             {
-                // Moving the output cannot free space on a separate cache volume.
-                bool cache=disk.Role=="cache";
-                var location=Columns(12,GridLength.Auto,Star,GridLength.Auto);
-                location.Children.Add(new FontIcon { Glyph=cache?"\uEDA2":"\uE8B7", FontSize=17 });
-                var path=cache ? SingleLine(Note(T("Кэш на диске {0}",disk.Disk))) : FolderLabel();
-                if (!cache)
-                {
-                    Add(location,FolderButton("Изменить…","RestoreChangeFolder"),2);
-                }
-                Add(location,path,1);
-                body.Children.Add(location);
-                body.Children.Add(Pair(Muted(T("Нужно {0}",DriveFile.Bytes(disk.Required))),
-                    Muted(T("Свободно {0}",DriveFile.Bytes(disk.Available))),125,7));
+                // Keep the colon with the drive letter in right-to-left text.
+                string drive=low[0].Disk+(Dialog.FlowDirection==FlowDirection.RightToLeft ? "\u200E" : "");
+                Add(location,Note(T("Кэш на диске {0}",drive)),1);
+            }
+            else
+            {
+                Add(location,FolderLabel(),1);
+                Add(location,FolderButton("Изменить…","RestoreChangeFolder"),2);
+            }
+            body.Children.Add(location);
+            if (!two)
+            {
+                var (need,free)=SpaceValues(low[0]);
+                body.Children.Add(MeasureRow("Нужно",need));
+                body.Children.Add(MeasureRow("Свободно",free));
             }
             host.Content=body;
         }

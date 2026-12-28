@@ -58,8 +58,8 @@
                 <Setter Property="FontSize" Value="19"/>
                 <Setter Property="Foreground" Value="{ThemeResource SystemFillColorCautionBrush}"/>
             </Style>
-            <Style x:Key="RestoreDivider" TargetType="Ellipse">
-                <Setter Property="Fill" Value="{ThemeResource TextFillColorSecondaryBrush}"/>
+            <Style x:Key="RestoreDeficit" TargetType="TextBlock">
+                <Setter Property="Foreground" Value="{ThemeResource SystemFillColorCautionBrush}"/>
             </Style>
             <Style x:Key="Panel" TargetType="Border">
                 <Setter Property="Background" Value="{ThemeResource PanelBrush}"/>

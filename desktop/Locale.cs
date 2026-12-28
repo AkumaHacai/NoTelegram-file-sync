@@ -11,6 +11,10 @@ internal static class Locale
     private static readonly string FileName = Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"TFS-Desktop","language.txt");
     private static readonly Dictionary<string,string[]> Text = Load();
+    internal static bool HasDotSeparator(string text) =>
+        text.IndexOfAny(['\u00B7','\u2022','\u2027','\u2219','\u22C5','\u25CF']) >= 0 ||
+        text.Contains(" . ",StringComparison.Ordinal);
+
     private static Dictionary<string,string[]> Load()
     {
         var text = new Dictionary<string,string[]>();
@@ -20,7 +24,7 @@ internal static class Locale
             while (input.ReadLine() is { } line)
             {
                 if (string.IsNullOrWhiteSpace(line)) continue;
-                if (App.Smoke && line.IndexOfAny(['\u00B7','\u2022','\u2027','\u2219','\u22C5','\u25CF']) >= 0)
+                if (App.Smoke && HasDotSeparator(line))
                     throw new InvalidDataException($"Use separate fields instead of dot separators in {name}: {line}");
                 var parts = line.Replace("\\n", "\n").Split('|');
                 if (parts.Length != Codes.Length || parts.Any(string.IsNullOrWhiteSpace)) throw new InvalidDataException(line);
