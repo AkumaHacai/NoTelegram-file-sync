@@ -97,6 +97,7 @@ public sealed partial class MainWindow : Window
         bool changed = page.Visibility != Visibility.Visible;
         foreach (var panel in new FrameworkElement[] { Welcome, Settings, Authentication, Manager })
             panel.Visibility = VisibleIf(panel == page);
+        WelcomeInfo.Visibility = Welcome.Visibility;
         Viewport.Visibility = VisibleIf(page != Manager);
         Status.IsOpen = false;
         if (changed && page != Manager) Viewport.ChangeView(0, 0, null, true);
@@ -200,8 +201,10 @@ public sealed partial class MainWindow : Window
 
     private void ShowCredentialSource(bool env,bool saved)
     {
-        EnvironmentLabel.Text = (Test ? Network + "\n" : "") + T(env ? "Параметры из окружения" :
-            saved ? "Параметры сохранены в Windows" : "Сначала укажите API ID и API Hash, затем войдите по QR-коду.");
+        var hint = env ? T("Параметры из окружения") :
+            saved ? "" : T("Сначала укажите API ID и API Hash, затем войдите по QR-коду.");
+        EnvironmentLabel.Text = Test ? (hint.Length==0 ? Network : Network+"\n"+hint) : hint;
+        EnvironmentLabel.Visibility = VisibleIf(EnvironmentLabel.Text.Length>0);
         SettingsHelp.Text = T(env && saved ? EnvironmentAndSavedHelp :
             env ? "Параметры API заданы в окружении." :
             saved ? "Параметры защищены Windows. Для замены удалите сохранённые." :
@@ -991,9 +994,7 @@ public sealed partial class MainWindow : Window
                 LanguagePicker.SelectedIndex=language;
                 ShowPage(Welcome);
                 PageRoot.UpdateLayout();
-                CheckFeedback(WelcomeInfo.Child);
-                ShowPage(Settings);
-                PageRoot.UpdateLayout();
+                CheckWelcomeFeedback();
                 CheckSettingsInfo((Grid)UpdateSettingsRow.Children.Single());
                 CheckApiHelp();
                 CheckManagerLayout();

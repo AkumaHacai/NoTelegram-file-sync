@@ -14,16 +14,27 @@ public sealed partial class MainWindow
     private Task _updateCheck=Task.CompletedTask;
     private bool _manualUpdate;
 
-    private HyperlinkButton FeedbackLink()
+    private HyperlinkButton FeedbackLink(bool compact=false)
     {
         const string bot = "ReplyForMe_app";
-        var title = T("Telegram-бот обратной связи");
+        var title = T(compact ? "Обратная связь" : "Telegram-бот обратной связи");
         var link = new HyperlinkButton
         {
             Content=title, ContentTemplate=(DataTemplate)PageRoot.Resources["FeedbackContent"],
-            NavigateUri=new Uri($"https://t.me/{bot}"), Padding=new Thickness(0,4,0,4), MinHeight=32,
+            NavigateUri=new Uri($"https://t.me/{bot}"),
             HorizontalAlignment=HorizontalAlignment.Left, VerticalAlignment=VerticalAlignment.Center
         };
+        if(compact)
+        {
+            link.Style=(Style)PageRoot.Resources["WelcomeFeedbackStyle"];
+            link.FlowDirection=Viewport.FlowDirection;
+            AutomationProperties.SetAutomationId(link,"WelcomeFeedback");
+        }
+        else
+        {
+            link.Padding=new Thickness(0,4,0,4);
+            link.MinHeight=32;
+        }
         ToolTipService.SetToolTip(link,$"@{bot}");
         AutomationProperties.SetName(link,title);
         AutomationProperties.SetHelpText(link,$"@{bot}");

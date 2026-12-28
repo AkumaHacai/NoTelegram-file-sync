@@ -18,6 +18,12 @@
                     <TextBlock Grid.Column="1" Text="{Binding}" TextWrapping="Wrap" VerticalAlignment="Center"/>
                 </Grid>
             </DataTemplate>
+            <Style x:Key="WelcomeFeedbackStyle" TargetType="HyperlinkButton" BasedOn="{StaticResource DefaultHyperlinkButtonStyle}">
+                <Setter Property="Foreground" Value="{ThemeResource SubtleBrush}"/>
+                <Setter Property="Padding" Value="6,5"/>
+                <Setter Property="MinHeight" Value="36"/>
+                <Setter Property="TabIndex" Value="2"/>
+            </Style>
             <Style x:Key="RecoveryFolderContainer" TargetType="ListViewItem" BasedOn="{StaticResource DefaultListViewItemStyle}">
                 <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
             </Style>
@@ -74,6 +80,7 @@
                                Foreground="{ThemeResource HeadingBrush}" TextTrimming="CharacterEllipsis"/>
                 </Grid>
             </Grid>
+            <Border x:Name="WelcomeInfo" Grid.Column="1" Margin="0,0,6,0" VerticalAlignment="Center"/>
         </Grid>
         <ScrollViewer Grid.Row="1" x:Name="Viewport" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" HorizontalScrollMode="Disabled" HorizontalContentAlignment="Stretch">
             <Grid x:Name="ContentShell" Width="820" Padding="28,12,28,24" HorizontalAlignment="Center">
@@ -83,11 +90,10 @@
                             <TextBlock x:Name="WelcomeTitle" Text="NoTFS" Style="{StaticResource Heading}" FontSize="64" LineHeight="76" CharacterSpacing="-30" FlowDirection="LeftToRight" TextAlignment="Left"/>
                             <TextBlock Text="Неофициальный клиент для синхронизации папок с Telegram" Style="{StaticResource Detail}" FontSize="17"/>
                             <StackPanel Orientation="Horizontal" Spacing="10" Margin="0,17,0,0">
-                                <Button x:Name="SignIn" Style="{StaticResource Primary}" Click="BeginLogin" Content="Войти в Telegram" MinHeight="46" FontSize="15" Padding="23,9"/>
-                                <Button x:Name="Configure" Style="{StaticResource Secondary}" Click="SettingsClick" Content="Настройки" MinHeight="46"/>
+                                <Button x:Name="SignIn" TabIndex="0" Style="{StaticResource Primary}" Click="BeginLogin" Content="Войти в Telegram" MinHeight="46" FontSize="15" Padding="23,9"/>
+                                <Button x:Name="Configure" TabIndex="1" Style="{StaticResource Secondary}" Click="SettingsClick" Content="Настройки" MinHeight="46"/>
                             </StackPanel>
                             <TextBlock x:Name="EnvironmentLabel" Style="{StaticResource Detail}" FontSize="13"/>
-                            <Border x:Name="WelcomeInfo"/>
                         </StackPanel>
                         <Viewbox x:Name="Artwork" Grid.Column="1" Width="352" Height="258" IsHitTestVisible="False"
                                  AutomationProperties.AccessibilityView="Raw" FlowDirection="LeftToRight">

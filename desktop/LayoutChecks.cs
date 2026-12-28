@@ -78,16 +78,36 @@ public sealed partial class MainWindow
         }
     }
 
-    private static HyperlinkButton CheckFeedback(UIElement? content)
+    private static HyperlinkButton CheckFeedback(UIElement? content,bool compact=false)
     {
         if (content is not HyperlinkButton link || link.ContentTemplate==null || link.Content is not string title ||
-            title!=T("Telegram-бот обратной связи") || AutomationProperties.GetName(link)!=title ||
+            title!=T(compact ? "Обратная связь" : "Telegram-бот обратной связи") || AutomationProperties.GetName(link)!=title ||
             ToolTipService.GetToolTip(link) as string!="@ReplyForMe_app" ||
             AutomationProperties.GetHelpText(link)!="@ReplyForMe_app" ||
             link.NavigateUri?.AbsoluteUri!="https://t.me/ReplyForMe_app" || !link.IsEnabled || !link.IsTabStop ||
             link.ActualWidth<=0 || link.ActualHeight<32)
             throw new InvalidDataException($"Missing or incorrect Telegram feedback link in {Locale.Codes[Locale.Current]}");
         return link;
+    }
+
+    private void CheckWelcomeFeedback()
+    {
+        var link=CheckFeedback(WelcomeInfo.Child,compact:true);
+        var bounds=RootBounds(link);
+        if(WelcomeInfo.Visibility!=Visibility.Visible || bounds.Left<RootBounds(DragArea).Right-1 ||
+            bounds.Right>PageRoot.ActualWidth-154 || bounds.Top<0 || bounds.Bottom>48 ||
+            link.FlowDirection!=Viewport.FlowDirection || link.TabIndex<=Configure.TabIndex ||
+            SignIn.TabIndex>=Configure.TabIndex || !link.IsHitTestVisible ||
+            AutomationProperties.GetAutomationId(link)!="WelcomeFeedback")
+            throw new InvalidDataException("Welcome feedback overlaps the draggable area or window controls");
+        link.Measure(new Size(double.PositiveInfinity,double.PositiveInfinity));
+        if(link.DesiredSize.Width>link.ActualWidth+1 || link.DesiredSize.Height>link.ActualHeight+1)
+            throw new InvalidDataException("Welcome feedback is clipped");
+        ShowPage(Settings);
+        PageRoot.UpdateLayout();
+        if(WelcomeInfo.Visibility!=Visibility.Collapsed)
+            throw new InvalidDataException("Duplicate feedback outside the welcome page");
+        App.Record($"Welcome feedback ready {Locale.Codes[Locale.Current]} {PageRoot.RequestedTheme}");
     }
 
     private static void CheckSettingsInfo(Grid row)
@@ -109,7 +129,8 @@ public sealed partial class MainWindow
         if(!App.Smoke || _client!=null) throw new InvalidOperationException("Expected offline settings");
         ShowCredentialSource(env:true,saved:true);
         if(InputFields.Visibility!=Visibility.Collapsed || Forget.Visibility!=Visibility.Visible ||
-            EnvironmentLabel.Text!=T("Параметры из окружения") || !Locale.Known(EnvironmentAndSavedHelp) ||
+            EnvironmentLabel.Visibility!=Visibility.Visible || EnvironmentLabel.Text!=T("Параметры из окружения") ||
+            !Locale.Known(EnvironmentAndSavedHelp) ||
             SettingsHelp.Text!=T(EnvironmentAndSavedHelp))
             throw new InvalidDataException("Forgetting Windows credentials must not imply removing environment settings");
         ShowCredentialSource(env:true,saved:false);
@@ -118,11 +139,19 @@ public sealed partial class MainWindow
             throw new InvalidDataException("Environment overrides manual sign-in");
         ShowCredentialSource(env:false,saved:true);
         if(InputFields.Visibility!=Visibility.Collapsed || Forget.Visibility!=Visibility.Visible ||
-            EnvironmentLabel.Text!=T("Параметры сохранены в Windows"))
-            throw new InvalidDataException("Missing saved credentials action");
+            EnvironmentLabel.Visibility!=Visibility.Collapsed || EnvironmentLabel.Text.Length!=0 ||
+            SettingsHelp.Text!=T("Параметры защищены Windows. Для замены удалите сохранённые."))
+            throw new InvalidDataException("Saved credentials belong in settings only");
+        TestNetwork.IsChecked=true;
+        ShowCredentialSource(env:false,saved:true);
+        if(EnvironmentLabel.Visibility!=Visibility.Visible || EnvironmentLabel.Text!=T("Тестовая сеть"))
+            throw new InvalidDataException("Test network warning must survive saved credentials");
+        TestNetwork.IsChecked=false;
         ShowCredentialSource(env:false,saved:false);
         PageRoot.UpdateLayout();
-        if(InputFields.Visibility!=Visibility.Visible || ApiSite.Visibility!=Visibility.Visible || Forget.Visibility!=Visibility.Collapsed)
+        if(InputFields.Visibility!=Visibility.Visible || ApiSite.Visibility!=Visibility.Visible || Forget.Visibility!=Visibility.Collapsed ||
+            EnvironmentLabel.Visibility!=Visibility.Visible ||
+            EnvironmentLabel.Text!=T("Сначала укажите API ID и API Hash, затем войдите по QR-коду."))
             throw new InvalidDataException("Manual sign-in must be available without credentials");
         if(ApiSite.NavigateUri?.AbsoluteUri!="https://my.telegram.org/apps" ||
             !Equals(ApiSite.Content,T("Открыть my.telegram.org")) || !Equals(ApiHelp.Content,T("Помощь со входом")) ||
