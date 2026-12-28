@@ -378,6 +378,7 @@ public sealed partial class MainWindow
         CheckScheduleControls();
         CheckFolderControls();
         CheckHistoryControls();
+        CheckCloudConsent();
         CheckProxyControls();
         var download=RestrictedFilesDialog(-5,8,["setup.exe"],true);
         if(download.DefaultButton!=ContentDialogButton.Close || download.PrimaryButtonText!=T("Скачать без запуска") ||
@@ -501,6 +502,51 @@ public sealed partial class MainWindow
         Filter();
         Files.SelectedIndex = 0;
         PageRoot.UpdateLayout();
+    }
+
+    private void CheckCloudConsent()
+    {
+        const string path=@"D:\Документы";
+        var chat=new Target(-58,"Projects","group");
+        var topic=new Target(-6_000_000_000_000_000_009,"Projects","group",true,chat.Id,9,TopicName:"Contracts");
+        static StackPanel Body(ContentDialog dialog)
+        {
+            if(dialog.DefaultButton!=ContentDialogButton.Close ||
+                dialog.Content is not ScrollViewer {Content:StackPanel stack} scroll)
+                throw new InvalidDataException("Unsafe default action or missing scroll");
+            scroll.Measure(new Size(412,double.PositiveInfinity));
+            if(scroll.DesiredSize.Width>412 || scroll.DesiredSize.Height>396)
+                throw new InvalidDataException("Unbounded confirmation panel");
+            return stack;
+        }
+        var upload=SpaceConsent(topic,path,false,(128,9L<<30));
+        var body=Body(upload);
+        var lines=body.Children.OfType<TextBlock>().Select(t=>t.Text).ToArray();
+        var header=body.Children.OfType<Grid>().SelectMany(g=>g.Children.OfType<TextBlock>()).Select(t=>t.Text).ToArray();
+        if(upload.PrimaryButtonText!=T("Отправить и освободить") || !header.Contains(path) ||
+            !header.Contains(TargetOption.Caption(topic)) || !header.Contains(SourceTotal(128,9L<<30)) ||
+            !lines.Contains(T("Для скачивания нужны интернет и запущенный NoTFS.")) ||
+            !lines.Contains(T("Когда NoTFS проверит копии, Windows освободит место. Исключённые файлы останутся на ПК.")) ||
+            !lines.Contains(T("Участники увидят файлы и пути к ним. Пока NoTFS работает, он отправляет новые файлы и правки.")))
+            throw new InvalidDataException("Cloud folder confirmation lost its scope, total or consequences");
+        var extra=body.Children.OfType<Expander>().Single();
+        if(extra.IsExpanded || extra.Content is not StackPanel details ||
+            !details.Children.OfType<TextBlock>().Any(label=>label.Text==T(HistoryHint)))
+            throw new InvalidDataException("Cloud folder details");
+        extra.IsExpanded=true;
+        Body(upload);
+        var reconnect=SpaceConsent(topic,path,false);
+        if(Body(reconnect).Children.OfType<Expander>().Any() || reconnect.PrimaryButtonText!=T("Подключить папку"))
+            throw new InvalidDataException("Reconnect advertised eviction");
+        var all=SpaceConsent(chat,path,true);
+        var single=SpaceConsent(topic,path,true);
+        if(all.PrimaryButtonText!=T("Подключить чат") || single.PrimaryButtonText!=T("Подключить тему") ||
+            !Body(all).Children.OfType<TextBlock>().Any(label=>label.Text==T("Участники видят все правки. NoTFS отправляет их автоматически. Новые файлы добавляйте вручную.")) ||
+            !Body(single).Children.OfType<TextBlock>().Any(label=>label.Text==T("В Проводнике появятся документы этой темы. Исходная папка не изменится.")))
+            throw new InvalidDataException("Chat and topic connection scope");
+        var restore=RestrictedFilesDialog(chat.Id,42001,["Home/setup.ps1","Home/options.reg"]);
+        if(Body(restore).Children.OfType<ListView>().Single().Items.Count!=2 || restore.CloseButtonText!=T("Пропустить"))
+            throw new InvalidDataException("Restricted restore skip");
     }
 
     private void CheckForumAndRemoval()

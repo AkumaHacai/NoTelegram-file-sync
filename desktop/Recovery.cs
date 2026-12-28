@@ -47,20 +47,28 @@ public sealed partial class MainWindow
 
     private ContentDialog RestrictedFilesDialog(long chat,long? author,string[] paths,bool download=false)
     {
-        var body=new StackPanel{Spacing=10};
-        body.Children.Add(Note(CurrentChatLabel(chat)+(author is {} id?"\n"+T("Автор {0}",id):"")));
-        body.Children.Add(Note(download ? T("Файл можно сохранить. NoTFS не будет его запускать.") :
-            T("Программы, скрипты или файлы настроек ({0}). Они могут изменить работу Windows или других приложений.",paths.Length),true));
-        var list=new ListView {ItemsSource=paths,MaxHeight=150,SelectionMode=ListViewSelectionMode.None,FlowDirection=FlowDirection.LeftToRight};
-        ScrollViewer.SetHorizontalScrollMode(list,ScrollMode.Enabled);
-        ScrollViewer.SetHorizontalScrollBarVisibility(list,ScrollBarVisibility.Auto);
+        var body=new StackPanel{Spacing=12};
+        var selected=_targets.Find(t=>t.Id==chat)??_readTopics.GetValueOrDefault(chat);
+        var name=selected==null ? CurrentChatLabel(chat) : TargetOption.Caption(selected);
+        var header=DialogRow("\uE716",name,author is {} id?T("Автор {0}",id):null);
+        ToolTipService.SetToolTip(header,CurrentChatLabel(chat));
+        body.Children.Add(header);
+        body.Children.Add(Note(T(download ? "Файл можно сохранить. NoTFS не будет его запускать." :
+            "Эти файлы могут изменить настройки Windows или других программ."),true));
+        var list=new ListView
+        {
+            ItemsSource=paths.Select(p=>DriveClient.Display(p.Replace('/','\\'),p.Length)).ToArray(),
+            ItemTemplate=(DataTemplate)Application.Current.Resources["RestrictedPath"],
+            MaxHeight=148,SelectionMode=ListViewSelectionMode.None
+        };
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(list,T("Файлы"));
         body.Children.Add(list);
-        body.Children.Add(Note(T(download ? "Открывайте файл только в том случае, если доверяете источнику." :
-            "Восстановите их только при доверии к источнику. Остальные файлы будут доступны в любом случае.")));
-        var warning=download ? FolderDialog("Скачать файл?",body,"Скачать без запуска") :
-            FolderDialog("Восстановить эти файлы?",body,"Восстановить");
+        body.Children.Add(DialogDivider());
+        body.Children.Add(SecondaryText(T(download ? "Открывайте файл только в том случае, если доверяете источнику." :
+            "Восстанавливайте их, только если доверяете источнику. Остальные файлы можно восстановить без них.")));
+        var warning=download ? QuestionDialog("Скачать файл?",body,"Скачать без запуска",372) :
+            QuestionDialog("Восстановить эти файлы?",body,"Восстановить",372);
         warning.CloseButtonText=T(download?"Отмена":"Пропустить");
-        warning.DefaultButton=ContentDialogButton.Close;
         return warning;
     }
 

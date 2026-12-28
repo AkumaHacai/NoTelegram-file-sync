@@ -218,3 +218,26 @@ NoTFS следит за сохранениями. Сверка находит п
 Выберите тему|Choose a topic|موضوع را انتخاب کنید|选择话题
 Выбрать|Select|انتخاب|选择
 № {0}|#{0}|شمارهٔ {0}|编号 {0}
+Подключить весь чат?|Connect the entire chat?|همهٔ گفتگو را متصل می‌کنید؟|连接整个聊天？
+Подключить чат|Connect chat|اتصال گفتگو|连接聊天
+Снова подключить папку?|Reconnect this folder?|پوشه را دوباره متصل می‌کنید؟|重新连接此文件夹？
+Всего 1 файл, {0}|1 file, {0} in total|۱ فایل، در مجموع {0}|共 1 个文件，{0}
+Всего {0} файла, {1}|{0} files, {1} in total|{0} فایل، در مجموع {1}|共 {0} 个文件，{1}
+Всего {0} файлов, {1}|{0} files, {1} in total|{0} فایل، در مجموع {1}|共 {0} 个文件，{1}
+Всего {0} файл, {1}|{0} files, {1} in total|{0} فایل، در مجموع {1}|共 {0} 个文件，{1}
+Участники увидят файлы и пути к ним. Пока NoTFS работает, он отправляет новые файлы и правки.|Members will see your files and their paths. NoTFS sends new files and edits while it’s running.|اعضا فایل‌ها و مسیرهایشان را می‌بینند. تا وقتی NoTFS اجرا می‌شود، فایل‌های جدید و تغییرات را ارسال می‌کند.|成员可以看到文件及其路径。NoTFS 运行时会发送新文件和修改内容。
+Когда NoTFS проверит копии, Windows освободит место. Исключённые файлы останутся на ПК.|Once NoTFS verifies the copies, Windows will free up space. Excluded files stay on this PC.|وقتی NoTFS نسخه‌ها را بررسی کرد، Windows فضا را آزاد می‌کند. فایل‌های مستثنا روی رایانه می‌مانند.|NoTFS 验证副本后，Windows 会释放空间。排除的文件仍保留在电脑上。
+Для скачивания нужны интернет и запущенный NoTFS.|Downloads require an internet connection and NoTFS must be running.|برای دانلود، اتصال به اینترنت و اجرای NoTFS لازم است.|下载文件需要连接互联网并保持 NoTFS 运行。
+NoTFS подключит папку при следующем запуске. Чтобы остановить отправку, отключите режим облака.|NoTFS will reconnect this folder at the next launch. Turn off cloud mode to stop sending files.|NoTFS در اجرای بعدی این پوشه را متصل می‌کند. برای توقف ارسال، حالت ابری را خاموش کنید.|NoTFS 下次启动时会重新连接此文件夹。关闭云模式可停止发送文件。
+Чтобы увидеть прошлые версии, нажмите на файл правой кнопкой и выберите «История версий».|To see earlier versions, right-click the file and choose Version history.|برای دیدن نسخه‌های قبلی، روی فایل کلیک راست کنید و «تاریخچهٔ نسخه‌ها» را انتخاب کنید.|要查看以前的版本，请右键单击文件并选择“版本历史记录”。
+В Проводнике появятся все документы чата. Исходная папка не изменится.|All chat documents will appear in File Explorer. The original folder won’t change.|همهٔ اسناد گفتگو در File Explorer نمایش داده می‌شوند. پوشهٔ اصلی تغییر نمی‌کند.|文件资源管理器会显示此聊天中的所有文档。原文件夹不会更改。
+Если программа прочитает файл, NoTFS скачает его целиком. Нужны интернет и запущенный NoTFS.|When an app reads a file, NoTFS downloads the entire file. You need an internet connection and NoTFS must be running.|وقتی برنامه‌ای فایلی را بخواند، NoTFS آن را به‌طور کامل دانلود می‌کند. اتصال به اینترنت و اجرای NoTFS لازم است.|其他程序读取文件时，NoTFS 会下载整个文件。请保持联网并运行 NoTFS。
+Участники видят все правки. NoTFS отправляет их автоматически. Новые файлы добавляйте вручную.|Members see all edits. NoTFS sends edits automatically. Add new files manually.|اعضا همهٔ تغییرات را می‌بینند. NoTFS تغییرات را خودکار می‌فرستد. فایل‌های جدید را دستی اضافه کنید.|成员可以看到所有修改。NoTFS 会自动发送修改内容。新文件请手动添加。
+NoTFS подключит папку при следующем запуске.|NoTFS will reconnect this folder next time it starts.|NoTFS در اجرای بعدی این پوشه را متصل می‌کند.|下次启动 NoTFS 时会重新连接此文件夹。
+NoTFS отправляет новые файлы и правки, пока работает. Участники чата увидят файлы и пути к ним.|NoTFS sends new files and edits while running. Chat members will see your files and their paths.|تا وقتی NoTFS اجرا می‌شود، فایل‌های جدید و تغییرات را می‌فرستد. اعضای گفتگو فایل‌ها و مسیرهایشان را می‌بینند.|NoTFS 运行时会发送新文件和修改内容。聊天成员可以看到文件及其路径。
+Эти файлы могут изменить настройки Windows или других программ.|These files can change settings in Windows or other apps.|این فایل‌ها می‌توانند تنظیمات Windows یا برنامه‌های دیگر را تغییر دهند.|这些文件可能更改 Windows 或其他应用的设置。
+Восстанавливайте их, только если доверяете источнику. Остальные файлы можно восстановить без них.|Restore them only if you trust the source. You can restore the other files without them.|فقط اگر به منبع اعتماد دارید این موارد را بازیابی کنید. بازیابی سایر فایل‌ها بدون آن‌ها هم ممکن است.|请仅在信任来源时恢复这些文件。也可以单独恢复其他文件。
+Подробнее|Details|جزئیات|详细信息
+Подключить тему?|Connect this topic?|این موضوع را متصل می‌کنید؟|连接此话题？
+Подключить тему|Connect topic|اتصال موضوع|连接话题
+В Проводнике появятся документы этой темы. Исходная папка не изменится.|Documents from this topic will appear in File Explorer. The original folder won’t change.|اسناد این موضوع در File Explorer نمایش داده می‌شوند. پوشهٔ اصلی تغییر نمی‌کند.|文件资源管理器会显示此话题中的文档。原文件夹不会更改。

@@ -75,6 +75,13 @@
                 <Setter Property="Foreground" Value="{ThemeResource HeadingBrush}"/>
             </Style>
 
+            <DataTemplate x:Key="RestrictedPath">
+                <Grid ColumnDefinitions="Auto,*" ColumnSpacing="10">
+                    <FontIcon Glyph="&#xE8A5;" FontSize="16" VerticalAlignment="Center"/>
+                    <TextBlock Text="{Binding}" Grid.Column="1" FlowDirection="LeftToRight"
+                               TextReadingOrder="UseFlowDirection" TextWrapping="Wrap" VerticalAlignment="Center"/>
+                </Grid>
+            </DataTemplate>
             <Style x:Key="DialogDivider" TargetType="Border">
                 <Setter Property="Height" Value="1"/>
                 <Setter Property="Background" Value="{ThemeResource PanelEdge}"/>
