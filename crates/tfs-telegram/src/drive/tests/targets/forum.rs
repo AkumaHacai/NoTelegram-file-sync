@@ -795,3 +795,98 @@ fn cold_scheduled_topics_are_rechecked_by_id_including_general() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn general_keeps_its_topic_but_omits_the_empty_query_document_filter() -> Result<()> {
+    // TDLib 1.8.71 returned no rows with this combination even when the
+    // document was visible in the history and in a nonempty filename search.
+    for (n, term) in [(1, ""), (1, "report"), (2, "")] {
+        let (mut client, sent) = fake(vec![
+            supergroup(),
+            forum(),
+            listing(&[1, 2], 0),
+            supergroup(),
+            forum(),
+            topic(n),
+            supergroup(),
+            forum(),
+            topic(n),
+            json!({"@type":"foundChatMessages","messages":[tagged(79,1),tagged(78,2),post()],"next_from_message_id":0}),
+        ]);
+        let target = client.drive_topics(GROUP, false)?[(n - 1) as usize].clone();
+        client.drive_select(target.id)?;
+        let result = client.drive_search(None, term)?;
+        assert_eq!(result.files.len(), 1);
+        assert_eq!(result.files[0].id, 80 - i64::from(n));
+        let sent = sent.borrow();
+        let request = sent.last().unwrap();
+        assert_eq!(kind(request), "searchChatMessages");
+        assert_eq!(request["chat_id"], GROUP);
+        assert_eq!(
+            request["topic_id"],
+            json!({"@type":"messageTopicForum","forum_topic_id":n})
+        );
+        assert_eq!(request["query"], term);
+        if n == 1 && term.is_empty() {
+            assert!(
+                request["filter"].is_null(),
+                "General drops documents with the empty search filter"
+            );
+        } else {
+            assert_eq!(kind(&request["filter"]), "searchMessagesFilterDocument");
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn general_catalog_paginates_past_text_and_filters_neighbors_and_other_authors() -> Result<()> {
+    let boundary = 8 << 20;
+    let mut text = tagged(11 << 20, 1);
+    text["content"] = json!({"@type":"messageText","text":{"text":"report"}});
+    let mut other = tagged(6 << 20, 1);
+    other["sender_id"]["user_id"] = json!(ME + 1);
+    for own in [false, true] {
+        let (mut client, sent) = fake(vec![
+            supergroup(),
+            forum(),
+            listing(&[1], 0),
+            supergroup(),
+            forum(),
+            topic(1),
+            supergroup(),
+            forum(),
+            topic(1),
+            json!({"@type":"foundChatMessages","messages":[text,tagged(10<<20,2),post()],"next_from_message_id":boundary}),
+            supergroup(),
+            forum(),
+            topic(1),
+            json!({"@type":"foundChatMessages","messages":[tagged(7<<20,1),other,tagged(5<<20,2)],"next_from_message_id":0}),
+        ]);
+        let target = client.drive_topics(GROUP, false)?[0].id;
+        client.drive_select(target)?;
+        let first = client.drive_catalog(None, "", own)?;
+        assert!(first.files.is_empty());
+        assert_eq!(first.next, Some(boundary));
+        let last = client.drive_catalog(first.next, "", own)?;
+        assert_eq!(last.next, None);
+        assert_eq!(last.files.len(), if own { 1 } else { 2 });
+        assert!(last.files.iter().all(|f| f.chat_id == target));
+        assert_eq!(last.files[0].id, 7 << 20);
+        assert!(last.files[0].mine);
+        if !own {
+            assert!(!last.files[1].mine && last.files[1].caption.is_empty());
+        }
+        let sent = sent.borrow();
+        let requests: Vec<_> = sent
+            .iter()
+            .filter(|q| kind(q) == "searchChatMessages")
+            .collect();
+        assert_eq!(requests.len(), 2);
+        assert_eq!(requests[1]["from_message_id"], boundary);
+        assert!(requests.iter().all(|r| r["chat_id"] == GROUP
+            && r["topic_id"]["forum_topic_id"] == 1
+            && r["filter"].is_null()));
+    }
+    Ok(())
+}
