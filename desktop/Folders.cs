@@ -151,21 +151,23 @@ public sealed partial class MainWindow
         else _targets[index]=target;
     }
 
-    private async Task WarmDirectory(DriveClient owner)
+    private async Task<List<Target>?> WarmDirectory(DriveClient owner)
     {
         try
         {
             var available=await owner.TargetsAsync();
-            if(owner!=_client || _session==null) return;
+            if(owner!=_client || _session==null) return null;
             var live=available.Select(group=>group.Id).ToHashSet();
             _targets.RemoveAll(t=>t.Id!=_destination.Id && !live.Contains(t.Id) && !Connected(t.Id));
             foreach(var group in available) UpdateTarget(group);
             RebuildSidebar();
             if(TargetPopup.IsOpen) UpdateTargetRows();
             _=WarmPages(owner);
+            return available;
         }
         catch(Exception) when(owner!=_client || _session==null) {}
         catch { Notify("Не удалось загрузить список. Нажмите «Обновить».",InfoBarSeverity.Warning); }
+        return null;
     }
 
     private async Task LoadTargets()
@@ -463,7 +465,8 @@ public sealed partial class MainWindow
 
     private void SyncTick(DispatcherQueueTimer timer,object args)
     {
-        if(timer!=_syncTimer || _transfers.Blocked || _stopping || _session==null) return;
+        if(timer!=_syncTimer || _stopping || _session==null) return;
+        if(_transfers.Blocked) { RefreshTray(); return; }
         DispatchChanges(Environment.TickCount64,DateTimeOffset.UtcNow);
     }
 

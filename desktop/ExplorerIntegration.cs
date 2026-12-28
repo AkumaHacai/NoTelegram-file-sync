@@ -160,21 +160,38 @@ internal sealed class Activation : IDisposable
 {
     private readonly string _name;
     private readonly Mutex _mutex;
+    private readonly string _legacyName;
+    private readonly Mutex _legacyMutex;
     private readonly CancellationTokenSource _stop = new();
 
     internal Activation(Guid? testId=null)
     {
-        _name=$"TFS-{WindowsIdentity.GetCurrent().User?.Value}";
-        if(testId!=null) _name+="-offline-"+testId.Value.ToString("N");
+        using var user=WindowsIdentity.GetCurrent();
+        _name=$"TFS-{user.User?.Value}";
+        // 0.8 owns a session-scoped mutex and listens on the matching pipe.
+        using var process=System.Diagnostics.Process.GetCurrentProcess();
+        _legacyName=$"{_name}-{process.SessionId}";
+        if(testId!=null)
+        {
+            string suffix="-offline-"+testId.Value.ToString("N");
+            _name+=suffix;
+            _legacyName+=suffix;
+        }
+        _legacyMutex=new(false,@"Local\"+_legacyName,out _);
         _mutex=new(false,@"Global\"+_name,out _);
     }
 
     internal bool Forward(ExplorerRequest request,bool signIn=false)
     {
-        try { if (_mutex.WaitOne(0)) return false; }
-        catch (AbandonedMutexException) { return false; }
+        static bool Claim(Mutex mutex)
+        {
+            try { return mutex.WaitOne(0); }
+            catch(AbandonedMutexException) { return true; }
+        }
+        bool local=Claim(_legacyMutex);
+        if(local && Claim(_mutex)) return false;
         if(signIn) return true; // A delayed login launch must not reveal a hidden window.
-        using var pipe = new NamedPipeClientStream(".", _name, PipeDirection.Out,
+        using var pipe = new NamedPipeClientStream(".", local?_name:_legacyName, PipeDirection.Out,
             PipeOptions.CurrentUserOnly, TokenImpersonationLevel.Identification);
         pipe.Connect(3000);
         using var writer = new StreamWriter(pipe, new UTF8Encoding(false));
@@ -182,13 +199,16 @@ internal sealed class Activation : IDisposable
         return true;
     }
 
-    internal async Task Listen(Action<ExplorerRequest> post)
+    internal Task Listen(Action<ExplorerRequest> post)=>
+        Task.WhenAll(Listen(_name,post),Listen(_legacyName,post));
+
+    private async Task Listen(string name,Action<ExplorerRequest> post)
     {
         while (!_stop.IsCancellationRequested)
         {
             try
             {
-                using var server = new NamedPipeServerStream(_name, PipeDirection.In, 1,
+                using var server = new NamedPipeServerStream(name, PipeDirection.In, 1,
                     PipeTransmissionMode.Byte, PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
                 await server.WaitForConnectionAsync(_stop.Token).ConfigureAwait(false);
                 using var timeout = CancellationTokenSource.CreateLinkedTokenSource(_stop.Token);
@@ -207,6 +227,7 @@ internal sealed class Activation : IDisposable
     public void Dispose()
     {
         _stop.Cancel();
+        _legacyMutex.Dispose();
         _mutex.Dispose();
     }
 }

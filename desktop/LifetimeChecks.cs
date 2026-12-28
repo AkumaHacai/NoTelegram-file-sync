@@ -45,6 +45,12 @@ public sealed partial class MainWindow
     internal async Task CheckLifetime()
     {
         if(!App.Smoke || _client!=null || _session!=null) throw new InvalidOperationException();
+        if(Environment.GetCommandLineArgs().Contains("--background-check"))
+        {
+            await CheckBackgroundRegressions();
+            Close();
+            return;
+        }
         static void Check(bool ok,string step)
         {
             if(!ok) throw new InvalidOperationException(step);

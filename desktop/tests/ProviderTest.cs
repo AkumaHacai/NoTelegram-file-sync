@@ -76,7 +76,7 @@ internal sealed class ProviderTest(string temp) : ICloudStore
                 registered.Add(catalog.Root);
                 if(catalog.Root!=dir) throw new Exception("legacy root skipped");
                 await catalog.Refresh(pageFiles:[page[0]]);
-                if(!await catalog.HasOfflineFiles() || fake.downloads!=0) throw new Exception("quit check must never fetch a placeholder");
+                if(!catalog.MayHaveOfflineFiles() || fake.downloads!=0) throw new Exception("quit check must never fetch a placeholder");
                 if(catalog.Count!=1 || !DriveLink.HideLegacy(root,catalog,profile,-5,[page[0]]) || File.GetAttributes(pending).HasFlag(FileAttributes.Hidden))
                     throw new Exception("unloaded document shortcut hidden");
                 await catalog.Refresh(pageFiles:page);

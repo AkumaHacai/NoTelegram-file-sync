@@ -41,9 +41,14 @@ internal sealed class TransferJob(long chat,string chatTitle,string title,Action
         OnOwner(Apply);
     }
 
-    internal void Cancel()
+    internal bool StoppedByExit {get;private set;}
+    internal void Cancel()=>Cancel(false);
+
+    internal void Cancel(bool exiting)
     {
         if(!CanCancel) return;
+        // A second cancellation during shutdown cannot change the first intent.
+        StoppedByExit=exiting;
         var waiting=State==TransferState.Queued;
         State=TransferState.Cancelling;
         cancellation.Cancel();
@@ -91,7 +96,7 @@ internal sealed class TransferQueue
     internal void Stop()
     {
         Stopping=true;
-        foreach(var job in jobs.ToArray()) job.Cancel();
+        foreach(var job in jobs.ToArray()) job.Cancel(exiting:true);
         Update();
     }
 

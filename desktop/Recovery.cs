@@ -22,6 +22,7 @@ public sealed partial class MainWindow
         _history=null;
         _syncStore=null;
         _syncRules.Clear();
+        _awaitingDirectory.Clear();
         _pausedSyncReasons.Clear();
         _pausedBackups.Clear();
         _ruleStore=null;

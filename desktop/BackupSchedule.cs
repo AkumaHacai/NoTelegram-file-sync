@@ -65,7 +65,8 @@ public sealed partial class MainWindow
 
     private void CheckSchedules(DispatcherQueueTimer timer,object args)
     {
-        if(_transfers.Blocked || _busy || _stopping || _session==null || _transfers.Active || _history is {Ready:false}) return;
+        if(_transfers.Blocked) { RefreshTray(); return; }
+        if(_busy || _stopping || _session==null || _transfers.Active || _history is {Ready:false}) return;
         var now=DateTimeOffset.UtcNow;
         var rule=_rules.Where(r=>!_pausedBackups.Contains(r.Id) && r.DueAt<=now).MinBy(r=>r.DueAt);
         var sync=_syncRules.Values.Where(r=>!r.OnChange && !MassPaused(r.Target.Id) && _folders.GetValueOrDefault(r.Target.Id)==r.Source && r.DueAt<=now)

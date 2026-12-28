@@ -578,15 +578,19 @@ internal sealed partial class CloudFolder : IDisposable
     internal static bool IsOffline(string path)
     {
         try { return ((int)File.GetAttributes(path)&0x441000)!=0; }
-        catch(Exception ex) when(ex is IOException or UnauthorizedAccessException) { return false; }
+        catch(FileNotFoundException) { return false; }
+        catch(Exception ex) when(ex is IOException or UnauthorizedAccessException) { return true; }
     }
 
-    internal async Task<bool> HasOfflineFiles()
+    internal bool MayHaveOfflineFiles()=>MayHaveOfflineFiles(operations,Root,files.Keys);
+
+    internal static bool MayHaveOfflineFiles(SemaphoreSlim gate,string root,IEnumerable<string> names)
     {
-        // Never block a quit dialog behind a paused provider holding the lock.
-        if(!await operations.WaitAsync(0)) return false;
-        try { return files.Keys.Any(name=>IsOffline(Path.Combine(Root,name))); }
-        finally { operations.Release(); }
+        // Unknown availability needs the same warning as an online-only file.
+        // Never wait behind a provider that is itself waiting for Resume.
+        if(!gate.Wait(0)) return true;
+        try { return names.Any(name=>IsOffline(Path.Combine(root,name))); }
+        finally { gate.Release(); }
     }
 
     private async Task Watch()

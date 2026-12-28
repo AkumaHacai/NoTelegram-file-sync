@@ -75,7 +75,25 @@ public sealed partial class MainWindow
         RefreshTray();
     }
 
-    private int WaitingCount=>_transfers.Waiting+_pendingFiles.Count+_unmounted.Count;
+    private int WaitingCount
+    {
+        get
+        {
+            int count=_transfers.Waiting+_pendingFiles.Count+_unmounted.Count;
+            if(!_transfers.Blocked || _session==null || _stopping) return count;
+            var now=DateTimeOffset.UtcNow;
+            bool retries=_history?.Items.Any(r=>r.RetryAt<=now)==true;
+            foreach(var item in Schedules())
+            {
+                if(Paused(item)) continue;
+                // One reconciliation covers all changed paths and any due retry.
+                if(item.Due<=now || item.Backup==null && _watches.GetValueOrDefault(item.Target.Id)?.Changes.Pending==true ||
+                    retries && Binding(item) is {} binding && _history?.Last(binding.Key)?.RetryAt<=now)
+                    count++;
+            }
+            return count;
+        }
+    }
     private IEnumerable<string> TrayLines()
     {
         yield return "NoTFS";
@@ -83,7 +101,9 @@ public sealed partial class MainWindow
         if(_transfers.Paused) yield return T("Задания приостановлены");
         else if(_transfers.Jobs.Any(j=>j.State==TransferState.Running)) yield return T("Идёт передача");
         if(_transfers.Offline) yield return T("Нет подключения к Telegram");
-        else if(_trayError!=null) yield return DriveClient.Display(_trayError,76);
+        else if(_trayError!=null)
+            // Only project-owned messages are safe outside the application.
+            yield return Locale.Known(_trayError) ? T(_trayError) : T("Не удалось выполнить операцию. Повторите попытку.");
         else if(_session==null) yield return T("Сначала войдите в Telegram.");
     }
 
@@ -141,18 +161,19 @@ public sealed partial class MainWindow
             _wakeTimer=DispatcherQueue.CreateTimer();
             _wakeTimer.IsRepeating=false;
             _wakeTimer.Interval=TimeSpan.FromSeconds(1);
-            _wakeTimer.Tick+=(_,_)=>Recheck();
+            _wakeTimer.Tick+=async (_,_)=>await Recheck();
         }
         _wakeTimer.Stop();
         _wakeTimer.Start();
     }
 
-    private void Recheck()
+    private bool _refreshingDirectory;
+    private async Task Recheck()
     {
         if(_quitting || _visualsClosed) return;
         if(!App.Smoke) AvailabilityChanged(_transfers.Paused,!Online());
         if(_transfers.Blocked) return;
-        if(_busy) { _wakeTimer?.Start(); return; }
+        if(_busy || _refreshingDirectory) { _wakeTimer?.Start(); return; }
         if(_resumeLogin && _session==null) { ResumeOnLaunch(); return; }
         if(_stopping || _session==null) return;
         if(_reconcile)
@@ -160,7 +181,31 @@ public sealed partial class MainWindow
             _reconcile=false;
             foreach(var watch in _watches.Values) watch.Changes.Record(null,Environment.TickCount64);
             foreach(var space in _spaces.Values) space.RequestScan();
-            if(_syncRules.Keys.Any(id=>id<0)) _=WarmDirectory(Client);
+            if(_syncRules.Keys.Any(id=>id<0))
+            {
+                _refreshingDirectory=true;
+                var owner=Client;
+                try
+                {
+                    var available=await WarmDirectory(owner);
+                    if(owner!=_client || _session==null || _stopping || _quitting) return;
+                    if(available!=null && _awaitingDirectory.Count!=0)
+                    {
+                        foreach(var id in _awaitingDirectory.ToArray())
+                        {
+                            if(_busy || _transfers.Blocked) { Wake(true); break; }
+                            if(!_syncRules.TryGetValue(id,out var rule) ||
+                                rule.Target.TopicId==0 && !available.Any(t=>t.CanWrite && t.SameDestination(rule.Target))) continue;
+                            await TryRestoreRule(rule,waking:true);
+                            if(owner!=_client || _session==null || _stopping || _quitting) return;
+                            if(_busy && _awaitingDirectory.Contains(id)) Wake(true);
+                        }
+                        UpdateAccount();
+                        UpdateSyncTimer(catchUp:true);
+                    }
+                }
+                finally { _refreshingDirectory=false; }
+            }
         }
         UpdateScheduleClock();
         if(_scheduleClock!=null) CheckSchedules(_scheduleClock,this);
@@ -171,9 +216,10 @@ public sealed partial class MainWindow
     {
         var spaces=_spaces.Values.Concat(_catalogs.Values.Where(t=>t.IsCompletedSuccessfully).Select(t=>t.Result)).ToArray();
         var trees=_trees.Values.ToArray();
-        return await Task.Run(async ()=>
+        bool opening=_catalogs.Values.Any(t=>!t.IsCompleted);
+        return opening || await Task.Run(()=>
         {
-            foreach(var space in spaces) if(await space.HasOfflineFiles()) return true;
+            foreach(var space in spaces) if(space.MayHaveOfflineFiles()) return true;
             return trees.Any(tree=>tree.Plan.Files.Any(file=>!file.DirectoryEntry && CloudFolder.IsOffline(Path.Combine(tree.Root,file.Tree!))));
         });
     }
