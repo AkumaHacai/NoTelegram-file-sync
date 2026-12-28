@@ -90,6 +90,7 @@ public sealed partial class MainWindow
             Require(BoundsOf(TargetTitle).Right<=BoundsOf(LocalFolderButton).Left &&
                     BoundsOf(LocalFolderButton).Right<=BoundsOf(QueueButton).Left,"title actions collided");
             Require(Selected==selected && _destination==target && Files.ActualHeight>=72,"selection or file viewport lost");
+            Require(!ActionHint.IsTextTrimmed && ActionHint.Text.Length!=0,"preview warning cut off");
             Require(Math.Abs(BoundsOf(SelectionPanel).Right-BoundsOf(Files).Right-8)<1.1 &&
                 Math.Abs(BoundsOf(SelectionPanel).Left-BoundsOf(Files).Left+8)<1.1,"selection moved outside file list");
             if(Files.ContainerFromIndex(0) is not ListViewItem {ContentTemplateRoot: FrameworkElement row})
@@ -127,6 +128,11 @@ public sealed partial class MainWindow
         try
         {
             TargetTitle.Text=new string('W',200);
+            var partHint=Handle.Text;
+            Handle.Text=T("до {0} на часть",DriveFile.Bytes(1_990_000_000));
+            PageRoot.UpdateLayout();
+            if(Handle.IsTextTrimmed) throw new InvalidDataException($"Clipped part limit in {PageRoot.Language}");
+            Handle.Text=partHint;
             At(1176,682,false);
             At(665,343,true);
             At(MinimumWidth,MinimumHeight,true);
