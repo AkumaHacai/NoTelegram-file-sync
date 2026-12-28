@@ -344,11 +344,6 @@ impl<R: BufRead, W: Write> Pipe<R, W> {
         if error.is::<tfs_telegram::transfer::Cancelled>() {
             return send(json!({"ok":false,"cancelled":true,"error":"Передача отменена"}));
         }
-        if error.is::<sync::MassEdit>() {
-            return send(
-                json!({"ok":false,"error":error.to_string(),"stop":"massEdit","transient":false}),
-            );
-        }
         // A rate limit or revoked permission takes precedence over a pending
         // receipt. An automatic reconnect cannot resolve either condition.
         let transient = tfs_telegram::SyncStop::is_transient(&error);

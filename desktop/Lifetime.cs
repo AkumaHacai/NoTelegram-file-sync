@@ -115,7 +115,8 @@ public sealed partial class MainWindow
         if(_transfers.Paused) yield return T("Задания приостановлены");
         else if(_transfers.Jobs.Any(j=>j.State==TransferState.Running)) yield return T("Идёт передача");
         if(_transfers.Offline) yield return T("Нет подключения к Telegram");
-        if(_session!=null && (_resumeWaitPrompt || _pendingTrees.Count!=0 || _pendingFiles.Values.Any(NeedsChoice)))
+        if(_session!=null && (_resumeWaitPrompt || _pendingTrees.Count!=0 || _pendingFiles.Values.Any(NeedsChoice) ||
+            _spaces.Values.Any(space=>space.NeedsAttention) || _pausedSyncReasons.ContainsValue(JobReason.MassEdit)))
             yield return T("Требуется решение");
         else if(_pausedSyncReasons.Count!=0 || _pausedBackups.Count!=0 || _directoryUnavailable ||
             _session!=null && SpaceRecoveryNeeded ||

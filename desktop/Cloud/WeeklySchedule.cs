@@ -46,6 +46,9 @@ internal sealed record SyncRule(Target Target,string Source,string Identity,File
     public bool OnChange {get;init;}
     // History is bounded and may be cleared separately from folder settings.
     public bool MassReviewRequired {get;init;}
+    // An approval can reach disk before the next job replaces the old
+    // history entry. Only that specific pause was acknowledged.
+    public Guid? ReviewedMassEdit {get;init;}
     internal static SyncRule Live(Target target,string source,string identity,FileRules rules,string state,bool receive)=>
         new(target,source,identity,rules,null,default,state){OnChange=true,ReceiveSaved=receive};
     // Older schedules never asked for permission to populate a local folder.

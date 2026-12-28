@@ -1,5 +1,10 @@
 # NoTFS changes
 
+## Unreleased
+
+- Folder sync and cloud mode upload large batches of edits automatically. Each changed document keeps its previous versions in Telegram. A folder paused by a previous release still needs one confirmation.
+- The tray and chat list flag unconfirmed cloud uploads even while another chat is open. Open the affected chat to check delivery before approving any retry.
+
 ## 0.9.2 for Windows 11
 
 - Cloud edits follow a renamed or moved Windows placeholder inside the same folder. Telegram keeps the original filename and version history. A rename alone sends nothing. Refreshing the folder no longer recreates an online-only file at its old path.

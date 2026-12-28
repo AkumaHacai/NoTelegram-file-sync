@@ -93,6 +93,7 @@ public sealed partial class MainWindow
         UpdateAccount();
         Filter();
         if(_space is {} cloud) _=PrimeStates(cloud);
+        ShowFolderDecision();
         _=BrowsePage(false,"");
     }
 

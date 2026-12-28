@@ -26,7 +26,10 @@ NoTFS отправит выбранную копию как новую верс�
 Сначала открепите файл в Проводнике или скачайте отдельную копию.|Unpin the file in Explorer first or download a separate copy.|ابتدا فایل را در فایل اکسپلورر از حالت سنجاق خارج کنید یا نسخه‌ای جداگانه دانلود کنید.|请先在资源管理器中取消固定此文件，或单独下载副本。
 Версия сохранена в Telegram. Файл на компьютере изменился. Проверьте папку.|The version was saved in Telegram. The local file changed. Check the folder.|نسخه در تلگرام ذخیره شد. فایل محلی تغییر کرده است. پوشه را بررسی کنید.|版本已保存到 Telegram。本地文件已更改，请检查文件夹。
 Эта версия уже совпадает с текущей.|This version already matches the current file.|این نسخه با فایل فعلی یکسان است.|此版本与当前文件相同。
-Одновременно изменились 20 или больше файлов. Проверьте папку и запустите синхронизацию вручную.|At least 20 files changed at once. Check the folder and start sync manually.|حداقل ۲۰ فایل هم‌زمان تغییر کردند. پوشه را بررسی و همگام‌سازی را دستی شروع کنید.|至少 20 个文件同时发生更改。请检查文件夹并手动启动同步。
+Отправка приостановлена|Uploads paused|ارسال متوقف شده است|已暂停上传
+Изменилось 20 или больше файлов. Проверьте папку.|20 or more files changed. Check the folder.|۲۰ فایل یا بیشتر تغییر کرده‌اند. پوشه را بررسی کنید.|至少 20 个文件已更改。请检查文件夹。
+Telegram не подтвердил отправку|Telegram hasn't confirmed the upload|تلگرام ارسال را تأیید نکرده است|Telegram 尚未确认上传
+Перед повтором NoTFS запросит разрешение.|NoTFS will ask before sending again.|NoTFS پیش از ارسال مجدد از شما اجازه می‌گیرد.|NoTFS 会在重新发送前征求你的同意。
 Слишком много версий файла|Too many versions of this file|تعداد نسخه‌های این فایل بیش از حد است|此文件的版本过多
 Не удалось проверить всю историю файла|Could not verify the entire file history|بررسی کامل تاریخچهٔ فایل ممکن نشد|无法验证完整的文件历史记录
 Выберите папку вне TFS Cloud.|Choose a folder outside TFS Cloud.|پوشه‌ای خارج از TFS Cloud انتخاب کنید.|请选择 TFS Cloud 以外的文件夹。

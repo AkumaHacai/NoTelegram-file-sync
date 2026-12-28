@@ -1022,6 +1022,8 @@ public sealed partial class MainWindow
     {
         var storage=Directory.CreateTempSubdirectory("NoTFS-outage-");
         long id=target.Id;
+        var active=_destination;
+        var comparison=_comparisonFolder;
         const string known="""{"ok":true,"state":"known"}""";
         const string success="""{"ok":true,"uploaded":2,"downloaded":0,"conflicts":0,"skipped":0}""";
         using var limit=new CancellationTokenSource(TimeSpan.FromSeconds(10));
@@ -1089,14 +1091,22 @@ public sealed partial class MainWindow
             using var paused=new StringWriter();
             _client?.Dispose();
             const string stop="""{"ok":false,"stop":"massEdit","transient":false,"error":"mass change"}""";
-            _client=new DriveClient(new StringReader(string.Join('\n',known,stop,known,success)),paused);
+            _client=new DriveClient(new StringReader(string.Join('\n',known,stop,known,success,known,success)),paused);
+            Status.IsOpen=false;
             watch.Changes.Record(null,tick);
             await Dispatch();
             var item=new ScheduleItem(target,watch.Root,_syncRules[id]);
             if(!Paused(item) || IsLive(id) || _folders.GetValueOrDefault(id)!=watch.Root ||
-                Binding(item)!=binding || Status.ActionButton is not Button ||
+                Binding(item)!=binding || Status.IsOpen || !TrayLines().Contains(T("Требуется решение")) ||
+                SidebarOption(target).ModeLabel!=T("Приостановлено") ||
                 _history.Last(binding.Key) is not {Reason:JobReason.MassEdit,Retryable:false,RetryAt:null})
-                throw new InvalidDataException("Mass edit did not pause the existing connection for review");
+                throw new InvalidDataException("An old pause was hidden or interrupted the wrong chat");
+            _destination=target;
+            ShowFolderDecision();
+            if(!Status.IsOpen || Status.Title!=T("Отправка приостановлена") ||
+                Status.ActionButton is not Button {Tag:ScheduleItem})
+                throw new InvalidDataException("No review action for the paused folder");
+            Status.IsOpen=false;
             var dialog=MassEditDialog(item);
             if(dialog.DefaultButton!=ContentDialogButton.Close || dialog.SecondaryButtonText!=T("Открыть папку") ||
                 dialog.PrimaryButtonText!=T("Синхронизировать сейчас") || dialog.Title?.ToString()!=T(ReviewMassTitle))
@@ -1109,7 +1119,8 @@ public sealed partial class MainWindow
             _syncStore=new SyncRuleStore(storage.FullName,"offline");
             _syncRules[id]=(await _syncStore.Read()).Single();
             await RestoreScheduledFolder(_syncRules[id]);
-            if(!Paused(item) || IsLive(id)) throw new InvalidDataException("Restart bypassed mass review");
+            if(!Paused(item) || IsLive(id) || !Status.IsOpen || Status.ActionButton is not Button {Tag:ScheduleItem})
+                throw new InvalidDataException("Restart bypassed mass review");
             try
             {
                 await FinishMassReview(item,binding with {Key=new string('0',64)},ContentDialogResult.Primary);
@@ -1119,6 +1130,10 @@ public sealed partial class MainWindow
             await Dispatch();
             if(paused.ToString().Count(c=>c=='\n')!=2)
                 throw new InvalidDataException("Mass edits were accepted without confirmation");
+            // Leave this chat so a page refresh doesn't consume the fake
+            // adapter's next pair of sync replies.
+            _destination=active;
+            Status.IsOpen=false;
             await FinishMassReview(item,binding,ContentDialogResult.Primary);
             while(_syncJobs[id].Active) await Task.Delay(10,limit.Token);
             var sent=paused.ToString().Split('\n',StringSplitOptions.RemoveEmptyEntries);
@@ -1128,10 +1143,34 @@ public sealed partial class MainWindow
                 _history.Last(binding.Key) is not {Status:JobStatus.Completed,Start:JobStart.Manual} ||
                 (await _syncStore.Read()).Single().MassReviewRequired)
                 throw new InvalidDataException("Manual confirmation did not resume the same connection");
+            // The rule may be saved before a new manual job reaches the
+            // history. A stale copy of the old journal must not ask twice.
+            DisconnectSync(id);
+            _syncRules[id]=(await _syncStore.Read()).Single();
+            var legacy=await _history.Begin(binding,JobStart.Interval,null,true);
+            await legacy.Finish(JobStatus.Failed,JobReason.MassEdit);
+            var oldHistory=new JobHistory(storage.FullName,"offline");
+            await oldHistory.Load();
+            await RestoreScheduledFolder(_syncRules[id]);
+            if(!MassPaused(id)) throw new InvalidDataException("History-only pause ignored");
+            await FinishMassReview(new(target,watch.Root,_syncRules[id]),binding,ContentDialogResult.Primary);
+            while(_syncJobs[id].Active) await Task.Delay(10,limit.Token);
+            DisconnectSync(id);
+            _history=oldHistory;
+            _destination=target;
+            _syncRules[id]=(await _syncStore.Read()).Single();
+            Status.IsOpen=false;
+            await RestoreScheduledFolder(_syncRules[id]);
+            if(!IsLive(id) || Status.IsOpen || TrayLines().Contains(T("Требуется решение")) ||
+                SidebarOption(target).ModeLabel!=T("Синхронизация включена") || paused.ToString().Count(c=>c=='\n')!=6)
+                throw new InvalidDataException("Restart repeated a confirmed decision or sent an extra request");
             App.Record("Offline mass edit pause, cancellation, cleared history, restart, changed binding and explicit resume ready");
+            App.Record("Offline legacy pause is scoped and acknowledged once even with stale history");
         }
         finally
         {
+            _destination=active;
+            _comparisonFolder=comparison;
             _scheduleClock?.Stop();
             _history=null;
             _syncStore=null;

@@ -219,7 +219,11 @@ public sealed partial class MainWindow
                 _pendingFiles[file]=record with {NextProbe=DateTimeOffset.MinValue};
             DispatcherQueue.TryEnqueue(TryResumeWaits);
         }
-        if(request==ExplorerRequest.Show) return;
+        if(request==ExplorerRequest.Show)
+        {
+            if(!Status.IsOpen && !OpenDialog && !_busy) ShowFolderDecision();
+            return;
+        }
         if(_pendingPath==request) return;
         if(_pendingPath!=null) { Notify("Дождитесь окончания операции.",InfoBarSeverity.Warning); return; }
         _pendingPath=request;
@@ -421,8 +425,11 @@ public sealed partial class MainWindow
             throw new InvalidOperationException(ReviewSchedule);
         // Resume with the existing approvals only. QueueSync rechecks the root
         // identity and the destination before it can send any file.
-        if(item.Sync is {MassReviewRequired:true} saved)
-            await SaveSyncRule(id,saved with {MassReviewRequired=false});
+        if(item.Sync is {} saved)
+        {
+            Guid? reviewed=_history?.Last(binding.Key) is {Reason:JobReason.MassEdit} pause ? pause.Id : null;
+            await SaveSyncRule(id,saved with {MassReviewRequired=false,ReviewedMassEdit=reviewed});
+        }
         _pausedSyncReasons.Remove(id);
         if(_destination.Id==id) SyncStatus.Text="";
         UpdateSyncTimer();
@@ -714,11 +721,7 @@ public sealed partial class MainWindow
                     try { await SaveSyncRule(id,rule with {MassReviewRequired=true}); }
                     catch(InvalidOperationException) { job.Warning+=" "+T(SyncRuleError); }
                 }
-                Notify(job.Warning,InfoBarSeverity.Warning,TargetLabel(target));
-                var button=new Button{Content=T(ReviewMassTitle)};
-                var item=new ScheduleItem(target,path,_syncRules.GetValueOrDefault(id));
-                button.Click+=async (_,_)=>await Run(ReviewMassTitle,()=>ReviewMassEdit(item));
-                Status.ActionButton=button;
+                if(target.SameDestination(_destination)) ShowFolderDecision();
                 return;
             }
             catch(TemporaryDriveException ex)

@@ -86,6 +86,7 @@ public sealed partial class MainWindow
     {
         var id=target.Id;
         var (glyph,label)=_creatingBackup==id ? ("\uE72E",T("Создаём архив…")) :
+            _spaces.GetValueOrDefault(id) is {NeedsAttention:true} ? ("\uE7BA",T("Требуется решение")) :
             _spaces.ContainsKey(id) ? ("\uE753",T("Облако подключено")) :
             _pendingSpaces.ContainsKey(id) ? ("\uE7BA",T("Вернуть подключение")) :
             MassPaused(id) ? ("\uE769",T("Приостановлено")) :
@@ -120,7 +121,8 @@ public sealed partial class MainWindow
     private async void SidebarClicked(object sender, ItemClickEventArgs args)
     {
         CloseChats();
-        if (_busy || args.ClickedItem is not TargetOption option || option.Target.Id == _destination.Id && !option.Target.WholeForum) return;
+        if (_busy || args.ClickedItem is not TargetOption option) return;
+        if(option.Target.Id==_destination.Id && !option.Target.WholeForum) { ShowFolderDecision(); return; }
         // A saved shortcut never grants access. Resolve the current allowed
         // target again just as the group picker does.
         if (_targets.FirstOrDefault(t => t.Allowed && option.Target.Id == t.Id) is { } target)

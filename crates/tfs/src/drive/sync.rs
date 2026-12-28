@@ -27,17 +27,6 @@ mod tests;
 // Logical zero-length leaf in a verified catalog. Never materialize it on disk.
 pub(super) const EMPTY_DIR: &str = "NoTFS-empty-directory.tfsdir";
 
-#[derive(Debug)]
-pub(super) struct MassEdit;
-
-impl std::fmt::Display for MassEdit {
-    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        out.write_str("Изменились сразу 20 файлов или больше. Синхронизация приостановлена. Проверьте файлы перед отправкой.")
-    }
-}
-
-impl std::error::Error for MassEdit {}
-
 fn reserved_leaf(path: &str) -> bool {
     path.rsplit('/')
         .next()
@@ -1805,34 +1794,6 @@ fn audit_group(
     Ok(tagged)
 }
 
-// Snapshots and interrupted transfers have no trusted live timestamp. A
-// missing timestamp is not evidence that the file has been edited. Only run
-// this preflight if these records could trigger the mass-change safeguard.
-fn compare_unstamped(root: &Path, item: &Local, record: &mut Record) -> Result<Option<bool>> {
-    let (parent, _pins) = destination(root, &item.relative, false)?;
-    let name = item
-        .relative
-        .rsplit('/')
-        .next()
-        .context("Проверьте папку")?;
-    let Some((path, input)) = files::available(files::source(&parent.join(name)))? else {
-        return Ok(None);
-    };
-    let meta = input.metadata()?;
-    ensure!(
-        path.starts_with(root) && !unsafe_meta(&meta) && super::cloud::single_link(&input)?,
-        "Путь изменился"
-    );
-    let stamp = staging::stamp(&input);
-    let unchanged = meta.len() == record.size
-        && timestamp(&meta) == item.modified
-        && digest(input)? == record.local;
-    if unchanged {
-        record.stamp = stamp;
-    }
-    Ok(Some(unchanged))
-}
-
 const STALE_RESEND: &str = "Файл изменился. Перед повтором проверьте историю версий.";
 
 fn retry_ticket(
@@ -2006,7 +1967,6 @@ fn run_progress(
     let mut full = repair || pending || (receive && index.outbound_only);
     let mut busy = Vec::new();
     let mut dirty = false;
-    let mut prechecked = BTreeSet::new();
     let mut rehash = BTreeSet::new();
     let now = std::time::SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -2024,8 +1984,6 @@ fn run_progress(
                 .is_none_or(|elapsed| elapsed >= 86_400));
     let mut blocked = BTreeSet::new();
     if !repair && imports.is_none() {
-        let mut changed = 0;
-        let mut unstamped = Vec::new();
         for (id, item) in &local {
             if complete_scan
                 && index.blocked.contains(id)
@@ -2072,47 +2030,11 @@ fn run_progress(
                     }))
             {
                 rehash.insert(id.clone());
-                unstamped.push(id.clone());
                 oldest_edit = Some(r.id.min(oldest_edit.unwrap_or(r.id)));
             } else if !r.conflict()
                 && (item.modified.is_none() || r.modified != item.modified || r.size != item.size)
             {
-                if r.modified.is_none() {
-                    unstamped.push(id.clone());
-                } else {
-                    changed += 1;
-                }
                 oldest_edit = Some(r.id.min(oldest_edit.unwrap_or(r.id)));
-            }
-        }
-        // The snapshot operation is an explicit confirmation of the displayed paths.
-        if snapshot.is_none() && changed + unstamped.len() >= 20 {
-            ensure!(changed < 20, MassEdit);
-            for id in unstamped {
-                tfs_telegram::transfer::check()?;
-                let item = &local[&id];
-                let r = index.records.get_mut(&id).context("Проверьте папку")?;
-                match compare_unstamped(&root, item, r) {
-                    Ok(Some(true)) => {
-                        r.modified = item.modified;
-                        dirty = true;
-                        prechecked.insert(id);
-                    }
-                    Ok(Some(false)) => {
-                        changed += 1;
-                        ensure!(changed < 20, MassEdit);
-                    }
-                    unavailable => {
-                        if let Err(e) = unavailable {
-                            stats.failure(&item.relative, read_reason(&e), e)?;
-                        } else {
-                            stats.skipped(&item.relative, "busy");
-                            busy.push(item.relative.clone());
-                        }
-                        local.remove(&id);
-                        stats.unreadable.insert(id);
-                    }
-                }
             }
         }
     }
@@ -2230,7 +2152,8 @@ fn run_progress(
         }
         if let Some(record) = old
             && imports.is_none()
-            && ((retry.is_none() && !rehash.contains(&id)) || prechecked.contains(&id))
+            && retry.is_none()
+            && !rehash.contains(&id)
             && (!repair || approval.is_some())
             && newer.is_none()
             && item.modified.is_some()
@@ -2540,8 +2463,8 @@ fn run_progress(
         }
         if capture.upload.is_some() {
             // Until this final checkpoint the pending entry still prevents
-            // resends. Preserve verified timestamps so a restart after many
-            // successful uploads does not look like a mass edit.
+            // resends. Preserve verified timestamps to avoid reprocessing
+            // acknowledged versions on the next pass.
             journal.save(&id, &record)?;
             stats.uploaded += 1;
             report(json!({"event":"sync","relative":relative,"stage":"sent"}))?;

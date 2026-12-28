@@ -46,9 +46,9 @@ internal sealed class FolderChanges
                     (leaf.StartsWith(".~lock.",StringComparison.OrdinalIgnoreCase) && leaf.EndsWith('#')) ||
                     leaf.EndsWith(".swp",StringComparison.OrdinalIgnoreCase)) return;
                 _paths[key]=key;
-                // Keep the existing mass-edit protection on the full scan, and
-                // bound the command size even with very long Windows paths.
-                if(_paths.Count<20 && _paths.Keys.Sum(p=>p.Length)<=8192) return;
+                // The adapter accepts up to 64 paths. A larger request falls
+                // back to one full scan, including for very long Windows paths.
+                if(_paths.Count<=64 && _paths.Keys.Sum(p=>p.Length)<=8192) return;
             }
             _paths.Clear();
             _scan=true;

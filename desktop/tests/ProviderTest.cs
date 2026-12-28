@@ -543,14 +543,15 @@ internal sealed class ProviderTest(string temp) : ICloudStore
             UnconfirmedUpload pending;
             try { await provider.Scan(); throw new Exception("lost pending edit on revert"); }
             catch(UnconfirmedUpload e) { pending=e; }
-            if(pending.Doc!=fake.head || pending.Choice.Relative!=fake.head.Name || fake.uploads!=2 ||
+            if(!provider.NeedsAttention || pending.Doc!=fake.head || pending.Choice.Relative!=fake.head.Name || fake.uploads!=2 ||
                 CloudNative.Inspect(file).InSync) throw new Exception("pending upload marked clean");
             if(await provider.Scan(automatic:true)!=0 || fake.uploads!=2) throw new Exception("automatic repost");
             try { await provider.Scan(automatic:true,resend:pending); throw new Exception("background consent accepted"); }
             catch(InvalidDataException) {}
             await provider.Scan(resend:pending);
             await provider.Scan();
-            if(fake.uploads!=3 || !CloudNative.Inspect(file).InSync) throw new Exception("explicit retry did not settle once");
+            if(provider.NeedsAttention || fake.uploads!=3 || !CloudNative.Inspect(file).InSync)
+                throw new Exception("explicit retry did not settle once");
             try { await provider.Scan(resend:pending); throw new Exception("stale consent reused"); }
             catch(InvalidOperationException) {}
             await provider.StopAsync();
@@ -573,7 +574,8 @@ internal sealed class ProviderTest(string temp) : ICloudStore
         try
         {
             using var provider=new CloudFolder(root,temp.FullName,"import-retry",fake,1000,_=>{},true);
-            if(await provider.Scan(automatic:true)!=0 || fake.imports!=0) throw new Exception("unexpected automatic resend");
+            if(await provider.Scan(automatic:true)!=0 || fake.imports!=0 || !provider.NeedsAttention)
+                throw new Exception("automatic import retried or hid a pending send");
             UnconfirmedUpload pending;
             try { await provider.Scan(); throw new Exception("no approval offered for import"); }
             catch(UnconfirmedUpload e) { pending=e; }
@@ -584,7 +586,8 @@ internal sealed class ProviderTest(string temp) : ICloudStore
                 try { await provider.Scan(resend:pending); throw new Exception("busy import reported success"); }
                 catch(InvalidOperationException) {}
             }
-            if(fake.imports!=0 || await provider.Scan(resend:pending)!=1 || fake.imports!=1 ||
+            if(!provider.NeedsAttention || fake.imports!=0 || await provider.Scan(resend:pending)!=1 ||
+                provider.NeedsAttention || fake.imports!=1 ||
                 !CloudNative.Inspect(file).InSync || await File.ReadAllTextAsync(file)!="hello")
                 throw new Exception("approved cloud import was not verified");
             try { await provider.Scan(resend:pending); throw new Exception("import consent reused"); }
@@ -798,45 +801,111 @@ internal sealed class ProviderTest(string temp) : ICloudStore
         Console.WriteLine("Passed: missing parent with 19/20/21 entries, rename, undo, download, detach, local backup eligibility.");
     }
 
-    private static async Task BulkPause()
+    private sealed class BatchStore(string dir) : ICloudStore
     {
-        var temp=Directory.CreateTempSubdirectory("tfs-bulk-");
-        var root=Directory.CreateDirectory(Path.Combine(temp.FullName,"cloud")).FullName;
-        var fake=new ProviderTest(temp.FullName);
-        var entries=Enumerable.Range(1,20).Select(i=>
+        internal readonly HashSet<long> Waiting=[];
+        internal readonly List<(CloudDoc Parent,CloudDoc Child,byte[] Bytes)> Sent=[];
+        public Task<CloudPage> List(long? before)=>throw new InvalidOperationException();
+        public Task<CloudImports> Import(string folder,string[] paths,CancellationToken cancel,Action<SyncUpdate> progress,
+            bool repair=false,ResendChoice? resend=null)=>throw new InvalidDataException("batch imported a new path");
+        public Task<bool> Pending(CloudDoc doc,CancellationToken token)=>Task.FromResult(Waiting.Contains(doc.Id));
+        public async Task Read(CloudDoc doc,Func<string,Task> consume,CancellationToken token,bool fresh=true)
         {
-            string name=$"file{i}.txt";
-            return new CloudFolder.Entry(name,fake.head with{Id=i,Root=i,Name=name});
-        }).ToArray();
-        File.WriteAllText(Path.Combine(temp.FullName,"cloud-bulk.json"),JsonSerializer.Serialize(entries));
-        try
+            string path=Path.Combine(dir,"read-back");
+            File.WriteAllBytes(path,doc.Parent==0?"hello"u8.ToArray():Sent.Single(x=>x.Child==doc).Bytes);
+            try { await consume(path); }
+            finally { File.Delete(path); }
+        }
+        public async Task<CloudWrite> Write(CloudDoc doc,Func<string,Task> produce,CancellationToken token,string? resend=null)
         {
-            foreach(bool move in new[]{false,true})
+            string ticket=doc.Id.ToString("x64");
+            if(Waiting.Contains(doc.Id) && resend==null) throw new UnconfirmedUpload(new(doc.Name,ticket),doc);
+            if(resend!=null && (resend!=ticket || !Waiting.Remove(doc.Id))) throw new InvalidDataException("incorrect approval");
+            string stage=Path.Combine(dir,"batch-write");
+            await produce(stage);
+            byte[] data=File.ReadAllBytes(stage);
+            File.Delete(stage);
+            var child=doc with{Id=100+Sent.Count,Parent=doc.Id,Size=data.Length,Version="V"+Sent.Count,Digest=new string('b',64)};
+            Sent.Add((doc,child,data));
+            return new(child);
+        }
+    }
+
+    private static async Task BulkVersions()
+    {
+        foreach(var (count,move) in new[]{(19,false),(20,true),(21,false)})
+        {
+            var temp=Directory.CreateTempSubdirectory("tfs-batch-");
+            var root=temp.CreateSubdirectory("cloud").FullName;
+            var store=new BatchStore(temp.FullName);
+            var entries=Enumerable.Range(1,count).Select(i=>new CloudFolder.Entry($"file{i}.txt",
+                new(i,$"file{i}.txt",5,1781209599,"A",i,0,"",true))).ToArray();
+            File.WriteAllText(Path.Combine(temp.FullName,"cloud-bulk.json"),JsonSerializer.Serialize(entries));
+            try
             {
-                using var provider=new CloudFolder(root,temp.FullName,"bulk",fake,1000,Console.WriteLine,resume:move);
+                using var provider=new CloudFolder(root,temp.FullName,"bulk",store,1000,Console.WriteLine);
                 foreach(var entry in entries)
                 {
                     var path=Path.Combine(root,entry.Name);
-                    if(!move){ File.WriteAllText(path,"changed"); continue; }
-                    File.WriteAllText(path,"hello");
-                    var doc=entry.Doc;
-                    var id=FormattableString.Invariant($"tfs1/bulk/{doc.Root}/{doc.Id}/{doc.Version}");
-                    using(var file=CloudNative.Exclusive(path))
-                        CloudNative.Mark(file.SafeFileHandle,Convert.ToHexString(SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(id))));
-                    string moved=Path.Combine(root,"moved-"+entry.Name);
-                    File.Move(path,moved);
-                    // Same length, deliberately backdated by an editor.
-                    EditInPlace(moved,"other");
-                    File.SetLastWriteTimeUtc(moved,DateTimeOffset.FromUnixTimeSeconds(doc.Date).UtcDateTime);
+                    if(move)
+                    {
+                        File.WriteAllText(path,"hello");
+                        var doc=entry.Doc;
+                        var id=FormattableString.Invariant($"tfs1/bulk/{doc.Root}/{doc.Id}/{doc.Version}");
+                        using(var file=CloudNative.Exclusive(path))
+                            CloudNative.Mark(file.SafeFileHandle,Convert.ToHexString(SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(id))));
+                        var moved=Path.Combine(root,"moved-"+entry.Name);
+                        File.Move(path,moved);
+                        path=moved;
+                        EditInPlace(path,"other");
+                    }
+                    else File.WriteAllText(path,"other");
+                    File.SetLastWriteTimeUtc(path,DateTimeOffset.FromUnixTimeSeconds(entry.Doc.Date).UtcDateTime);
                 }
-                try { await provider.Scan(automatic:true); throw new Exception("no bulk warning"); }
-                catch(InvalidOperationException e) when(e.Message.Contains("20")) {}
-                if(await provider.Scan(automatic:true)!=0 || fake.uploads!=0) throw new Exception("bulk pause ignored");
+                if(await provider.Scan(automatic:true)!=count || await provider.Scan(automatic:true)!=0 ||
+                    store.Sent.Count!=count || entries.Any(entry=>store.Sent.Count(s=>s.Parent==entry.Doc &&
+                        s.Child.Parent==entry.Doc.Id && s.Child.Name==entry.Name && s.Bytes.SequenceEqual("other"u8.ToArray()))!=1))
+                    throw new Exception("each changed file must get exactly one version under its original name");
+                if(provider.NeedsAttention) throw new Exception("normal batch asked for consent");
+                if(count==21)
+                {
+                    // Two missing receipts must neither block a sibling nor
+                    // clear the folder warning after only one decision.
+                    var changes=new List<bool>();
+                    provider.AttentionChanged+=()=>changes.Add(provider.NeedsAttention);
+                    var next=store.Sent.Take(3).Select(s=>s.Child).ToArray();
+                    store.Waiting.UnionWith([next[0].Id,next[1].Id]);
+                    foreach(var doc in next)
+                    {
+                        string path=Path.Combine(root,doc.Name);
+                        EditInPlace(path,"third");
+                        File.SetLastWriteTimeUtc(path,DateTime.UtcNow.AddMinutes(-3));
+                    }
+                    UnconfirmedUpload first;
+                    try { await provider.Scan(automatic:true); throw new Exception("missing receipt ignored"); }
+                    catch(UnconfirmedUpload pending) { first=pending; }
+                    if(!first.OtherFailures || store.Sent.Count!=count+1 || store.Sent[^1].Parent!=next[2] ||
+                        !changes.SequenceEqual([true]) || await provider.Scan(automatic:true)!=0)
+                        throw new Exception("unconfirmed edits blocked a sibling or lost their warning");
+                    if(await provider.Scan(resend:first)!=1 || !provider.NeedsAttention || store.Waiting.Count!=1)
+                        throw new Exception("one approval cleared a second pending edit");
+                    UnconfirmedUpload second;
+                    try { await provider.Scan(); throw new Exception("missing second approval"); }
+                    catch(UnconfirmedUpload pending) { second=pending; }
+                    if(second.Doc==first.Doc || second.OtherFailures || await provider.Scan(resend:second)!=1 ||
+                        provider.NeedsAttention || !changes.SequenceEqual([true,false]) || await provider.Scan()!=0 ||
+                        next.Any(doc=>store.Sent.Count(s=>s.Parent==doc)!=1))
+                        throw new Exception("the last receipt did not settle the folder exactly once");
+                }
                 await provider.StopAsync();
             }
-            Console.WriteLine("Passed: cloud bulk edits pause before any transfer, including moved placeholders.");
+            finally
+            {
+                if(CloudNative.Owns(root,"bulk")==true) CloudNative.Check(CloudNative.CfUnregisterSyncRoot(root));
+                temp.Delete(true);
+            }
         }
-        finally { CloudNative.Check(CloudNative.CfUnregisterSyncRoot(root)); temp.Delete(true); }
+        Console.WriteLine("Passed: 19, 20 and 21 cloud edits upload automatically once per document, including moved files.");
     }
 
     private static async Task AutomaticEviction()
@@ -917,7 +986,7 @@ internal sealed class ProviderTest(string temp) : ICloudStore
         await RenamedEdit();
         await ReceiptRecovery();
         await ImportRecovery();
-        await BulkPause();
+        await BulkVersions();
         await Catalog();
         await CatalogUpgrade();
         await Interruptions();

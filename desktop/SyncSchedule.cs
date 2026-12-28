@@ -63,7 +63,9 @@ public sealed partial class MainWindow
         try
         {
             await RestoreScheduledFolder(rule,waking);
-            return !MassPaused(id);
+            // An attached folder awaiting its old confirmation has a
+            // dedicated notice. Don't replace it with a connection error.
+            return true;
         }
         catch(OperationCanceledException) { return false; }
         catch(Exception ex)
@@ -124,12 +126,17 @@ public sealed partial class MainWindow
         _connections[id]=(rule.Identity,rule.Rules,rule.ReceiveSaved);
         _folders.Add(id,path);
         if(rule.MassReviewRequired ||
-            Binding(new(target,path,rule)) is {} binding && _history?.Last(binding.Key)?.Reason==JobReason.MassEdit)
+            Binding(new(target,path,rule)) is {} binding &&
+            _history?.Last(binding.Key) is {Reason:JobReason.MassEdit} pause && pause.Id!=rule.ReviewedMassEdit)
             _pausedSyncReasons[id]=JobReason.MassEdit;
         else _pausedSyncReasons.Remove(id);
         PlanRecovery();
         RefreshTray();
-        if(_destination.Id==id) _comparisonFolder=path;
+        if(_destination.Id==id)
+        {
+            _comparisonFolder=path;
+            if(MassPaused(id)) ShowFolderDecision();
+        }
         // A legacy schedule must wait for its original time slot.
         if(rule.OnChange && !MassPaused(id)) AttachWaits(target,path,null);
     }

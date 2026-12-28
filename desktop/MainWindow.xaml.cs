@@ -165,6 +165,7 @@ public sealed partial class MainWindow : Window
             DriveFolderButton,LocalFolderButton,TopicButton,RefreshButton,SaveButton,OpenButton})
             button.IsEnabled=!running;
         TargetPicker.IsEnabled=!running;
+        if(Status.ActionButton is Button {Tag:CloudFolder or ScheduleItem} action) action.IsEnabled=!running;
         if(!running)
         {
             UpdateTargetButton();
@@ -576,6 +577,7 @@ public sealed partial class MainWindow : Window
             }
         }
         await PresentPage(page, false, "", resetSearch: true);
+        if(selected.SameDestination(_destination)) ShowFolderDecision();
     }
 
     private async Task<Listing> ReadPage(long chat, long? before, string query)

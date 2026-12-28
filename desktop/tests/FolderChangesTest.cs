@@ -46,8 +46,15 @@ internal static class FolderChangesTest
         Check(queue.Take(1500) is [],"successful retry cannot clear a later watcher overflow");
         queue.Record("next",2000);
         Check(queue.Take(4000) is ["next"] && queue.Take(5000)==null,"retain a second save during upload");
-        for(int i=0;i<20;i++) queue.Record($"file{i}",6000);
-        Check(queue.Take(8000) is [],"mass edits need a full protected scan");
+        foreach(int count in new[]{19,20,21,64})
+        {
+            for(int i=0;i<count;i++) queue.Record($"file{i}",6000);
+            Check(queue.Take(8000)?.Length==count && !queue.Pending,"keep the changed paths up to the adapter limit");
+        }
+        for(int i=0;i<65;i++) queue.Record($"file{i}",6000);
+        Check(queue.Take(8000) is [] && !queue.Pending,"too many paths require a single full scan");
+        for(int i=0;i<50;i++) queue.Record($"{i}/{new string('x',180)}",6000);
+        Check(queue.Take(8000) is [],"long paths still bound the size of one request");
         queue.Record("tiny",9000);
         queue.Record(null,9001);
         queue.Record("after",9002);

@@ -343,10 +343,24 @@ internal sealed partial class CloudFolder : IDisposable
     // notification re-read the chat, or delay other files in this folder.
     private readonly Dictionary<string,(long Due,int Delay)> delayed=new(StringComparer.OrdinalIgnoreCase);
     internal static int NextDelay(int previous)=>previous switch {0=>30,30=>60,60=>300,_=>900};
+    // Only the scan owns the retry times. The UI needs one stable bit per
+    // folder, including during cooldown or while other documents succeed.
+    private volatile bool needsAttention;
+    internal bool NeedsAttention=>needsAttention;
+    internal event Action? AttentionChanged;
     private void Defer(string name)
     {
         int seconds=NextDelay(delayed.GetValueOrDefault(name).Delay);
         delayed[name]=(Environment.TickCount64+seconds*1000L,seconds);
+        if(needsAttention) return;
+        needsAttention=true;
+        AttentionChanged?.Invoke();
+    }
+    private void Confirmed(string name)
+    {
+        if(!delayed.Remove(name) || delayed.Count!=0) return;
+        needsAttention=false;
+        AttentionChanged?.Invoke();
     }
     private bool Waiting(string name)=>delayed.TryGetValue(name,out var retry) && Environment.TickCount64<retry.Due;
     internal sealed record Rename(string Current,string Original,bool Allowed=true,bool Ambiguous=false);
@@ -453,7 +467,7 @@ internal sealed partial class CloudFolder : IDisposable
                     attempts.Remove(name);
                     FileBusy?.Invoke(name,null,null);
                 }
-            if(response.Issues is {Length:>0}) status(new InvalidOperationException("Не удалось проверить некоторые файлы. Оригиналы остались на компьютере."));
+            if(response.Issues?.Any(i=>i.Reason!="pending")==true) status(new InvalidOperationException("Не удалось проверить некоторые файлы. Оригиналы остались на компьютере."));
             if(response.Conflicts>0) status(new InvalidOperationException(NameConflict));
             foreach(var item in response.Files)
             {
@@ -465,7 +479,7 @@ internal sealed partial class CloudFolder : IDisposable
                 {
                     Transferring?.Invoke(entry.Name,false);
                     await Attach(entry);
-                    delayed.Remove(entry.Name);
+                    Confirmed(entry.Name);
                     attempts.Remove(entry.Name);
                     VersionVerified?.Invoke(entry);
                     added++;
@@ -765,29 +779,6 @@ internal sealed partial class CloudFolder : IDisposable
         finally { operations.Release(); }
     }
 
-    private bool paused;
-    private bool BulkEdits(Dictionary<string,Rename> moves)
-    {
-        int edits=0;
-        foreach(var entry in files.Values)
-        {
-            if(entry.Pending!=null) continue;
-            string? name;
-            try { name=Locate(entry,moves); }
-            catch(InvalidOperationException e) when(e.Message==NameConflict) { continue; }
-            if(name==null) continue;
-            using var parents=Parents.Existing(Root,name);
-            if(parents==null) continue;
-            var path=Path.Combine(Root,name);
-            if(!File.Exists(path)) continue;
-            var state=CloudNative.Inspect(path);
-            if(state.InSync) continue;
-            if((state.Offline || name!=entry.Name) && !state.Modified && state.Size==entry.Doc.Size) continue;
-            if(++edits>=20) return true;
-        }
-        return false;
-    }
-
     internal async Task<int> Scan(bool free=false,Entry[]? confirmed=null,bool automatic=false,Schedule? schedule=null,string[]? retry=null,
         UnconfirmedUpload? resend=null)
     {
@@ -800,7 +791,7 @@ internal sealed partial class CloudFolder : IDisposable
         try
         {
             FlushJournal();
-            if(automatic && (suspended || paused)) return 0;
+            if(automatic && suspended) return 0;
             var moves=FindRenamed();
             Dictionary<string,string>? originals=null;
             Entry? LocalEntry(string path)
@@ -809,11 +800,6 @@ internal sealed partial class CloudFolder : IDisposable
                 originals??=moves.Values.ToDictionary(m=>m.Current,m=>m.Original,StringComparer.OrdinalIgnoreCase);
                 return originals.TryGetValue(path,out var original) ? files[original] : null;
             }
-            if(automatic && files.Count>=20 && BulkEdits(moves))
-            {
-                paused=true;
-                throw new InvalidOperationException("Одновременно изменились 20 или больше файлов. Проверьте папку и запустите синхронизацию вручную.");
-            }
             if(resend!=null)
             {
                 string name=resend.Choice.Relative;
@@ -821,7 +807,6 @@ internal sealed partial class CloudFolder : IDisposable
                     throw new InvalidOperationException("Файл изменился. Перед повтором проверьте историю версий.");
                 retry=[name];
             }
-            if(!free && !automatic) paused=false;
             int completed=0;
             Rename? blocked=null;
             Exception? failure=null;
@@ -888,7 +873,7 @@ internal sealed partial class CloudFolder : IDisposable
                         // the latest bytes once against that verified base.
                         if(await Upload(entry,name,resend?.Choice.Ticket,state.Identity!=null))
                             await Upload(files[entry.Name],name,null,true);
-                        delayed.Remove(entry.Name);
+                        Confirmed(entry.Name);
                         if(!free) completed++;
                     }
                     else if(free && !state.Offline && !state.Pinned && state.Size>0 && state.Size==entry.Doc.Size && state.Identity==Key(entry.Doc))

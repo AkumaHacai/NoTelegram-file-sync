@@ -59,6 +59,88 @@ public sealed partial class MainWindow
         ToolTipService.SetToolTip(SpaceButton,_space?.Root ?? T("Файлы останутся видны на ПК. Для скачивания при открытии нужны интернет и запущенный NoTFS."));
     }
 
+    // Closing a notice never resolves the underlying folder or authorizes a send.
+    private void ShowFolderDecision()
+    {
+        if(_session==null || _stopping || _quitting) return;
+        var target=_destination;
+        if(_space is {NeedsAttention:true} folder)
+        {
+            Show(folder,"Telegram не подтвердил отправку","Перед повтором NoTFS запросит разрешение.",
+                ()=>_space==folder && folder.NeedsAttention,()=>SyncSpace(folder));
+        }
+        else if(MassPaused(target.Id) && _folder is {} path)
+        {
+            // Previous releases persisted this pause. Only the original binding
+            // may resume and only through the existing confirmation dialog.
+            var item=new ScheduleItem(target,path,_syncRules.GetValueOrDefault(target.Id));
+            Show(item,"Отправка приостановлена","Изменилось 20 или больше файлов. Проверьте папку.",
+                ()=>MassPaused(target.Id) && _folder==path,()=>ReviewMassEdit(item));
+        }
+
+        void Show(object source,string title,string message,Func<bool> current,Func<Task> action)
+        {
+            Notify(message,InfoBarSeverity.Warning,T(title));
+            var button=new Button{Content=T("Синхронизировать сейчас"),Tag=source,IsEnabled=!_busy};
+            var owner=_client;
+            button.Click+=async (_,_)=>
+            {
+                if(_session!=null && owner==_client && !_quitting && !_stopping && Status.IsOpen &&
+                    Status.ActionButton==button && target.SameDestination(_destination) && current())
+                    await Run("Синхронизировать сейчас",action);
+            };
+            Status.ActionButton=button;
+        }
+    }
+
+    private void CloudAttentionChanged(long chat,CloudFolder folder)
+    {
+        if(_session==null || _stopping || _quitting || _spaces.GetValueOrDefault(chat)!=folder) return;
+        RebuildSidebar();
+        RefreshTray();
+        if(_space!=folder) return;
+        if(folder.NeedsAttention) ShowFolderDecision();
+        else if(Status.ActionButton is Button b && b.Tag==folder)
+        {
+            Status.IsOpen=false;
+            Status.ActionButton=null;
+        }
+    }
+
+    private Task SyncSpace(CloudFolder folder)
+    {
+        var target=_destination;
+        var owner=Client;
+        var profile=Profile;
+        Schedule(target,T("Синхронизировать сейчас"),async job=>
+        {
+            bool Current()=>owner==_client && _session!=null && Profile==profile && _spaces.GetValueOrDefault(job.Chat)==folder;
+            if(!Current()) throw new OperationCanceledException();
+            try { await Task.Run(()=>folder.Scan()); }
+            catch(UnconfirmedUpload pending)
+            {
+                if(!await ConfirmResend(target,pending.Choice,job,Current))
+                {
+                    job.Warning=T(pending.Message);
+                    if(_space==folder) ShowFolderDecision();
+                    return;
+                }
+                await Task.Run(()=>folder.Scan(resend:pending));
+                if(pending.OtherFailures)
+                    job.Warning=T("Не удалось проверить некоторые файлы. Оригиналы остались на компьютере.");
+            }
+            await Task.Run(()=>folder.Refresh());
+            if(!Current() || _space!=folder) return;
+            _cloudPagingFailed=false;
+            RequestReload(job.Chat);
+            if(folder.NeedsAttention) ShowFolderDecision();
+            else if(folder.Renamed is {} renamed) WarnRenamed(renamed);
+            else if(job.Warning!=null) Notify(job.Warning,InfoBarSeverity.Warning,TargetLabel(target));
+            else Notify(CloudSummary(folder));
+        });
+        return Task.CompletedTask;
+    }
+
     private async void SpaceClick(object sender,RoutedEventArgs e)=>await ShowSpaceMenu();
 
     private async Task ShowSpaceMenu()
@@ -102,36 +184,7 @@ public sealed partial class MainWindow
             menu.Items.Add(item);
         }
         Add("Открыть папку",()=>OpenSpace(folder));
-        Add("Синхронизировать сейчас",()=>
-        {
-            var target=_destination;
-            var profile=Profile;
-            Schedule(target,T("Синхронизировать сейчас"),async job=>
-            {
-                bool Current()=>Profile==profile && _spaces.GetValueOrDefault(job.Chat)==folder;
-                if(!Current()) throw new OperationCanceledException();
-                try { await Task.Run(()=>folder.Scan()); }
-                catch(UnconfirmedUpload pending)
-                {
-                    if(!await ConfirmResend(target,pending.Choice,job,Current))
-                    {
-                        job.Warning=T(pending.Message);
-                        Notify(job.Warning,InfoBarSeverity.Warning,TargetLabel(target));
-                        return;
-                    }
-                    await Task.Run(()=>folder.Scan(resend:pending));
-                    if(pending.OtherFailures)
-                        job.Warning=T("Не удалось проверить некоторые файлы. Оригиналы остались на компьютере.");
-                }
-                await Task.Run(()=>folder.Refresh());
-                if(_space==folder) { _cloudPagingFailed=false; RequestReload(job.Chat); }
-                if(folder.Renamed is {} renamed) WarnRenamed(renamed);
-                else if(job.Warning!=null) Notify(job.Warning,InfoBarSeverity.Warning,TargetLabel(target));
-                else Notify(CloudSummary(folder));
-            });
-            return Task.CompletedTask;
-        });
-
+        Add("Синхронизировать сейчас",()=>SyncSpace(folder));
         Add("Освободить место на ПК…",async ()=>
         {
             var plan=await Task.Run(folder.PreviewEviction);
@@ -474,7 +527,8 @@ public sealed partial class MainWindow
         {
             queue.TryEnqueue(()=>
             {
-                if(_space!=current || current==null) return;
+                if(_space!=current || current==null || failure is UnconfirmedUpload ||
+                    failure==null && current.NeedsAttention) return;
                 if(failure==null) Notify("Новая версия проверена в Telegram.");
                 else Notify(failure is InvalidOperationException && Locale.Known(failure.Message)
                     ? failure.Message : Failure,InfoBarSeverity.Warning);
@@ -533,7 +587,8 @@ public sealed partial class MainWindow
         PlanRecovery();
         RefreshTray();
         if(visible) { UpdateAccount(); Filter(); }
-        current!.VersionVerified+=entry=>queue.TryEnqueue(()=>
+        current!.AttentionChanged+=()=>queue.TryEnqueue(()=>CloudAttentionChanged(target.Id,current));
+        current.VersionVerified+=entry=>queue.TryEnqueue(()=>
         {
             if(_space!=current) return;
             var doc=entry.Doc;

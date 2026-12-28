@@ -511,41 +511,84 @@ fn restore_requires_unchanged_local_bytes_and_advances_sync_index() -> Result<()
 }
 
 #[test]
-fn bulk_edits_pause_before_any_automatic_upload() -> Result<()> {
-    let (_temp, profile, root) = folder()?;
-    let mut drive = Fake::default();
-    for i in 0..20 {
-        fs::write(root.join(format!("{i}.txt")), b"initial")?;
+fn automatic_batches_keep_each_document_recoverable() -> Result<()> {
+    for (chat, count) in [(0, 19), (-7, 20), (0, 21), (-7, 65)] {
+        let (_temp, profile, root) = folder()?;
+        let mut drive = Fake {
+            chat,
+            ..Default::default()
+        };
+        for i in 0..count {
+            fs::write(root.join(format!("{i}.txt")), format!("before {i}"))?;
+        }
+        let sync = |drive: &mut Fake| run(drive, &profile, 41, chat, &root, 100);
+        assert_eq!(sync(&mut drive)?["uploaded"], count);
+        let originals = drive.messages.clone();
+        for i in 0..count {
+            fs::write(
+                root.join(format!("{i}.txt")),
+                format!("updated content {i}"),
+            )?;
+        }
+        assert_eq!(sync(&mut drive)?["uploaded"], count);
+        assert_eq!(sync(&mut drive)?["uploaded"], 0);
+        assert_eq!(drive.messages.len(), count * 2);
+        assert_eq!(drive.messages[..count], originals);
+        for (old, _) in &originals {
+            let current = drive.messages[count..]
+                .iter()
+                .find(|(f, _)| f.name == old.name)
+                .unwrap()
+                .0
+                .clone();
+            let history = super::super::cloud::history(
+                &mut SavedVersions(&mut drive),
+                current.id,
+                &current.unique_id,
+            )?;
+            let versions = history["files"].as_array().unwrap();
+            assert_eq!(versions.len(), 2);
+            assert_eq!(versions[0]["id"], current.id);
+            assert_eq!(versions[1]["id"], old.id);
+        }
+        assert_eq!(drive.downloads, 0);
+        // Restore a single document from the batch. It becomes a third version.
+        let (old, bytes) = &originals[count / 2];
+        let current = drive.messages[count..]
+            .iter()
+            .find(|(f, _)| f.name == old.name)
+            .unwrap()
+            .0
+            .clone();
+        let Restore::Published(recovered) = super::super::cloud::restore_version(
+            &mut SavedVersions(&mut drive),
+            &profile,
+            (current.id, &current.unique_id),
+            (old.id, &old.unique_id),
+            Some(&root),
+            false,
+            None,
+        )?
+        else {
+            panic!("Expected a verified restore")
+        };
+        assert_eq!(fs::read(root.join(&old.name))?, *bytes);
+        let result = sync(&mut drive)?;
+        assert_eq!(result["uploaded"], 0);
+        assert_eq!(result["conflicts"], 0);
+        assert_eq!(drive.messages.len(), count * 2 + 1);
+        assert_eq!(drive.messages.last().unwrap().1, *bytes);
+        assert_eq!(drive.messages[current.id as usize - 1].0, current);
+        let history = super::super::cloud::history(
+            &mut SavedVersions(&mut drive),
+            recovered.id,
+            &recovered.unique_id,
+        )?;
+        let versions = history["files"].as_array().unwrap();
+        assert_eq!(versions.len(), 3);
+        assert_eq!(versions[1]["id"], current.id);
+        assert_eq!(versions[2]["id"], old.id);
     }
-    assert_eq!(
-        run(&mut drive, &profile, 41, 0, &root, 100)?["uploaded"],
-        20
-    );
-    for i in 0..20 {
-        fs::write(root.join(format!("{i}.txt")), b"changed content")?;
-    }
-    assert!(run(&mut drive, &profile, 41, 0, &root, 100).is_err());
-    assert_eq!(drive.messages.len(), 20);
-    let result = run_progress(
-        &mut drive,
-        &profile,
-        41,
-        0,
-        &root,
-        Policy {
-            resend: None,
-            receive: true,
-            snapshot: None,
-            rules: &Rules::SYNC,
-            retry: None,
-            limit: 100,
-            repair: true,
-            approval: None,
-            imports: None,
-        },
-        &mut |_| Ok(()),
-    )?;
-    assert_eq!(result["uploaded"], 20);
     Ok(())
 }
 
@@ -1850,11 +1893,22 @@ impl super::super::cloud::Drive for SavedVersions<'_> {
     fn info(&mut self, id: i64) -> Result<DriveFile> {
         Ok(self.0.messages[(id - 1) as usize].0.clone())
     }
-    fn fetch(&mut self, _: &DriveFile, _: &Path, _: bool) -> Result<blake3::Hash> {
-        unreachable!("history downloaded a file")
+    fn fetch(&mut self, file: &DriveFile, dest: &Path, _: bool) -> Result<blake3::Hash> {
+        self.0.download(file, dest)
     }
-    fn send(&mut self, _: &Path, _: &str, _: &mut dyn FnMut() -> Result<()>) -> Result<DriveFile> {
-        unreachable!("history sent a file")
+    fn send(
+        &mut self,
+        path: &Path,
+        caption: &str,
+        checkpoint: &mut dyn FnMut() -> Result<()>,
+    ) -> Result<DriveFile> {
+        checkpoint()?;
+        let (_, tree) = caption.split_once('\n').unwrap();
+        self.0
+            .add(tree.split_once('/').unwrap().1, &fs::read(path)?);
+        let (sent, _) = self.0.messages.last_mut().unwrap();
+        sent.caption = caption.into();
+        Ok(sent.clone())
     }
 }
 
@@ -2727,7 +2781,7 @@ fn retry_after_crash_mid_batch_does_not_duplicate_prior_documents() -> Result<()
 
 #[test]
 #[cfg(windows)]
-fn a_large_shadow_batch_waits_for_live_bytes_without_a_false_bulk_alarm() -> Result<()> {
+fn a_large_shadow_batch_waits_for_live_bytes_and_versions_only_changes() -> Result<()> {
     for changed in [0, 20] {
         let (_temp, profile, root) = folder()?;
         let mut drive = Fake::default();
@@ -2757,13 +2811,10 @@ fn a_large_shadow_batch_waits_for_live_bytes_without_a_false_bulk_alarm() -> Res
         for name in names.iter().take(changed) {
             fs::write(root.join(name), b"other")?;
         }
-        let complete = run(&mut drive, &profile, 41, 0, &root, 100);
-        if changed == 0 {
-            assert_eq!(complete?["uploaded"], 0);
-        } else {
-            assert!(complete.unwrap_err().to_string().contains("20"));
-        }
-        assert_eq!(drive.messages.len(), 24);
+        let complete = run(&mut drive, &profile, 41, 0, &root, 100)?;
+        assert_eq!(complete["uploaded"], changed);
+        assert_eq!(drive.messages.len(), 24 + changed);
+        assert_eq!(run(&mut drive, &profile, 41, 0, &root, 100)?["uploaded"], 0);
     }
     Ok(())
 }
@@ -2958,7 +3009,71 @@ fn empty_root_and_reserved_marker_do_not_leak_or_repeat() -> Result<()> {
 }
 
 #[test]
-fn overdue_audit_keeps_mass_edit_protection_even_when_timestamps_match() -> Result<()> {
+fn watcher_batch_versions_only_changed_paths_even_if_size_and_time_match() -> Result<()> {
+    let (_temp, profile, root) = folder()?;
+    let mut drive = Fake {
+        chat: -7,
+        ..Default::default()
+    };
+    let names: Vec<_> = (0..64).map(|id| format!("{id}.txt")).collect();
+    for name in &names {
+        fs::write(root.join(name), b"before")?;
+    }
+    fs::write(root.join("later.txt"), b"before")?;
+    assert_eq!(
+        run(&mut drive, &profile, 41, -7, &root, 100)?["uploaded"],
+        65
+    );
+    // A watcher notification can also be a metadata-only save. A file
+    // outside this batch will be handled by the next notification.
+    for name in names.iter().take(20) {
+        let path = root.join(name);
+        let stamp = path.metadata()?.modified()?;
+        fs::write(&path, b"edited")?;
+        File::options()
+            .write(true)
+            .open(path)?
+            .set_modified(stamp)?;
+    }
+    fs::write(root.join("later.txt"), b"out of batch")?;
+    for expected in [20, 0] {
+        let result = run_progress(
+            &mut drive,
+            &profile,
+            41,
+            -7,
+            &root,
+            Policy {
+                resend: None,
+                receive: false,
+                rules: &Rules::SYNC,
+                retry: Some(&names),
+                repair: false,
+                approval: None,
+                snapshot: None,
+                imports: None,
+                limit: 100,
+            },
+            &mut |_| Ok(()),
+        )?;
+        assert_eq!(result["uploaded"], expected);
+        assert_eq!(result["conflicts"], 0);
+    }
+    assert_eq!(drive.messages.len(), 85);
+    for (doc, data) in &drive.messages[65..] {
+        assert!(names[..20].contains(&doc.name));
+        assert_eq!(data, b"edited");
+    }
+    assert_eq!(
+        run(&mut drive, &profile, 41, -7, &root, 100)?["uploaded"],
+        1
+    );
+    assert_eq!(drive.messages.last().unwrap().0.name, "later.txt");
+    Ok(())
+}
+
+#[test]
+fn overdue_audit_versions_each_edit_even_when_timestamps_match() -> Result<()> {
     let (_temp, profile, root) = folder()?;
     let mut drive = Fake {
         chat: -7,
@@ -2987,38 +3102,10 @@ fn overdue_audit_keeps_mass_edit_protection_even_when_timestamps_match() -> Resu
             .open(path)?
             .set_modified(stamp)?;
     }
-    let failure = run(&mut drive, &profile, 41, -7, &root, 100).unwrap_err();
-    assert!(failure.to_string().contains("20"));
-    assert_eq!(drive.messages.len(), 20);
-    assert_eq!(Index::load(&path)?.last_audit, 1);
-    let mut pipe = super::super::Pipe {
-        input: &b""[..],
-        output: Vec::new(),
-    };
-    pipe.error(failure)?;
-    let reply: Value = serde_json::from_slice(&pipe.output)?;
-    assert_eq!(reply["stop"], "massEdit");
-    assert_eq!(reply["transient"], false);
-    let confirmed = run_progress(
-        &mut drive,
-        &profile,
-        41,
-        -7,
-        &root,
-        Policy {
-            resend: None,
-            receive: false,
-            snapshot: None,
-            rules: &Rules::SYNC,
-            limit: 100,
-            repair: true,
-            retry: None,
-            approval: None,
-            imports: None,
-        },
-        &mut |_| Ok(()),
-    )?;
+    let confirmed = run(&mut drive, &profile, 41, -7, &root, 100)?;
     assert_eq!(confirmed["uploaded"], 20);
+    assert_eq!(drive.messages.len(), 40);
+    assert!(Index::load(&path)?.last_audit > 1);
     assert_eq!(
         run(&mut drive, &profile, 41, -7, &root, 100)?["uploaded"],
         0
