@@ -57,6 +57,7 @@ public sealed partial class MainWindow
             if(!ok) throw new InvalidOperationException(step);
             App.Record(step);
         }
+        await TrayMenu.CheckMenu();
         var channel=Guid.NewGuid();
         string sandbox=@"Software\NoTFS-Lifetime-"+channel.ToString("N");
         using var owner=new Activation(channel);

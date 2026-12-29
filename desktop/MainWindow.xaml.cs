@@ -1031,14 +1031,7 @@ public sealed partial class MainWindow : Window
             if(_frameBrush!=null && PageRoot.Background is Microsoft.UI.Xaml.Media.SolidColorBrush page &&
                 _frameBrush.Color!=page.Color)
                 throw new InvalidDataException($"Stale resize background in {theme} theme");
-            if (BrandMark.ActualWidth != 32 || BrandMark.ActualHeight != 32 ||
-                BrandFolder.Data == null || BrandArrows.Data == null ||
-                BrandTile.Fill is not Microsoft.UI.Xaml.Media.SolidColorBrush tile ||
-                BrandFolder.Stroke is not Microsoft.UI.Xaml.Media.SolidColorBrush glyph ||
-                BrandArrows.Stroke is not Microsoft.UI.Xaml.Media.SolidColorBrush arrows ||
-                glyph.Color != Microsoft.UI.Colors.White || arrows.Color != Microsoft.UI.Colors.White)
-                throw new InvalidDataException($"Invalid title bar icon in {theme} theme");
-            App.Record($"Title bar icon {theme}: {tile.Color} / {glyph.Color}");
+            BrandMark.CheckAppearance(theme,32);
             for (int language=0; language<Locale.Codes.Length; language++)
             {
                 LanguagePicker.SelectedIndex=language;

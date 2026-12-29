@@ -164,6 +164,7 @@ public sealed partial class MainWindow
         LoginNetwork.Text=Network;
         LoginNetwork.Visibility=VisibleIf(Test);
         if (_session != null || App.Preview || App.Smoke) { RebuildPicker(); UpdateAccount(); Filter(); }
+        RefreshTray();
         if (failed) Notify(T("Не удалось сохранить язык."),InfoBarSeverity.Warning);
     }
 }
