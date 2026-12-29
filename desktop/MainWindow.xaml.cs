@@ -1028,6 +1028,9 @@ public sealed partial class MainWindow : Window
         {
             PageRoot.RequestedTheme=theme;
             PageRoot.UpdateLayout();
+            if(_frameBrush!=null && PageRoot.Background is Microsoft.UI.Xaml.Media.SolidColorBrush page &&
+                _frameBrush.Color!=page.Color)
+                throw new InvalidDataException($"Stale resize background in {theme} theme");
             if (BrandMark.ActualWidth != 32 || BrandMark.ActualHeight != 32 ||
                 BrandFolder.Data == null || BrandArrows.Data == null ||
                 BrandTile.Fill is not Microsoft.UI.Xaml.Media.SolidColorBrush tile ||
@@ -1057,6 +1060,7 @@ public sealed partial class MainWindow : Window
         await CheckHistoryNavigation();
         await RestoreDialog.ExerciseAsync(this);
         StartPreview();
+        await CheckOpenPaneResize();
         PrepareTargets(TargetPicker,EventArgs.Empty);
         TargetSearch.Text="  STUDIO ";
         ShowMatchingTargets();
@@ -1083,7 +1087,7 @@ public sealed partial class MainWindow : Window
         Filter();
         Files.SelectedIndex = 0;
         PageRoot.UpdateLayout();
-        await WaitForInlinePane();
+        await WaitForPane(overlay:false);
         CheckAxes();
         await CheckAdaptiveLayout();
         CheckBackupActions();

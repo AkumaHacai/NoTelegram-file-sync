@@ -72,6 +72,8 @@ public sealed partial class MainWindow
                 if(client.Width>=MinimumWidth && client.Height>=MinimumHeight) normal=client;
             }
         };
+        // WinUI can dismiss the old overlay after it has already become the inline sidebar.
+        Workspace.PaneClosing+=(_,args)=>{ if(!_compact) args.Cancel=true; };
         PageRoot.SizeChanged+=(_,e)=>
         {
             double width=e.NewSize.Width, height=e.NewSize.Height;
@@ -90,7 +92,7 @@ public sealed partial class MainWindow
         };
     }
 
-    private void ArrangeWorkspace(double width,double height)
+    private void ArrangeWelcome(double width,double height)
     {
         bool shortWindow=height<475;
         Artwork.Width=Math.Clamp(width-482,142,shortWindow?164:235);
@@ -102,26 +104,37 @@ public sealed partial class MainWindow
         WelcomeCopy.Spacing=shortWindow ? 8 : 14;
         WelcomeActions.Margin=new Thickness(0,shortWindow ? 6 : 12,0,0);
         WelcomeNotice.Padding=shortWindow ? new Thickness(0,10,0,4) : new Thickness(0,20,0,10);
-        bool compact=Manager.Visibility==Visibility.Visible && (width<920 || height<500);
+    }
+
+    private void ArrangeWorkspace(double width,double height)
+    {
+        bool manager=Manager.Visibility==Visibility.Visible;
+        if(!manager) ArrangeWelcome(width,height);
+        bool compact=manager && (width<920 || height<500);
         double bar=compact ? (height<360?38:44) : 48;
-        PageRoot.RowDefinitions[0].Height=new GridLength(bar);
-        var option=compact ? TitleBarHeightOption.Standard : TitleBarHeightOption.Tall;
-        if(AppWindow.TitleBar.PreferredHeightOption!=option) AppWindow.TitleBar.PreferredHeightOption=option;
-        BrandMark.Width=BrandMark.Height=compact ? (height<360?26:30) : 32;
-        DragArea.Padding=compact ? new Thickness(14,0,8,0) : new Thickness(24,0,8,0);
+        if(PageRoot.RowDefinitions[0].Height.Value!=bar)
+        {
+            PageRoot.RowDefinitions[0].Height=new GridLength(bar);
+            var option=compact ? TitleBarHeightOption.Standard : TitleBarHeightOption.Tall;
+            if(AppWindow.TitleBar.PreferredHeightOption!=option) AppWindow.TitleBar.PreferredHeightOption=option;
+            BrandMark.Width=BrandMark.Height=compact ? (height<360?26:30) : 32;
+            DragArea.Padding=compact ? new Thickness(14,0,8,0) : new Thickness(24,0,8,0);
+        }
         // A collapsed SplitView has no valid content width. Applying an
         // overlay transition there leaves its RTL footer one pane-width
         // away from the list on first show, especially without animations.
-        if(Manager.Visibility!=Visibility.Visible) return;
+        if(!manager) return;
         bool changed=_compact!=compact;
         double rowHeight=compact ? (height<360?32:36) : 40;
-        bool resizeRows=changed || rowHeight!=_fileRowHeight;
+        bool resizeRows=rowHeight!=_fileRowHeight;
         _fileRowHeight=rowHeight;
         _compact=compact;
         if(changed)
         {
             bool find=Search.FocusState!=FocusState.Unfocused || Search.Text.Length>0;
             Workspace.DisplayMode=compact ? SplitViewDisplayMode.Overlay : SplitViewDisplayMode.Inline;
+            // Snap the pane and content together on resize. Manual overlay toggles still animate.
+            VisualStateManager.GoToState(Workspace,compact ? "Closed" : "OpenInlineLeft",false);
             Workspace.IsPaneOpen=!compact;
             ChatToggle.Visibility=VisibleIf(compact);
             TargetGlyph.Visibility=VisibleIf(!compact);
@@ -155,14 +168,9 @@ public sealed partial class MainWindow
             SetQueueLayout(_queueCount>0);
             ShowFolderHint();
         }
-        // A height-only resize can switch density without a row's width changing.
-        if(resizeRows)
-        {
-            ArrangeFileColumns(ColumnNames);
-            if(Files.ItemsPanelRoot is {} panel)
-                foreach(var child in panel.Children.OfType<ListViewItem>())
-                    if(child.ContentTemplateRoot is Grid row) ArrangeFileColumns(row);
-        }
+        // A mode change also resizes the header. Let it report the final width
+        // before configuring rows. Density alone can change without resizing it.
+        else if(resizeRows) RefreshColumns();
         // Keep the command area reachable on short displays. Only the chat
         // list scrolls when the pane is tall enough.
         Sidebar.Height=Math.Max(390,height-bar-Manager.Padding.Top-Manager.Padding.Bottom);
@@ -205,18 +213,34 @@ public sealed partial class MainWindow
         return $"({label})";
     }
 
-    private void FileGridChanged(object sender,SizeChangedEventArgs args)=>ArrangeFileColumns((Grid)sender);
+    private void FileGridChanged(object sender,SizeChangedEventArgs args)
+    {
+        double width=args.NewSize.Width-ColumnNames.Padding.Left-ColumnNames.Padding.Right;
+        var date=VisibleIf(width>=(_compact?756:620));
+        if(args.NewSize.Height==args.PreviousSize.Height && DateHeading.Visibility==date) return;
+        DateHeading.Visibility=date;
+        RefreshColumns();
+    }
+
+    private void RefreshColumns()
+    {
+        ArrangeFileColumns(ColumnNames);
+        if(Files.ItemsPanelRoot is {} panel)
+            foreach(var child in panel.Children.OfType<ListViewItem>())
+                if(child.ContentTemplateRoot is Grid row) ArrangeFileColumns(row);
+    }
+
+    private void FileRowLoading(FrameworkElement sender,object args)=>ArrangeFileColumns((Grid)sender);
 
     private void ArrangeFileColumns(Grid grid)
     {
-        bool date=grid.ActualWidth-grid.Padding.Left-grid.Padding.Right>=(_compact?756:620);
+        bool date=DateHeading.Visibility==Visibility.Visible;
         grid.ColumnDefinitions[1].Width=new GridLength(_compact?60:140);
         grid.ColumnDefinitions[2].Width=new GridLength(date ? 150 : 0);
         grid.ColumnDefinitions[3].Width=new GridLength(_compact?84:90);
         grid.ColumnSpacing=_compact?8:12;
-        var label=grid==ColumnNames ? DateHeading : (TextBlock)grid.FindName("RowDate");
-        label.Visibility=VisibleIf(date);
         if(grid==ColumnNames) return;
+        ((TextBlock)grid.FindName("RowDate")).Visibility=VisibleIf(date);
         grid.MinHeight=_fileRowHeight;
         ((TextBlock)grid.FindName("RowStatus")).Visibility=VisibleIf(!_compact);
         ((FontIcon)grid.FindName("RowStatusIcon")).Visibility=VisibleIf(_compact);

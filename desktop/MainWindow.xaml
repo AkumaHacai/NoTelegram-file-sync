@@ -547,6 +547,12 @@
                     <ListView Grid.Row="3" x:Name="Files" Margin="8,4,8,0" SelectionMode="Single" SelectionChanged="SelectionChanged"
                               DoubleTapped="DoubleClickFile" KeyDown="FileKey" PreviewKeyDown="SelectionKey" AutomationProperties.Name="Документы чата"
                               ScrollViewer.HorizontalScrollMode="Disabled" ScrollViewer.HorizontalScrollBarVisibility="Disabled">
+                        <!-- Extra cached rows are measured again on every change in window width. -->
+                        <ListView.ItemsPanel>
+                            <ItemsPanelTemplate>
+                                <ItemsStackPanel CacheLength="0.5"/>
+                            </ItemsPanelTemplate>
+                        </ListView.ItemsPanel>
                         <ListView.ItemContainerTransitions>
                             <TransitionCollection/>
                         </ListView.ItemContainerTransitions>
@@ -559,7 +565,7 @@
                         </ListView.ItemContainerStyle>
                         <ListView.ItemTemplate>
                             <DataTemplate x:DataType="local:DriveFile">
-                                <Grid x:Name="FileRow" SizeChanged="FileGridChanged" ColumnDefinitions="*,140,150,90" MinHeight="40" ColumnSpacing="12"
+                                <Grid x:Name="FileRow" Loading="FileRowLoading" ColumnDefinitions="*,140,150,90" MinHeight="40" ColumnSpacing="12"
                                       Padding="12,0" Background="Transparent" ContextRequested="FileContextRequested">
                                     <Grid ColumnDefinitions="20,*" ColumnSpacing="10">
                                         <FontIcon Glyph="{x:Bind local:FileArtwork.Document(Name, IsBackup)}" Foreground="{ThemeResource SubtleBrush}" FontSize="18"/>

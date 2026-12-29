@@ -1768,6 +1768,7 @@ public sealed partial class MainWindow
             throw new InvalidDataException($"Lost visible item {anchor}, index {panel.FirstVisibleIndex}");
         if(selected==null || Selected?.Id!=selected || Files.Items.Count!=49 || FileCount.Text!=T("Всего {0}",49))
             throw new InvalidDataException("Reload lost the second page, count or selection");
+        CheckRecycledFileRows();
         PresentPage(original,false,"").GetAwaiter().GetResult();
         Files.SelectedIndex=-1;
         PageRoot.UpdateLayout();

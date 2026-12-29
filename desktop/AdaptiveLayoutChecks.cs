@@ -62,6 +62,17 @@ public sealed partial class MainWindow
         }
     }
 
+    // Measure the first layout pass. Waiting for the inline pane to settle hid
+    // a one-pane-wide gap at the right edge during a drag.
+    private void CheckWorkspaceEdges()
+    {
+        var card=BoundsOf(FileCard);
+        double left=Manager.Padding.Left+(_compact ? 0 : Workspace.OpenPaneLength);
+        if(Math.Abs(card.Left-left)>1.1 || Math.Abs(card.Right-Manager.ActualWidth+Manager.Padding.Right)>1.1 ||
+           !_compact && Math.Abs(BoundsOf(Sidebar).Left-Manager.Padding.Left)>1.1)
+            throw new InvalidDataException($"Workspace lagged resize {PageRoot.Language} {PageRoot.ActualWidth}x{PageRoot.ActualHeight}: expected {left} to {Manager.ActualWidth-Manager.Padding.Right}, got {card}");
+    }
+
     private async Task CheckAdaptiveLayout()
     {
         App.Record($"Workspace {PageRoot.ActualWidth} x {PageRoot.ActualHeight}, client {AppWindow.ClientSize.Width} x {AppWindow.ClientSize.Height}, frame {AppWindow.Size.Width} x {AppWindow.Size.Height}");
@@ -112,6 +123,7 @@ public sealed partial class MainWindow
             PageRoot.Width=w;
             PageRoot.Height=h;
             PageRoot.UpdateLayout();
+            CheckWorkspaceEdges();
             void Require(bool good,string reason)
             {
                 if(!good) throw new InvalidDataException($"{w}x{h} {PageRoot.Language}: {reason}");
@@ -229,12 +241,17 @@ public sealed partial class MainWindow
             CheckFullRows(6);
             At(880,650,true);
             At(920,500,false);
+            At(919,500,true);
+            At(920,500,false);
+            At(920,499,true);
+            At(920,500,false);
             At(1366,390,true);
             FocusSearch();
             Search.Text="WWW";
             PageRoot.Width=1000;
             PageRoot.Height=675;
             PageRoot.UpdateLayout();
+            CheckWorkspaceEdges();
             if(Search.Text!="WWW" || Search.Visibility!=Visibility.Visible || Selected!=selected || _destination!=target)
                 throw new InvalidDataException("Resize discarded an active file search");
             Search.Text="";
@@ -248,12 +265,90 @@ public sealed partial class MainWindow
             PageRoot.ClearValue(FrameworkElement.HeightProperty);
             PageRoot.UpdateLayout();
         }
-        await WaitForInlinePane();
+        await WaitForPane(overlay:false);
     }
 
-    private async Task WaitForInlinePane()
+    private void CheckRecycledFileRows()
     {
-        // SplitView moves its pane on the compositor after the measure pass.
+        var selected=Selected;
+        void At(int width,int height,int index,bool date,bool compact,double rowHeight)
+        {
+            PageRoot.Width=width;
+            PageRoot.Height=height;
+            PageRoot.UpdateLayout();
+            CheckWorkspaceEdges();
+            Files.ScrollIntoView(Files.Items[index],ScrollIntoViewAlignment.Leading);
+            PageRoot.UpdateLayout();
+            if(selected==null || Selected!=selected || _compact!=compact ||
+               Files.ContainerFromIndex(index) is not ListViewItem {ContentTemplateRoot: Grid row} ||
+               row.MinHeight!=rowHeight || DateHeading.Visibility!=VisibleIf(date) ||
+               ((TextBlock)row.FindName("RowDate")).Visibility!=DateHeading.Visibility ||
+               ((TextBlock)row.FindName("RowStatus")).Visibility!=VisibleIf(!compact) ||
+               ((FontIcon)row.FindName("RowStatusIcon")).Visibility!=VisibleIf(compact) ||
+               Math.Abs(BoundsOf(SizeHeading).Right-BoundsOf((TextBlock)row.FindName("RowSize")).Right)>1.1)
+                throw new InvalidDataException($"Stale recycled row {index} after resize to {width}x{height} in {PageRoot.Language}");
+        }
+        try
+        {
+            At(736,386,0,false,true,36);
+            At(880,386,42,true,true,36);
+            At(736,386,12,false,true,36);
+            At(880,386,31,true,true,36);
+            At(880,350,2,true,true,32);
+            At(1120,650,40,true,false,40);
+        }
+        finally
+        {
+            PageRoot.ClearValue(FrameworkElement.WidthProperty);
+            PageRoot.ClearValue(FrameworkElement.HeightProperty);
+            PageRoot.UpdateLayout();
+        }
+    }
+
+    private void LoadResizeSample()
+    {
+        _files.Clear();
+        for(int i=1;i<=50;i++)
+        {
+            string name=$"Project-{i:D2}.pdf";
+            _files.Add(new DriveFile(i,name,1234567*i,1797174400-2400*i){Tree=$"Projects/Documents/{name}"});
+        }
+        _next=50;
+        Filter();
+    }
+
+    private async Task CheckOpenPaneResize()
+    {
+        // A real window resize also schedules light-dismiss for an open overlay.
+        // Changing only PageRoot.Width does not exercise that path.
+        var size=AppWindow.Size;
+        LoadResizeSample();
+        try
+        {
+            double scale=PageRoot.XamlRoot.RasterizationScale;
+            AppWindow.Resize(new(size.Width-(int)Math.Round((PageRoot.ActualWidth-736)*scale),size.Height));
+            using var timeout=new CancellationTokenSource(TimeSpan.FromSeconds(3));
+            while(!_compact || Workspace.IsPaneOpen) await Task.Delay(20,timeout.Token);
+            ToggleChats(ChatToggle,null!);
+            await WaitForPane(overlay:true);
+            // The cache fills over several frames after a jump. Sample it only
+            // once the pane is open, allowing for partially visible rows.
+            var panel=(ItemsStackPanel)Files.ItemsPanelRoot;
+            int visible=panel.LastVisibleIndex-panel.FirstVisibleIndex+1;
+            int cached=panel.LastCacheIndex-panel.FirstCacheIndex+1;
+            if(visible<1 || cached>visible*2+2)
+                throw new InvalidDataException($"Resize cached {cached} rows for a {visible}-row viewport");
+            App.Record($"Resize viewport {visible}, cached {cached} of {Files.Items.Count}");
+        }
+        finally { AppWindow.Resize(size); }
+        await WaitForPane(overlay:false);
+        CheckWorkspaceEdges();
+        App.Record("Open chat pane survived a native window resize");
+    }
+
+    private async Task WaitForPane(bool overlay)
+    {
+        // Include compositor updates and any pending light-dismiss after the resize.
         var elapsed=System.Diagnostics.Stopwatch.StartNew();
         int settled=0;
         while(settled<3)
@@ -261,8 +356,10 @@ public sealed partial class MainWindow
             await Task.Delay(20);
             if(elapsed.ElapsedMilliseconds>=2500)
                 throw new InvalidDataException($"Chat panel did not settle on {PageRoot.Language}: {Workspace.DisplayMode}, open={Workspace.IsPaneOpen}, {BoundsOf(Sidebar)}, {BoundsOf(FileCard)}");
-            settled=Math.Abs(BoundsOf(Sidebar).Left-Manager.Padding.Left)<1 &&
-                Math.Abs(BoundsOf(FileCard).Left-Manager.Padding.Left-Workspace.OpenPaneLength)<1 ? settled+1 : 0;
+            double contentLeft=Manager.Padding.Left+(overlay ? 0 : Workspace.OpenPaneLength);
+            settled=_compact==overlay && Workspace.IsPaneOpen &&
+                Math.Abs(BoundsOf(Sidebar).Left-Manager.Padding.Left)<1 &&
+                Math.Abs(BoundsOf(FileCard).Left-contentLeft)<1 ? settled+1 : 0;
         }
     }
 }
