@@ -11,6 +11,11 @@ struct Fake {
     rival_on_send: bool,
     // Another device publishes this path when the chat has this many messages.
     rival: Option<(usize, String)>,
+    traffic: usize,
+    history_reads: usize,
+    interrupt_history: Option<usize>,
+    stale_history: Option<usize>,
+    stuck_history: bool,
     messages: Vec<(DriveFile, Vec<u8>)>,
     chat: i64,
     pages: usize,
@@ -48,6 +53,39 @@ impl Fake {
 }
 
 impl Drive for Fake {
+    fn history(&mut self, chat: i64, before: Option<i64>) -> Result<DrivePage> {
+        assert_eq!(chat, self.chat);
+        self.recent_reads += usize::from(before.is_none());
+        self.history_reads += 1;
+        if self.interrupt_history == Some(self.history_reads) {
+            anyhow::bail!(tfs_telegram::transfer::Cancelled);
+        }
+        if self.stale_history == Some(self.history_reads) {
+            return Ok(DrivePage {
+                files: Vec::new(),
+                next: None,
+            });
+        }
+        let mut next = None;
+        let mut files = Vec::new();
+        for (file, _) in self
+            .messages
+            .iter()
+            .rev()
+            .filter(|(file, _)| before.is_none_or(|id| file.id < id))
+            .take(50)
+        {
+            next = Some(file.id);
+            if file.mine && file.caption != "#TFSPart1" {
+                files.push(file.clone());
+            }
+        }
+        if self.stuck_history {
+            next = before.or(next);
+        }
+        Ok(DrivePage { files, next })
+    }
+
     fn recent(&mut self) -> Result<Vec<DriveFile>> {
         self.recent_reads += 1;
         Ok(if self.rival_on_send {
@@ -138,6 +176,12 @@ impl Drive for Fake {
             && at == self.messages.len()
         {
             self.add(&path, b"concurrent edit");
+            for i in 0..self.traffic {
+                self.add("part", b"unrelated");
+                let noise = &mut self.messages.last_mut().unwrap().0;
+                noise.mine = i % 2 == 0;
+                noise.caption = "#TFSPart1".into();
+            }
         }
         self.add(relative, &fs::read(path)?);
         let sent = &mut self.messages.last_mut().unwrap().0;
@@ -1461,6 +1505,146 @@ fn a_large_batch_reports_a_rival_before_it_leaves_recent_history() -> Result<()>
 }
 
 #[test]
+fn rival_check_uses_physical_history_across_busy_and_filtered_pages() -> Result<()> {
+    for (chat, traffic, contested) in [
+        (-7, 0, 0),
+        (-7, 9, 0),
+        (-7, 10, 0),
+        (-7, 11, 0),
+        (-7, 161, 0),
+        (-7, 161, 64),
+        (0, 161, 0),
+    ] {
+        let (_temp, profile, root) = folder()?;
+        let mut drive = Fake {
+            chat,
+            ..Default::default()
+        };
+        let mut names: Vec<_> = (0..65).map(|i| format!("{i:02}.txt")).collect();
+        names.sort_by_key(|name| key(name));
+        for name in &names {
+            fs::write(root.join(name), b"base")?;
+        }
+        run(&mut drive, &profile, 41, chat, &root, 100)?;
+        for name in &names {
+            fs::write(root.join(name), b"our edit")?;
+        }
+        drive.rival = Some((65, names[contested].clone()));
+        drive.traffic = traffic;
+        drive.history_reads = 0;
+        let result = run(&mut drive, &profile, 41, chat, &root, 100)?;
+        assert_eq!(
+            result["conflicts"], 1,
+            "chat={chat} traffic={traffic} {result}"
+        );
+        let expected = if contested == 0 { 65 } else { 64 };
+        assert_eq!(result["uploaded"], expected);
+        assert_eq!(drive.messages.len(), 66 + traffic + expected);
+        assert_eq!(fs::read(root.join(&names[contested]))?, b"our edit");
+        assert_eq!(
+            run(&mut drive, &profile, 41, chat, &root, 100)?["uploaded"],
+            0
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn interrupted_or_stuck_history_resumes_without_republishing() -> Result<()> {
+    for stuck in [false, true] {
+        let (_temp, profile, root) = folder()?;
+        let mut drive = Fake {
+            chat: -7,
+            ..Default::default()
+        };
+        fs::write(root.join("a"), b"base")?;
+        run(&mut drive, &profile, 41, -7, &root, 100)?;
+        fs::write(root.join("a"), b"our edit")?;
+        drive.traffic = 130;
+        drive.rival = Some((1, "a".into()));
+        drive.history_reads = 0;
+        // The preflight head, then two verification pages.
+        drive.interrupt_history = (!stuck).then_some(3);
+        drive.stuck_history = stuck;
+        assert!(run(&mut drive, &profile, 41, -7, &root, 100).is_err());
+        assert_eq!(drive.history_reads, 3);
+        assert_eq!(drive.messages.len(), 133);
+        drive.stuck_history = false;
+        drive.interrupt_history = None;
+        drive.history_reads = 0;
+        let recovered = run(&mut drive, &profile, 41, -7, &root, 100)?;
+        assert_eq!(recovered["uploaded"], 0);
+        assert_eq!(recovered["conflicts"], 1);
+        assert_eq!(drive.messages.len(), 133);
+        assert_eq!(fs::read(root.join("a"))?, b"our edit");
+        drive.history_reads = 0;
+        let settled = run(&mut drive, &profile, 41, -7, &root, 100)?;
+        assert_eq!(settled["uploaded"], 0);
+        assert_eq!(drive.history_reads, 0);
+    }
+    Ok(())
+}
+
+#[test]
+fn stale_history_mid_batch_leaves_confirmed_files_for_verification_only() -> Result<()> {
+    let (_temp, profile, root) = folder()?;
+    let mut group = Fake {
+        chat: -7,
+        ..Default::default()
+    };
+    for i in 0..65 {
+        fs::write(root.join(format!("{i}.txt")), b"base")?;
+    }
+    run(&mut group, &profile, 41, -7, &root, 100)?;
+    for i in 0..65 {
+        fs::write(root.join(format!("{i}.txt")), b"our edit")?;
+    }
+    let first = (0..65)
+        .map(|i| format!("{i}.txt"))
+        .min_by_key(|name| key(name))
+        .unwrap();
+    group.rival = Some((65, first));
+    group.traffic = 130;
+    group.history_reads = 0;
+    group.stale_history = Some(2);
+    let error = run(&mut group, &profile, 41, -7, &root, 100).unwrap_err();
+    assert!(tfs_telegram::SyncStop::is_transient(&error));
+    assert_eq!(group.messages.len(), 65 + 1 + 130 + RIVAL_CHECK);
+    group.stale_history = None;
+    let recovered = run(&mut group, &profile, 41, -7, &root, 100)?;
+    assert_eq!(recovered["uploaded"], 65 - RIVAL_CHECK);
+    assert_eq!(recovered["conflicts"], 1);
+    assert_eq!(group.messages.len(), 65 + 1 + 130 + 65);
+    Ok(())
+}
+
+#[test]
+fn history_check_does_not_revisit_old_conversation() -> Result<()> {
+    let (_temp, profile, root) = folder()?;
+    let mut group = Fake {
+        chat: -7,
+        ..Default::default()
+    };
+    fs::write(root.join("a"), b"base")?;
+    run(&mut group, &profile, 41, -7, &root, 100)?;
+    for _ in 0..2500 {
+        group.add("other.txt", b"unrelated");
+        group.messages.last_mut().unwrap().0.mine = false;
+    }
+    group.history_reads = 0;
+    fs::write(root.join("a"), b"our edit")?;
+    let result = run(&mut group, &profile, 41, -7, &root, 100)?;
+    assert_eq!(result["uploaded"], 1);
+    assert_eq!(result["conflicts"], 0);
+    assert!(
+        group.history_reads <= 3,
+        "scanned {} pages",
+        group.history_reads
+    );
+    Ok(())
+}
+
+#[test]
 fn a_rate_limit_inside_a_large_batch_leaves_only_the_unsent_files() -> Result<()> {
     let (_temp, profile, root) = folder()?;
     let mut group = Fake {
@@ -1849,6 +2033,7 @@ fn prior_journal_with_pending_media_and_torn_tail_recovers_without_resending() -
     log.save(
         &key(name),
         &Record {
+            review_from: None,
             stamp: None,
             id: 0,
             local: blake3::hash(b"abc").to_string(),

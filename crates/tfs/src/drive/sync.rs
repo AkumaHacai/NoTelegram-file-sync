@@ -44,6 +44,17 @@ const PREFIX: &str = "#TFS1 ";
 pub(super) trait Drive {
     fn group_page(&mut self, before: Option<i64>) -> Result<DrivePage>;
     fn recent(&mut self) -> Result<Vec<DriveFile>>;
+    fn history(&mut self, chat: i64, before: Option<i64>) -> Result<DrivePage> {
+        let mut page = if chat == 0 {
+            self.page(before)
+        } else {
+            self.group_page(before)
+        }?;
+        if before.is_none() {
+            page.files.extend(self.recent()?);
+        }
+        Ok(page)
+    }
     fn missing(&mut self, ids: &[i64]) -> Result<BTreeSet<i64>>;
     fn page(&mut self, before: Option<i64>) -> Result<DrivePage>;
     fn send(
@@ -62,6 +73,21 @@ impl Drive for Session {
     }
     fn recent(&mut self) -> Result<Vec<DriveFile>> {
         self.drive_recent()
+    }
+    fn history(&mut self, chat: i64, before: Option<i64>) -> Result<DrivePage> {
+        ensure!(
+            self.drive_target_id() == chat,
+            "Изменился получатель синхронизации"
+        );
+        // The restoration cursor follows physical messages in the exact topic,
+        // even when a page contains only text, other authors or file parts.
+        let (documents, next) = self.restore_page(chat, before)?;
+        let files = documents
+            .into_iter()
+            .map(|(_, file)| file)
+            .filter(|file| file.mine)
+            .collect();
+        Ok(DrivePage { files, next })
     }
     fn missing(&mut self, ids: &[i64]) -> Result<BTreeSet<i64>> {
         self.drive_missing(ids)
@@ -292,6 +318,9 @@ struct Index {
 
 #[derive(Deserialize, Serialize, PartialEq)]
 struct Record {
+    // A verified send and its unfinished conflict check survive the same crash.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    review_from: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     stamp: Option<(u32, u64, i64)>,
     id: i64,
@@ -941,6 +970,7 @@ fn changes(
     cursor: i64,
     recent: bool,
     local_only: Option<&BTreeMap<String, Local>>,
+    stats: &mut Stats,
 ) -> Result<(i64, BTreeMap<String, Remote>)> {
     let mut changes = BTreeMap::<String, Remote>::new();
     let mut high = cursor;
@@ -951,7 +981,7 @@ fn changes(
         // the search cursor from actual search results.
         high = high.max(page.files.iter().map(|f| f.id).max().unwrap_or(0));
         if recent && before.is_none() {
-            page.files.extend(read_retry(|| drive.recent())?);
+            stats.add_history(drive, 0, &mut page)?;
         }
         for file in page.files {
             if let Some(item) = parse(root, file) {
@@ -1048,6 +1078,7 @@ struct Stats {
     retry_connection: bool,
     unreadable: BTreeSet<String>,
     audited: i64,
+    history_floor: i64,
     exclusions: Option<Vec<Exclusion>>,
     excluded_count: usize,
     unresolved_cloud: bool,
@@ -1072,6 +1103,20 @@ impl Exclusion {
 }
 
 impl Stats {
+    // Keep a physical boundary even if none of these messages are documents.
+    // A busy group can have years of conversation after our previous upload.
+    fn add_history(
+        &mut self,
+        drive: &mut impl Drive,
+        chat: i64,
+        page: &mut DrivePage,
+    ) -> Result<()> {
+        let head = read_retry(|| drive.history(chat, None))?;
+        self.history_floor = head.next.unwrap_or_default();
+        page.files.extend(head.files);
+        Ok(())
+    }
+
     // The UI only receives bounded examples. Hash every path/reason pair so
     // changing the last omitted item is still a new warning. Order is irrelevant.
     fn notice(&mut self, relative: &str, reason: &str) {
@@ -1740,7 +1785,7 @@ fn audit_group(
         ensure!(pages <= 10_000, "Не удалось проверить всю историю чата.");
         let mut page = read_retry(|| drive.group_page(before))?;
         if before.is_none() {
-            page.files.extend(read_retry(|| drive.recent())?);
+            stats.add_history(drive, chat, &mut page)?;
         }
         for file in page.files {
             if file.chat_id != chat || !file.mine || file.id <= 0 {
@@ -1839,38 +1884,87 @@ fn retry_ticket(
     .to_string())
 }
 
-// The recent history covers 50 messages. Check it during a large batch, before
-// another device's version scrolls past. Never send over a version seen here.
+// Inspect edits during a batch so that a rival for a waiting file can still
+// stop the send. This interval is independent of the Telegram history page size.
 const RIVAL_CHECK: usize = 40;
 
-fn find_rivals(
-    drive: &mut impl Drive,
-    (label, chat): (&str, i64),
-    waiting: &BTreeSet<String>,
-    remote: &mut BTreeMap<String, Remote>,
-    published: &mut BTreeMap<String, (i64, i64)>,
-    stats: &mut Stats,
-    mut imports: Option<&mut BTreeMap<String, i64>>,
-) -> Result<()> {
-    for file in read_retry(|| drive.recent())? {
-        let Some(item) = parse_in(label, chat, file) else {
-            continue;
-        };
-        let id = key(&item.relative);
-        if let Some(&(base, sent)) = published.get(&id) {
-            if item.file.id > base && item.file.id != sent {
-                published.remove(&id);
-                stats.conflict(&id);
-                if let Some(batch) = imports.as_deref_mut() {
-                    batch.remove(&item.relative);
+struct Rivals {
+    since: i64,
+    waiting: BTreeSet<String>,
+    published: BTreeMap<String, (i64, i64)>,
+    unseen: BTreeSet<i64>,
+}
+
+impl Rivals {
+    fn track(&mut self, id: &str, from: i64, sent: i64) {
+        self.published.insert(id.to_owned(), (from, sent));
+        self.unseen.insert(sent);
+    }
+
+    fn check(
+        &mut self,
+        drive: &mut impl Drive,
+        (label, chat): (&str, i64),
+        remote: &mut BTreeMap<String, Remote>,
+        stats: &mut Stats,
+        mut imports: Option<&mut BTreeMap<String, i64>>,
+    ) -> Result<()> {
+        let mut before = None;
+        let mut high = self.since;
+        for _ in 0..10_000 {
+            tfs_telegram::transfer::check()?;
+            let page = read_retry(|| drive.history(chat, before))?;
+            for file in page.files {
+                if file.chat_id != chat || !file.mine || file.id <= self.since {
+                    continue;
+                }
+                high = high.max(file.id);
+                self.unseen.remove(&file.id);
+                let Some(item) = parse_in(label, chat, file) else {
+                    continue;
+                };
+                let id = key(&item.relative);
+                if let Some(&(base, sent)) = self.published.get(&id) {
+                    if item.file.id > base && item.file.id != sent {
+                        self.published.remove(&id);
+                        self.waiting.remove(&id);
+                        stats.conflict(&id);
+                        stats.collisions.insert(id);
+                        if let Some(batch) = imports.as_deref_mut() {
+                            batch.remove(&item.relative);
+                        }
+                    }
+                } else if self.waiting.contains(&id)
+                    && remote.get(&id).is_none_or(|r| r.file.id < item.file.id)
+                {
+                    remote.insert(id, item);
                 }
             }
-        } else if waiting.contains(&id) && remote.get(&id).is_none_or(|r| r.file.id < item.file.id)
-        {
-            remote.insert(id, item);
+            if let Some(next) = page.next {
+                ensure!(
+                    next > 0 && before.is_none_or(|old| next < old),
+                    "Повтор страницы Telegram"
+                );
+                if next > self.since {
+                    before = Some(next);
+                    continue;
+                }
+            }
+            // A short or empty page is not proof of completion if a confirmed
+            // message still exists but was missing from this history walk.
+            if !self.unseen.is_empty() {
+                let ids: Vec<_> = self.unseen.iter().copied().collect();
+                ensure!(
+                    read_retry(|| drive.missing(&ids))? == self.unseen,
+                    tfs_telegram::SyncStop::cold_chat()
+                );
+                self.unseen.clear();
+            }
+            self.since = high;
+            return Ok(());
         }
+        anyhow::bail!("Не удалось проверить всю историю чата.")
     }
-    Ok(())
 }
 
 fn run_progress(
@@ -2108,8 +2202,9 @@ fn run_progress(
             drive,
             label,
             if full { 0 } else { index.cursor },
-            full,
+            full || oldest_edit.is_some(),
             (!receive).then_some(&local),
+            &mut stats,
         )?
     } else {
         let tagged = if full || oldest_edit.is_some() {
@@ -2165,24 +2260,53 @@ fn run_progress(
     let mut revisit = Vec::new();
     let mut deferred = Vec::new();
     let mut buffer = Vec::new();
-    let mut published = BTreeMap::new();
-    let mut waiting: BTreeSet<_> = local.keys().cloned().collect();
+    // Keep this boundary separate from the search watermark. Search can lag
+    // confirmed deliveries, and advancing it here could skip incoming files.
+    let mut rivals = Rivals {
+        since: cursor
+            .max(stats.history_floor)
+            .max(index.records.values().map(|r| r.id).max().unwrap_or(0)),
+        waiting: local.keys().cloned().collect(),
+        published: BTreeMap::new(),
+        unseen: BTreeSet::new(),
+    };
+    for (id, record) in &mut index.records {
+        if let Some(from) = record.review_from.take() {
+            ensure!(
+                from > 0 && from < record.id,
+                "Недопустимый индекс синхронизации"
+            );
+            rivals.since = rivals.since.min(from);
+            rivals.track(id, from, record.id);
+            dirty = true;
+        }
+    }
+    if !rivals.published.is_empty() {
+        // A previous run verified delivery but didn't finish reading history.
+        // Leave the disk checkpoints intact until the whole pass commits.
+        rivals.check(
+            drive,
+            (label, chat),
+            &mut remote,
+            &mut stats,
+            imports.as_deref_mut(),
+        )?;
+        rivals.published.clear();
+    }
     let mut unchecked = 0;
     for (id, item) in local {
         tfs_telegram::transfer::check()?;
         if unchecked == RIVAL_CHECK {
             unchecked = 0;
-            find_rivals(
+            rivals.check(
                 drive,
                 (label, chat),
-                &waiting,
                 &mut remote,
-                &mut published,
                 &mut stats,
                 imports.as_deref_mut(),
             )?;
         }
-        waiting.remove(&id);
+        rivals.waiting.remove(&id);
         let incoming = remote.remove(&id);
         if stats.collisions.contains(&id) {
             continue;
@@ -2411,6 +2535,7 @@ fn run_progress(
                         "Переполнен индекс синхронизации"
                     );
                     let pending = Record {
+                        review_from: None,
                         stamp: None,
                         id: 0,
                         remote: String::new(),
@@ -2427,6 +2552,7 @@ fn run_progress(
             }
         }
         let mut record = Record {
+            review_from: None,
             stamp: capture.stamp,
             id: newer
                 .as_ref()
@@ -2510,7 +2636,10 @@ fn run_progress(
             record.id = sent.id;
             record.remote.clone_from(&record.local);
             if base_id > 0 {
-                published.insert(id.clone(), (base_id, sent.id));
+                let from = rivals.since.max(base_id);
+                ensure!(sent.id > from, "Проверьте отправленный документ");
+                record.review_from = Some(from);
+                rivals.track(&id, from, sent.id);
             }
         } else if record.remote != record.local {
             stats.conflict(&id);
@@ -2560,16 +2689,15 @@ fn run_progress(
         chat == 0 || remote.is_empty(),
         "Группа доступна только для отправки"
     );
-    if !stats.retry_connection && !published.is_empty() {
-        find_rivals(
-            drive,
-            (label, chat),
-            &waiting,
-            &mut remote,
-            &mut published,
-            &mut stats,
-            imports,
-        )?;
+    if !stats.retry_connection {
+        if !rivals.published.is_empty() {
+            rivals.check(drive, (label, chat), &mut remote, &mut stats, imports)?;
+        }
+        if stats.uploaded > 0 {
+            for record in index.records.values_mut() {
+                record.review_from = None;
+            }
+        }
     }
     // No implicit downloads from a manual repair, a delayed send or a stale approval.
     if !receive {
@@ -2646,6 +2774,7 @@ fn run_progress(
                 continue;
             }
             let record = Record {
+                review_from: None,
                 stamp: None,
                 id: item.file.id,
                 local: item.hash.clone(),
@@ -2687,6 +2816,7 @@ fn run_progress(
             }
         };
         let record = Record {
+            review_from: None,
             stamp: files::guard(&parent.join(&item.file.name))
                 .ok()
                 .and_then(|f| staging::stamp(&f)),

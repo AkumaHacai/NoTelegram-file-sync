@@ -212,7 +212,8 @@ impl SyncStop {
             refused: false,
         }
     }
-    pub(crate) fn cold_chat() -> Self {
+    /// History can temporarily lag a message that Telegram already confirmed.
+    pub fn cold_chat() -> Self {
         Self {
             transient: true,
             ..Self::destination("Telegram ещё не загрузил чат.")
