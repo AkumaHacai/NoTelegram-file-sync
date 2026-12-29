@@ -2,8 +2,12 @@
 
 ## Unreleased
 
-- Folder sync and cloud mode upload large batches of edits automatically. Each changed document keeps its previous versions in Telegram. A folder paused by a previous release still needs one confirmation.
-- The tray and chat list flag unconfirmed cloud uploads even while another chat is open. Open the affected chat to check delivery before approving any retry.
+- Folder sync and cloud mode upload large batches of edits automatically. Each changed document keeps its previous versions in Telegram. A folder paused by a previous release still needs one confirmation. Clearing the job history, a missing chat or a failed save does not remove that pause.
+- The tray and chat list flag unconfirmed cloud edits and new files even while another chat is open. Open the affected chat to check delivery before approving any retry. The mark clears if the file is deleted.
+- A Telegram rate limit no longer disconnects a synced folder. NoTFS keeps the remaining edits and checks the folder again later. Cloud mode stops sending edits and new files at a limit or an outage and waits longer after each failure.
+- If the first copy of an approved resend arrives late, it stays in the version history and does not replace the current version on this computer. Later edits and restores of that file continue.
+- Turning off cloud mode waits for the current file instead of the whole batch. An interrupted version restore finishes at the next check. Frequent autosaves delay a cloud version by up to five minutes.
+- Large sync batches report a version from another device even after more than 50 newer messages.
 
 ## 0.9.2 for Windows 11
 

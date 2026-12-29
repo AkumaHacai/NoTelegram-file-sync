@@ -408,7 +408,7 @@ fn private_download_version_upload_and_history_survive_reopening() -> Result<()>
     assert!(!path.exists());
     drop(ws);
     let mut ws = Workspace::default();
-    let latest = list(&mut drive, None)?;
+    let latest = list(&mut drive, profile, None)?;
     assert_eq!(latest["files"][0], result["file"]);
     assert_eq!(latest["files"][1]["parent"], 0);
     let download = ws.get(&mut drive, profile, sent.id, &sent.unique_id, true)?;
@@ -486,7 +486,7 @@ fn rejects_stale_identity_foreign_chat_protected_names_and_undeclared_paths() ->
     ] {
         drive.files[0].0 = bad;
         assert!(
-            list(&mut drive, None)?["files"]
+            list(&mut drive, profile, None)?["files"]
                 .as_array()
                 .unwrap()
                 .is_empty()
@@ -884,6 +884,142 @@ fn explicit_cloud_resend_is_bound_to_attempt_and_new_bytes_and_rechecks_delivery
             }
         }
     }
+    Ok(())
+}
+
+#[test]
+fn a_late_duplicate_after_an_approved_resend_stays_in_history() -> Result<()> {
+    // The replaced attempt can hold the same or different bytes and can appear
+    // before or after the approved one. Only our own attempt is excused.
+    for (same, late_id, rival) in [
+        (false, 2, false),
+        (true, 2, false),
+        (false, 4, false),
+        (false, 2, true),
+    ] {
+        let dir = tempfile::tempdir()?;
+        let root = dir.path();
+        let mut drive = fake();
+        drive.fail = true;
+        let mut ws = Workspace::default();
+        let path = stage(&mut ws, &mut drive, root)?;
+        assert!(ws.put(&mut drive, root, 1, "remote-one", &path).is_err());
+        ws.release(&path)?;
+        drive.fail = false;
+        let unrelated = DriveFile {
+            id: 2,
+            name: "other.txt".into(),
+            unique_id: "other".into(),
+            ..original()
+        };
+        drive.files.push((unrelated, b"abc".to_vec()));
+        let mut attempt = |drive: &mut Fake, consent: Option<&str>| -> Result<_> {
+            let path = stage(&mut ws, drive, root)?;
+            if !same {
+                fs::write(&path, b"next revision")?;
+            }
+            let result = ws.submit(drive, root, 1, "remote-one", &path, consent);
+            ws.release(&path)?;
+            result
+        };
+        let (reply, _) = attempt(&mut drive, None)?;
+        let ticket = reply["unconfirmed"].as_str().unwrap().to_owned();
+        let sent = attempt(&mut drive, Some(&ticket))?.1.unwrap();
+        assert_eq!((sent.id, drive.sends), (3, 2));
+
+        let bytes = if rival {
+            b"from laptop"
+        } else {
+            b"new content"
+        };
+        let late = DriveFile {
+            id: late_id,
+            unique_id: "late".into(),
+            size: 11,
+            caption: format!(
+                "{PREFIX}1 1 {} {}",
+                blake3::hash(b"remote-one"),
+                blake3::hash(bytes)
+            ),
+            ..original()
+        };
+        let late = (late, bytes.to_vec());
+        if late_id == 2 {
+            drive.files[1] = late;
+        } else {
+            drive.files.push(late);
+        }
+        drive.indexed = drive.files.len();
+        // Explorer and the file list still offer the approved version.
+        let page = list(&mut drive, root, None)?;
+        let files = page["files"].as_array().unwrap();
+        assert_eq!(files[0]["id"], sent.id);
+        assert_eq!(files.iter().any(|f| f["version"] == "late"), rival);
+        // Reload the replaced attempts from disk, as after a restart.
+        let mut ws = Workspace::default();
+        let value = ws.stage(&mut drive, root, sent.id, &sent.unique_id)?;
+        let path = PathBuf::from(value["path"].as_str().unwrap());
+        fs::write(&path, b"third revision")?;
+        let result = ws.put(&mut drive, root, sent.id, &sent.unique_id, &path);
+        ws.release(&path)?;
+        if rival {
+            assert!(result.is_err(), "another device's version was hidden");
+            assert_eq!(drive.sends, 2);
+            continue;
+        }
+        let third = result?.1;
+        assert_eq!(revision(&third, -7).unwrap().parent, sent.id);
+        assert_eq!(drive.sends, 3);
+        for bytes in [&b"one"[..], b"new content", b"third revision"] {
+            assert!(drive.files.iter().any(|(_, data)| data == bytes));
+        }
+        let versions = history(&mut drive, third.id, &third.unique_id)?;
+        assert_eq!(versions["files"].as_array().unwrap().len(), 4);
+        let Restore::Published(restored) = restore_version(
+            &mut drive,
+            root,
+            (third.id, &third.unique_id),
+            (late_id, "late"),
+            None,
+            false,
+            None,
+        )?
+        else {
+            panic!("expected a receipt")
+        };
+        assert_eq!(revision(&restored, -7).unwrap().parent, third.id);
+        assert_eq!(drive.files.last().unwrap().1, b"new content");
+    }
+    Ok(())
+}
+
+#[test]
+fn both_copies_of_a_lost_and_approved_send_settle_without_a_third() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path();
+    let mut drive = fake();
+    let mut ws = Workspace::default();
+    let mut attempt = |drive: &mut Fake, consent: Option<&str>| -> Result<_> {
+        let path = stage(&mut ws, drive, root)?;
+        let result = ws.submit(drive, root, 1, "remote-one", &path, consent);
+        ws.release(&path)?;
+        result
+    };
+    // Telegram accepts both sends. Neither reply arrives, search lags behind.
+    drive.lose_reply = true;
+    drive.recent = false;
+    assert!(attempt(&mut drive, None).is_err());
+    let (reply, _) = attempt(&mut drive, None)?;
+    let ticket = reply["unconfirmed"].as_str().unwrap().to_owned();
+    assert!(attempt(&mut drive, Some(&ticket)).is_err());
+    assert_eq!((drive.sends, drive.files.len()), (2, 3));
+    drive.lose_reply = false;
+    drive.recent = true;
+    drive.indexed = 3;
+    let (reply, found) = attempt(&mut drive, None)?;
+    assert!(reply["unconfirmed"].is_null());
+    assert_eq!(found.unwrap().id, 3);
+    assert_eq!(drive.sends, 2);
     Ok(())
 }
 

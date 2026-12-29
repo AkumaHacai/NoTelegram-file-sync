@@ -84,9 +84,25 @@ internal sealed partial class CloudFolder
         if(CloudNative.Inspect(pin).Offline) throw new IOException(ChangedDuringReturn);
     }
 
+    internal const string TransferPaused="Передача приостановлена. Продолжите задания или восстановите связь.";
+    private int takeovers;
+    private bool Yielding=>suspended || Volatile.Read(ref takeovers)!=0;
+    // An automatic batch stops after its current file. While the queue is
+    // paused that file cannot finish, so report it instead of waiting.
+    private async Task TakeOver()
+    {
+        Interlocked.Increment(ref takeovers);
+        try
+        {
+            while(!await operations.WaitAsync(250,stop.Token))
+                if(suspended) throw new InvalidOperationException(TransferPaused);
+        }
+        finally { Interlocked.Decrement(ref takeovers); }
+    }
+
     internal async Task<ReturnPlan> PreviewReturn()
     {
-        await operations.WaitAsync(stop.Token);
+        await TakeOver();
         try { return InspectReturn(); }
         finally { operations.Release(); }
     }
@@ -108,7 +124,7 @@ internal sealed partial class CloudFolder
     // encrypted permission has been removed. Failure leaves the watcher live.
     internal async Task ReturnAndPause(ReturnPlan? plan,Action<int,string> progress,Func<Task> commit)
     {
-        await operations.WaitAsync(stop.Token);
+        await TakeOver();
         try
         {
             if(plan!=null)

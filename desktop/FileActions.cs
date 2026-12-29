@@ -46,7 +46,7 @@ public sealed partial class MainWindow
         if(_syncRules.TryGetValue(0,out var rule))
         {
             if(rule.Source!=source || rule.Identity!=identity) throw new InvalidOperationException(ReviewSchedule);
-            await SaveSyncRule(0,rule with {ReceiveSaved=receive});
+            await SaveSyncRule(0,rule with {ReceiveSaved=receive,MassReviewRequired=NeedsMassReview(rule)});
         }
         else
         {

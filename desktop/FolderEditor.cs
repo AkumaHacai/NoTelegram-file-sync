@@ -98,6 +98,8 @@ public sealed partial class MainWindow
         {
             if(id<0) await WarmDirectory(Client);
             await RestoreScheduledFolder(saved);
+            // Other settings cannot stand in for approving an old pause.
+            if(MassPaused(id)) { await ReviewMassEdit(new(item.Target,item.Source,_syncRules.GetValueOrDefault(id))); return; }
         }
         try
         {

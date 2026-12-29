@@ -23,7 +23,7 @@ internal sealed record CloudDoc(long Id,string Name,long Size,long Date,string V
 
 internal record CloudPage(List<CloudDoc> Files,long? Next);
 internal sealed record CloudAddition(string Relative,CloudDoc Doc);
-internal sealed record CloudImports(List<CloudAddition> Files,int Conflicts,string[]? Busy=null,SyncIssue[]? Issues=null);
+internal sealed record CloudImports(List<CloudAddition> Files,int Conflicts,string[]? Busy=null,SyncIssue[]? Issues=null,bool RetryConnection=false);
 internal sealed record CloudWrite(CloudDoc Doc,bool Earlier=false);
 internal sealed class UnconfirmedUpload(ResendChoice choice,CloudDoc? doc=null)
     : InvalidOperationException("Telegram не подтвердил отправку. При повторе NoTFS сначала сверит сообщения.")

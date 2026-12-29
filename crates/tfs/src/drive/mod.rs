@@ -552,7 +552,7 @@ impl Library {
                 let topics = session.drive_topics(chat, read_only)?;
                 Ok(json!({"ok":true,"topics":topics.iter().map(target_row).collect::<Vec<_>>()}))
             }
-            Request::CloudList { before, .. } => cloud::list(session, before),
+            Request::CloudList { before, .. } => cloud::list(session, profile.path(), before),
             Request::History { id, version, .. } => cloud::history(session, id, &version),
             Request::RestoreVersion {
                 id,
@@ -895,7 +895,10 @@ impl Library {
                 }
                 let mut files = Vec::with_capacity(page.files.len());
                 for file in page.files {
-                    if files::validate_name(&file.name).is_ok() {
+                    // A damaged side record must not hide the whole chat.
+                    if files::validate_name(&file.name).is_ok()
+                        && !cloud::replaced(session, profile.path(), &file).unwrap_or(false)
+                    {
                         files.push(listed_file(session, &file));
                         self.seen.insert(file.id, file);
                     }

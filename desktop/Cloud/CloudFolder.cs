@@ -97,13 +97,19 @@ internal sealed partial class CloudFolder : IDisposable
                 var entry=stored;
                 if(stored.Advancing is {} next)
                 {
-                    var name=catalog ? stored.Name : Locate(stored,FindRenamed(entries)) ?? throw new InvalidDataException();
-                    using var parents=new Parents(Root,name);
-                    var state=CloudNative.Inspect(Path.Combine(Root,name));
-                    if(state.Identity==Key(next)) entry=new(stored.Name,next);
-                    else if(state.Identity==Key(stored.Doc)) entry=stored with {Advancing=null};
-                    else throw new InvalidDataException();
-                    migrate=true;
+                    using var parents=Parents.Existing(Root,stored.Name);
+                    var path=Path.Combine(Root,stored.Name);
+                    bool exists=parents!=null && File.Exists(path);
+                    var identity=exists ? CloudNative.Inspect(path).Identity : null;
+                    if(identity==Key(next)) entry=new(stored.Name,next);
+                    else if(catalog)
+                    {
+                        if(exists && identity!=Key(stored.Doc)) throw new InvalidDataException();
+                        entry=stored with {Advancing=null};
+                    }
+                    // Otherwise Scan finishes the switch. A busy, moved or
+                    // missing file must not keep the whole folder offline.
+                    migrate|=entry!=stored;
                 }
                 if(catalog && catalogEntries.TryGetValue(entry.Doc.Id,out var prior))
                 {
@@ -150,6 +156,7 @@ internal sealed partial class CloudFolder : IDisposable
         }
         identities[key]=entry.Doc;
         if(entry.Pending!=null) identities[Key(entry.Pending)]=entry.Pending;
+        if(entry.Advancing!=null) identities[Key(entry.Advancing)]=entry.Advancing;
     }
 
     private string Mirror => manifest+".recovery";
@@ -381,6 +388,31 @@ internal sealed partial class CloudFolder : IDisposable
         needsAttention=false;
         AttentionChanged?.Invoke();
     }
+    // A deleted or renamed document has nothing left to send again. Keep the
+    // warning if the drive is gone or Windows still tracks the moved file.
+    private void ForgetMissing(Dictionary<string,Rename> moves)
+    {
+        if(!Directory.Exists(Root)) return;
+        foreach(var name in delayed.Keys.ToArray())
+            if(!moves.ContainsKey(name) && !File.Exists(Path.Combine(Root,name))) Confirmed(name);
+    }
+
+    // After a limit or an outage automatic passes wait here. A manual check, a
+    // resumed queue or a restored network does not.
+    private long hold;
+    private int holdDelay;
+    private string? stalled;
+    // A limit, lost access or an outage affects every file. If the same file
+    // fails twice in a row, treat it as a local error and try the others.
+    private bool StopsBatch(Exception e,string name)
+    {
+        if(e is not RejectedDriveException && (e is not TemporaryDriveException || stalled==name)) return false;
+        stalled=name;
+        return true;
+    }
+    // Merge quick saves, but an autosave timer cannot postpone a version forever.
+    private readonly Dictionary<string,long> settling=new(StringComparer.OrdinalIgnoreCase);
+    internal static bool Settling(double idleSeconds,long waitedMs)=>idleSeconds is >=0 and <30 && waitedMs<300_000;
     private bool Waiting(string name)=>delayed.TryGetValue(name,out var retry) && Environment.TickCount64<retry.Due;
     internal sealed record Rename(string Current,string Original,bool Allowed=true,bool Ambiguous=false);
     private volatile Rename? renamed;
@@ -468,6 +500,7 @@ internal sealed partial class CloudFolder : IDisposable
         foreach(var paths in ImportBatches(NewPaths(retry,automatic)))
         {
             stop.Token.ThrowIfCancellationRequested();
+            if(automatic && Yielding) { Interlocked.Exchange(ref changed,1); break; }
             Transferring?.Invoke(paths[0],false);
             var response=await store.Import(Root,paths,stop.Token,update=>
             {
@@ -510,9 +543,13 @@ internal sealed partial class CloudFolder : IDisposable
                 }
                 catch(Exception ex) when(ex is IOException or UnauthorizedAccessException or InvalidOperationException or InvalidDataException)
                 {
+                    if(StopsBatch(ex,entry.Name)) throw;
                     status(ex);
                 }
             }
+            // The adapter keeps confirmed files and reports the uncertain one.
+            // The next pass finds them without sending the documents again.
+            if(response.RetryConnection) throw new TemporaryDriveException("Telegram не ответил. Проверьте сеть и прокси.");
         }
         return added;
     }
@@ -565,7 +602,7 @@ internal sealed partial class CloudFolder : IDisposable
                     if(!doc.Valid) continue;
                     var prior=catalogEntries.GetValueOrDefault(doc.Id);
                     var latest=known.GetValueOrDefault(doc.Series) ?? roots.GetValueOrDefault((doc.Root,doc.Name));
-                    var high=latest?.Pending?.Id ?? latest?.Doc.Id ?? 0;
+                    var high=latest?.Pending?.Id ?? (catalog ? null : latest?.Advancing?.Id) ?? latest?.Doc.Id ?? 0;
                     if(high>doc.Id || high==doc.Id && (!catalog || prior==null || prior.Doc.Matches(doc))) continue;
                     if(prior==null && latest!=null && latest.Pending==null && files.ContainsKey(latest.Name) &&
                         TryAdvanceOffline(latest,doc))
@@ -712,7 +749,11 @@ internal sealed partial class CloudFolder : IDisposable
         suspended=suspend;
         if(!suspend) RequestScan();
     }
-    internal void RequestScan()=>Interlocked.Exchange(ref changed,1);
+    internal void RequestScan()
+    {
+        Interlocked.Exchange(ref hold,0);
+        Interlocked.Exchange(ref changed,1);
+    }
 
     internal static bool IsOffline(string path)
     {
@@ -765,7 +806,7 @@ internal sealed partial class CloudFolder : IDisposable
                 catch(Exception e) when(!stop.IsCancellationRequested)
                 {
                     status(e);
-                    nextScan=now+30000;
+                    nextScan=Environment.TickCount64+30000;
                 }
             }
         }
@@ -776,7 +817,7 @@ internal sealed partial class CloudFolder : IDisposable
     // service reads during a scan. No network operation holds an editor lock.
     internal async Task<Entry[]> PreviewEviction()
     {
-        await operations.WaitAsync(stop.Token);
+        await TakeOver();
         try
         {
             FlushJournal();
@@ -810,7 +851,7 @@ internal sealed partial class CloudFolder : IDisposable
         try
         {
             FlushJournal();
-            if(automatic && suspended) return 0;
+            if(automatic && (suspended || Environment.TickCount64<Interlocked.Read(ref hold))) return 0;
             var moves=FindRenamed();
             Dictionary<string,string>? originals=null;
             Entry? LocalEntry(string path)
@@ -828,7 +869,7 @@ internal sealed partial class CloudFolder : IDisposable
             }
             int completed=0;
             Rename? blocked=null;
-            Exception? failure=null;
+            Exception? failure=null,stopped=null;
             UnconfirmedUpload? unconfirmed=null;
             void Remember(UnconfirmedUpload issue)
             {
@@ -838,7 +879,7 @@ internal sealed partial class CloudFolder : IDisposable
             var selected=retry?.Distinct(StringComparer.OrdinalIgnoreCase).Select(LocalEntry).OfType<Entry>().Distinct();
             foreach(var item in selected ?? confirmed ?? files.Values.ToArray())
             {
-                if(automatic && suspended) return completed;
+                if(automatic && Yielding) { Interlocked.Exchange(ref changed,1); return completed; }
                 if(schedule!=null && !ReferenceEquals(schedule,freeing)) break;
                 var entry=confirmed==null ? item : LocalEntry(item.Name);
                 if(entry==null || confirmed!=null && (entry with {Name=item.Name})!=item) continue;
@@ -861,6 +902,18 @@ internal sealed partial class CloudFolder : IDisposable
                     var path=Path.Combine(Root,name);
                     if(parents==null || !File.Exists(path)) continue;
                     var state=CloudNative.Inspect(path);
+                    if(!free && entry.Advancing is {} next)
+                    {
+                        // Telegram already has this version. Finish a switch
+                        // interrupted by a lock or a restart, never send again.
+                        if(state.InSync && !state.Pinned && state.Identity==Key(entry.Doc))
+                        {
+                            Advance(entry,next,state.Offline,path);
+                            if(!state.Offline) await connection.Hydrate(path,Key(next),next.Size,null);
+                            continue;
+                        }
+                        if(state.Identity==Key(next)) { entry=new(entry.Name,next); Save(entry); }
+                    }
                     if((moved || state.Identity!=null) && !Matches(entry,state.Identity))
                         throw new InvalidOperationException(NameConflict);
                     // A rename alone clears Windows' in-sync flag. Do not fetch
@@ -872,8 +925,10 @@ internal sealed partial class CloudFolder : IDisposable
                         if(automatic && Waiting(entry.Name)) continue;
                         // Coalesce saves of this file without delaying unrelated imports.
                         if(automatic && entry.Pending==null &&
-                            (DateTime.UtcNow-File.GetLastWriteTimeUtc(path)).TotalSeconds is >=0 and <30)
+                            Settling((DateTime.UtcNow-File.GetLastWriteTimeUtc(path)).TotalSeconds,
+                                Environment.TickCount64-settling.GetValueOrDefault(entry.Name,Environment.TickCount64)))
                         {
+                            settling.TryAdd(entry.Name,Environment.TickCount64);
                             Interlocked.Exchange(ref changed,1);
                             continue;
                         }
@@ -893,6 +948,7 @@ internal sealed partial class CloudFolder : IDisposable
                         if(await Upload(entry,name,resend?.Choice.Ticket,state.Identity!=null))
                             await Upload(files[entry.Name],name,null,true);
                         Confirmed(entry.Name);
+                        settling.Remove(entry.Name);
                         if(!free) completed++;
                     }
                     else if(free && !state.Offline && !state.Pinned && state.Size>0 && state.Size==entry.Doc.Size && state.Identity==Key(entry.Doc))
@@ -912,16 +968,31 @@ internal sealed partial class CloudFolder : IDisposable
                         Defer(entry.Name);
                         Remember(new(pending.Choice with {Relative=name},entry.Doc));
                     }
-                    else failure??=e;
+                    else
+                    {
+                        failure??=e;
+                        if(StopsBatch(e,entry.Name)) { stopped=e; break; }
+                    }
                 }
             }
-            if(SelectedFolder && !free && !(automatic && suspended) && resend?.Doc==null)
-                completed+=await ImportNew(retry,automatic,resend?.Choice,Remember);
+            if(!free && retry==null) ForgetMissing(moves);
+            if(SelectedFolder && !free && stopped==null && !(automatic && Yielding) && resend?.Doc==null)
+            {
+                try { completed+=await ImportNew(retry,automatic,resend?.Choice,Remember); }
+                catch(Exception e) when(e is TemporaryDriveException or RejectedDriveException)
+                {
+                    stopped=e;
+                    attempts.Clear(); // The pause below replaces the per-file delay.
+                }
+            }
+            holdDelay=stopped==null ? 0 : NextDelay(holdDelay);
+            Interlocked.Exchange(ref hold,holdDelay==0 ? 0 : Environment.TickCount64+holdDelay*1000L);
             if(!free && retry==null && renamed!=blocked)
             {
                 renamed=blocked;
                 if(blocked!=null) RenameFound?.Invoke(blocked);
             }
+            if(stopped!=null) throw stopped;
             if(unconfirmed!=null)
             {
                 unconfirmed.OtherFailures|=failure!=null;
@@ -1008,7 +1079,7 @@ internal sealed partial class CloudFolder : IDisposable
             // Keep the earlier receipt's own digest, never the staged bytes'.
             if(earlier) hash=await HashRemote(store,sent,stop.Token);
             // Do not resend a confirmed upload if read-back or marking fails.
-            Save(entry with {Pending=sent,Snapshot=hash});
+            Save(entry with {Pending=sent,Snapshot=hash,Advancing=null});
         }
         Transferring?.Invoke(name,false);
         if(!earlier && hash!=await HashRemote(store,sent,stop.Token)) throw new InvalidDataException();

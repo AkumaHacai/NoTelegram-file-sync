@@ -996,6 +996,7 @@ public sealed partial class MainWindow
                 sent.GetProperty("rules").GetProperty("Exclude")[0].GetString()!="*.bak")
                 throw new InvalidDataException("Save changed chat, file rules or transfer scope");
             await CheckInterruptedSaves(target,watch);
+            await CheckOldPauses(target,path);
             DisconnectSync(id);
             if(watch.Listening || _watches.Count!=0) throw new InvalidDataException("Disconnect retained a file watcher");
         }
@@ -1016,6 +1017,118 @@ public sealed partial class MainWindow
             root.Delete(true);
         }
         App.Record("Offline save dispatch, pinned selection, removal guard, transfer contention and stop ready");
+    }
+
+    // An older build could leave a pause only in the history. Losing that entry
+    // before the rule is saved must never count as an approval.
+    private async Task CheckOldPauses(Target target,string path)
+    {
+        var storage=Directory.CreateTempSubdirectory("NoTFS-old-pause-");
+        long id=target.Id;
+        var plain=_syncRules[id] with {MassReviewRequired=false,ReviewedMassEdit=null};
+        var binding=Binding(new(target,path,plain))??throw new InvalidDataException("No saved binding");
+        const string known="""{"ok":true,"state":"known"}""";
+        const string success="""{"ok":true,"uploaded":1,"downloaded":0,"conflicts":0,"skipped":0}""";
+        using var limit=new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        using var wire=new StringWriter();
+        int Requests()=>wire.ToString().Count(c=>c=='\n');
+        async Task Reopen()
+        {
+            DisconnectSync(id);
+            _awaitingDirectory.Remove(id);
+            _history=new JobHistory(storage.FullName,"offline");
+            await _history.Load();
+            _syncStore=new SyncRuleStore(storage.FullName,"offline");
+            _syncRules[id]=(await _syncStore.Read()).Single();
+        }
+        async Task Leave()
+        {
+            await new SyncRuleStore(storage.FullName,"offline").Save([plain]);
+            await Reopen();
+            var old=await _history!.Begin(binding,JobStart.Interval,null,true);
+            await old.Finish(JobStatus.Failed,JobReason.MassEdit);
+        }
+        async Task Edit()
+        {
+            StopWatches();
+            long tick=Environment.TickCount64;
+            var watch=_watches[id]=new(target,path);
+            watch.Changes.Record("report.txt",tick);
+            DispatchChanges(tick+FolderChanges.MaxWaitMs,DateTimeOffset.UtcNow);
+            while(_syncJobs.GetValueOrDefault(id) is {Active:true}) await Task.Delay(10,limit.Token);
+            StopWatches();
+        }
+        async Task Refused(string step)
+        {
+            await Edit();
+            if(!MassPaused(id) || IsLive(id) || _folders.GetValueOrDefault(id)!=path || Requests()!=0)
+                throw new InvalidDataException($"{step}: paused={MassPaused(id)}, live={IsLive(id)}, requests={Requests()}");
+        }
+        try
+        {
+            _client?.Dispose();
+            _client=new DriveClient(new StringReader(string.Join('\n',known,success,known,success)),wire);
+            // The chat is missing at startup, so the folder cannot attach yet.
+            foreach(bool menu in new[]{false,true})
+            {
+                await Leave();
+                _targets.Remove(target);
+                if(await TryRestoreRule(_syncRules[id]) || !_awaitingDirectory.Contains(id))
+                    throw new InvalidDataException("A missing chat did not postpone the folder");
+                if(menu) await ClearJobHistory(_history!);
+                else await _history!.Clear();
+                bool stored=(await new SyncRuleStore(storage.FullName,"offline").Read()).Single().MassReviewRequired;
+                if(stored!=menu || _history!.Items.Count!=(menu?0:1) || !_awaitingDirectory.Contains(id))
+                    throw new InvalidDataException("Clearing lost the pause or the pending reconnection");
+                _targets.Add(target);
+                await RestoreAvailableRules(_client,[target]);
+                await Refused("Returning chat");
+            }
+            // The rule file stays locked while the history becomes readable.
+            await Leave();
+            _history=new JobHistory(storage.FullName,"offline");
+            await RestoreScheduledFolder(_syncRules[id]);
+            try
+            {
+                await SaveSyncRule(id,_syncRules[id] with {Rules=new FileRules(Masks:"*.old")});
+                throw new InvalidDataException("An edit replaced the key of an unread pause");
+            }
+            catch(JobHistoryException) {}
+            using(File.OpenRead(Path.Combine(storage.FullName,"sync-schedules-offline.dpapi")))
+            {
+                await _history.Load();
+                await HoldOldPauses();
+                await FinishMassReview(new(target,path,_syncRules[id]),binding,ContentDialogResult.None);
+                await ClearJobHistory(_history);
+            }
+            if(_syncRules[id].MassReviewRequired || _history.Items.Count!=1)
+                throw new InvalidDataException("A failed save released the only copy of the pause");
+            await Refused("Locked rule");
+            await Reopen();
+            await RestoreScheduledFolder(_syncRules[id]);
+            await Refused("Restart after a locked rule");
+            if(!(await _syncStore!.Read()).Single().MassReviewRequired)
+                throw new InvalidDataException("The pause was not saved after the lock ended");
+            // One approval is enough, also after a restart.
+            await FinishMassReview(new(target,path,_syncRules[id]),binding,ContentDialogResult.Primary);
+            while(_syncJobs[id].Active) await Task.Delay(10,limit.Token);
+            await Reopen();
+            await RestoreScheduledFolder(_syncRules[id]);
+            await Edit();
+            if(!IsLive(id) || Requests()!=4) throw new InvalidDataException("An approved folder asked again or did not resume");
+            App.Record("Offline legacy pause survives a missing chat, a locked rule, cleared history and restart");
+        }
+        finally
+        {
+            if(!_targets.Contains(target)) _targets.Add(target);
+            _awaitingDirectory.Remove(id);
+            PlanRecovery();
+            _scheduleClock?.Stop();
+            _history=null;
+            _syncStore=null;
+            Status.IsOpen=false;
+            storage.Delete(true);
+        }
     }
 
     private async Task CheckInterruptedSaves(Target target,FolderWatch watch)
@@ -1078,6 +1191,24 @@ public sealed partial class MainWindow
                     scan.GetProperty("rules").GetProperty("Exclude")[0].GetString()!="*.bak")
                     throw new InvalidDataException("Outage recovery must reconcile the same folder and rules");
             }
+            using(var limited=new StringWriter())
+            {
+                _client?.Dispose();
+                const string limitReply="""{"ok":false,"stop":"throttled","transient":false,"error":"limit"}""";
+                _client=new DriveClient(new StringReader(string.Join('\n',known,limitReply,known,success)),limited);
+                watch.Changes.Record("a.txt",tick);
+                await Dispatch();
+                await Dispatch();
+                if(!IsLive(id) || _folders.GetValueOrDefault(id)!=watch.Root || _pausedSyncReasons.ContainsKey(id) ||
+                    !watch.Changes.Pending || limited.ToString().Count(c=>c=='\n')!=2 ||
+                    _history.Last(binding.Key) is not {Reason:JobReason.Throttled,RetryAt:not null} held)
+                    throw new InvalidDataException("A rate limit detached the folder or skipped the pause: "+_syncJobs[id].Detail);
+                await EndRetries(_history,held);
+                watch.Changes.Interrupted(tick);
+                await Dispatch();
+                if(watch.Changes.Pending || limited.ToString().Count(c=>c=='\n')!=4 || _syncJobs[id].State!=TransferState.Succeeded)
+                    throw new InvalidDataException("The folder did not resume after a rate limit: "+_syncJobs[id].Detail);
+            }
             var stopped=await _history.Begin(binding,JobStart.Interval,null,true);
             await stopped.Finish(JobStatus.Failed,JobReason.Offline);
             watch.Changes.Interrupted(tick);
@@ -1104,9 +1235,17 @@ public sealed partial class MainWindow
             _destination=target;
             ShowFolderDecision();
             if(!Status.IsOpen || Status.Title!=T("Отправка приостановлена") ||
-                Status.ActionButton is not Button {Tag:ScheduleItem})
+                Status.ActionButton is not Button {Tag:ScheduleItem} decision || decision.Content?.ToString()!=T(ReviewMassTitle))
                 throw new InvalidDataException("No review action for the paused folder");
             Status.IsOpen=false;
+            var transfer=_transfers.Observe(-1,"Other","test upload");
+            try
+            {
+                await ReviewMassEdit(item);
+                throw new InvalidDataException("Review started during another transfer");
+            }
+            catch(InvalidOperationException ex) when(ex.Message=="Дождитесь окончания операции.") {}
+            finally { transfer.Finish(TransferState.Succeeded); }
             var dialog=MassEditDialog(item);
             if(dialog.DefaultButton!=ContentDialogButton.Close || dialog.SecondaryButtonText!=T("Открыть папку") ||
                 dialog.PrimaryButtonText!=T("Синхронизировать сейчас") || dialog.Title?.ToString()!=T(ReviewMassTitle))
@@ -1143,6 +1282,25 @@ public sealed partial class MainWindow
                 _history.Last(binding.Key) is not {Status:JobStatus.Completed,Start:JobStart.Manual} ||
                 (await _syncStore.Read()).Single().MassReviewRequired)
                 throw new InvalidDataException("Manual confirmation did not resume the same connection");
+            // Older builds could leave a pause only in the history, and that
+            // history can become readable late. A refusal must outlive both.
+            DisconnectSync(id);
+            _syncRules[id]=(await _syncStore.Read()).Single();
+            var unsaved=await _history.Begin(binding,JobStart.Interval,null,true);
+            await unsaved.Finish(JobStatus.Failed,JobReason.MassEdit);
+            _history=new JobHistory(storage.FullName,"offline");
+            await RestoreScheduledFolder(_syncRules[id]);
+            await _history.Load();
+            await HoldOldPauses();
+            if(!MassPaused(id)) throw new InvalidDataException("Late history released an old pause");
+            await FinishMassReview(new(target,watch.Root,_syncRules[id]),binding,ContentDialogResult.None);
+            DisconnectSync(id);
+            await _history.Clear();
+            _syncRules[id]=(await _syncStore.Read()).Single();
+            await RestoreScheduledFolder(_syncRules[id]);
+            if(!MassPaused(id) || IsLive(id) || paused.ToString().Count(c=>c=='\n')!=4)
+                throw new InvalidDataException("Clearing the history approved an old pause");
+            await SaveSyncRule(id,_syncRules[id] with {MassReviewRequired=false});
             // The rule may be saved before a new manual job reaches the
             // history. A stale copy of the old journal must not ask twice.
             DisconnectSync(id);

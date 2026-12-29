@@ -68,7 +68,18 @@ internal sealed partial class CloudFolder
             if(next?.Valid!=true || next.Parent!=head.Id || next.Root!=head.Root || next.Name!=head.Name)
                 throw new InvalidDataException();
             try { Advance(entry,next,state.Offline,path); }
-            catch(IOException ex) { throw new InvalidOperationException(ChangedAfterRestore,ex); }
+            catch(Exception ex) when(ex is IOException or UnauthorizedAccessException)
+            {
+                // The version is already in Telegram. Remember it so the next
+                // scan can finish the switch if the local file is still clean.
+                files[entry.Name]=entry with {Advancing=next};
+                identities[Key(next)]=next;
+                unsaved=true;
+                Interlocked.Exchange(ref changed,1);
+                try { FlushJournal(); }
+                catch(Exception e) when(e is IOException or UnauthorizedAccessException) {}
+                throw new InvalidOperationException(ChangedAfterRestore,ex);
+            }
             if(!state.Offline) await connection.Hydrate(path,Key(next),next.Size,null);
             return sent;
         }

@@ -151,11 +151,29 @@ pub(super) fn declared(file: &DriveFile, rev: &Revision) -> Option<blake3::Hash>
     })
 }
 
-pub(super) fn list(drive: &mut impl Drive, before: Option<i64>) -> Result<Value> {
+// A replaced attempt can arrive with a later ID than the approved one. Keep it
+// in the history, but never offer its older bytes as the current version.
+pub(super) fn replaced(drive: &impl Drive, profile: &Path, file: &DriveFile) -> Result<bool> {
+    let Some(rev) = revision(file, drive.chat()).filter(|rev| rev.parent != 0) else {
+        return Ok(false);
+    };
+    let head = head_path(&paths::resolve(profile)?, drive, rev.root);
+    if !Resent::load(&head)?.covers(drive, file) {
+        return Ok(false);
+    }
+    // Identical bytes share a fingerprint. The confirmed copy stays visible,
+    // and so does an attempt that is still waiting for its own receipt.
+    let saved = Head::load(&head)?;
+    let attempt = upload_fingerprint(drive, &file.name, &file.caption);
+    Ok(saved.id != file.id && saved.intent != Some(attempt))
+}
+
+pub(super) fn list(drive: &mut impl Drive, profile: &Path, before: Option<i64>) -> Result<Value> {
     let page = drive.page(before, "")?;
     let mut documents = BTreeMap::new();
     for file in page.files {
         if !restricted(&file)
+            && !replaced(drive, profile, &file)?
             && let Some(rev) = revision(&file, drive.chat())
         {
             documents.insert(file.id, metadata(&file, &rev));
@@ -168,6 +186,7 @@ pub(super) fn list(drive: &mut impl Drive, before: Option<i64>) -> Result<Value>
         for file in drive.recent()? {
             if file.id > latest
                 && !restricted(&file)
+                && !replaced(drive, profile, &file)?
                 && let Some(rev) = revision(&file, drive.chat())
             {
                 documents.insert(file.id, metadata(&file, &rev));
@@ -315,7 +334,13 @@ pub(super) fn restore_version(
     let publish = || -> Result<Restore> {
         let history = versions(drive, &current, &rev)?;
         ensure!(history.get(&old.id) == Some(&old), "{CONFLICT}");
-        let (&latest, _) = history.last_key_value().context(CONFLICT)?;
+        let resent = Resent::load(&head_path(&paths::resolve(profile)?, drive, rev.root))?;
+        let latest = history
+            .values()
+            .rev()
+            .find(|f| f.id == current.id || !resent.covers(drive, f))
+            .context(CONFLICT)?
+            .id;
         // A lost response can leave our own receipt at the tip. Only submit
         // can reconcile it against the durable intent and verified bytes.
         // Once a newer message was seen, never authorize another send.
@@ -430,6 +455,64 @@ impl Head {
     }
 }
 
+// Attempts replaced after the user approved another send. Any of them can
+// still arrive. Such a document is our own older version, not a conflict. This
+// is a separate file because earlier releases reject an unknown head length.
+#[derive(Default)]
+struct Resent(Vec<blake3::Hash>);
+
+impl Resent {
+    fn path(head: &Path) -> PathBuf {
+        head.with_extension("resent")
+    }
+
+    fn load(head: &Path) -> Result<Self> {
+        let path = Self::path(head);
+        if !path.try_exists()? {
+            return Ok(Self::default());
+        }
+        let mut file = files::guard(&path)?;
+        let size = file.metadata()?.len();
+        ensure!(
+            single_link(&file)?
+                && paths::resolve(&path)? == path
+                && size.is_multiple_of(32)
+                && size <= 1024 * 1024,
+            "{CONFLICT}"
+        );
+        let mut bytes = Vec::new();
+        file.read_to_end(&mut bytes)?;
+        let mut hashes = Vec::new();
+        for chunk in bytes.chunks_exact(32) {
+            hashes.push(blake3::Hash::from(<[u8; 32]>::try_from(chunk)?));
+        }
+        Ok(Self(hashes))
+    }
+
+    // Commit before the new attempt can reach Telegram.
+    fn add(&mut self, head: &Path, attempt: blake3::Hash) -> Result<()> {
+        if self.0.contains(&attempt) {
+            return Ok(());
+        }
+        self.0.push(attempt);
+        let mut tmp = tempfile::NamedTempFile::new_in(head.parent().context(BAD_PATH)?)?;
+        for hash in &self.0 {
+            tmp.write_all(hash.as_bytes())?;
+        }
+        tmp.as_file().sync_all()?;
+        tmp.persist(Self::path(head)).context(CHANGED)?;
+        Ok(())
+    }
+
+    fn covers(&self, drive: &impl Drive, file: &DriveFile) -> bool {
+        if self.0.is_empty() {
+            return false;
+        }
+        let attempt = upload_fingerprint(drive, &file.name, &file.caption);
+        self.0.contains(&attempt)
+    }
+}
+
 // A local edit can revert to the old bytes while a previous upload is
 // unacknowledged. Do not mark the placeholder clean until it has reconciled.
 pub(super) fn pending(drive: &impl Drive, profile: &Path, root: i64, id: i64) -> Result<bool> {
@@ -438,7 +521,12 @@ pub(super) fn pending(drive: &impl Drive, profile: &Path, root: i64, id: i64) ->
     Ok(head.intent.is_some() || head.id > id)
 }
 
-fn check_head(drive: &mut impl Drive, file: &DriveFile, rev: &Revision) -> Result<()> {
+fn check_head(
+    drive: &mut impl Drive,
+    file: &DriveFile,
+    rev: &Revision,
+    resent: &Resent,
+) -> Result<()> {
     if let Some(hash) = rev.previous {
         let previous = drive.info(rev.parent)?;
         let prior = revision(&previous, drive.chat()).context(CONFLICT)?;
@@ -496,7 +584,9 @@ fn check_head(drive: &mut impl Drive, file: &DriveFile, rev: &Revision) -> Resul
         tfs_telegram::transfer::check()?;
         let page = drive.page(cursor, &query)?;
         for candidate in page.files {
-            assert_compatible(&candidate, drive.chat())?;
+            if !resent.covers(drive, &candidate) {
+                assert_compatible(&candidate, drive.chat())?;
+            }
         }
         ensure!(
             page.next
@@ -510,7 +600,9 @@ fn check_head(drive: &mut impl Drive, file: &DriveFile, rev: &Revision) -> Resul
     }
     ensure!(cursor.is_none_or(|id| id < floor), "{CONFLICT}");
     for candidate in drive.recent()? {
-        assert_compatible(&candidate, drive.chat())?;
+        if !resent.covers(drive, &candidate) {
+            assert_compatible(&candidate, drive.chat())?;
+        }
     }
     ensure!(drive.info(file.id)? == *file, "{STALE}");
     Ok(())
@@ -713,6 +805,7 @@ impl Workspace {
         // second create-new marker can outlive a power loss and block every
         // folder. Leave any legacy marker alone.
         let mut saved = Head::load(&head)?;
+        let mut resent = Resent::load(&head)?;
         if let Some(pending) = saved.intent
             && saved.id < id
         {
@@ -723,7 +816,7 @@ impl Workspace {
                     && pending == upload_fingerprint(drive, &file.name, &file.caption),
                 "{CONFLICT}"
             );
-            check_head(drive, &file, &rev)?;
+            check_head(drive, &file, &rev, &resent)?;
             let expected = rev.digest.context(CONFLICT)?;
             let (verify, _lease) = self.allocate(profile, file.clone(), false)?;
             ensure!(
@@ -747,9 +840,23 @@ impl Workspace {
             self.leases.get_mut(path).context(BAD_PATH)?.writable = false;
             ensure!(saved.intent.is_none() || saved.id == id, "{CONFLICT}");
             let history = versions(drive, &file, &rev)?;
-            let mut candidates =
-                history.range((std::ops::Bound::Excluded(id), std::ops::Bound::Unbounded));
-            if let Some((_, found)) = candidates.next() {
+            let later: Vec<_> = history
+                .range((std::ops::Bound::Excluded(id), std::ops::Bound::Unbounded))
+                .map(|(_, found)| found)
+                .collect();
+            // An approved retry of the same bytes has the same fingerprint as
+            // the first attempt. Either one proves delivery, so use the latest.
+            let receipt = later.iter().rev().find(|found| match saved.intent {
+                Some(pending) => pending == upload_fingerprint(drive, &found.name, &found.caption),
+                None => found.id == saved.id,
+            });
+            let receipt = receipt.map(|found| found.id);
+            let mut candidates = later
+                .into_iter()
+                .filter(|found| Some(found.id) == receipt || !resent.covers(drive, found))
+                .collect::<Vec<_>>()
+                .into_iter();
+            if let Some(found) = candidates.next() {
                 // A later local edit has a different caption. Match the receipt to
                 // the persisted attempt, never to the most recent local bytes.
                 let candidate = revision(found, drive.chat()).context(CONFLICT)?;
@@ -776,7 +883,7 @@ impl Workspace {
                     earlier || (found.caption == caption && found.size == size),
                     "{CONFLICT}"
                 );
-                check_head(drive, found, &candidate)?;
+                check_head(drive, found, &candidate, &resent)?;
                 let (verify, _lease) = self.allocate(profile, found.clone(), false)?;
                 ensure!(
                     drive.fetch(found, &verify, true).context(FRESH)? == received
@@ -784,7 +891,7 @@ impl Workspace {
                         && drive.info(found.id)? == *found,
                     "{FRESH}"
                 );
-                check_head(drive, found, &candidate)?;
+                check_head(drive, found, &candidate, &resent)?;
                 ensure!(Head::load(&head)? == saved, "{CONFLICT}");
                 // Keep proof of the first write until the desktop has advanced
                 // its placeholder. A crash or failed read-back can replay it.
@@ -803,16 +910,17 @@ impl Workspace {
             // post again. Recheck both the saved intent and the new contents
             // when the user explicitly confirms this exact retry.
             let pending = saved.intent.context(CHANGED)?;
-            check_head(drive, &file, &rev)?;
+            check_head(drive, &file, &rev, &resent)?;
             let ticket = resend_ticket(pending, current);
             if resend.is_none() {
                 return Ok((json!({"ok":true,"unconfirmed":ticket}), None));
             }
             ensure!(resend == Some(ticket.as_str()), "{CHANGED}");
+            resent.add(&head, pending)?;
             retrying = true;
         } else {
             ensure!(resend.is_none(), "{CHANGED}");
-            check_head(drive, &file, &rev)?;
+            check_head(drive, &file, &rev, &resent)?;
             self.leases.get_mut(path).context(BAD_PATH)?.writable = false;
         }
         let mut marked = false;
@@ -856,6 +964,7 @@ impl Workspace {
         for item in drive.recent().context(CHANGED)? {
             if item.id > id
                 && item.id != sent.id
+                && !resent.covers(drive, &item)
                 && let Some(other) = revision(&item, drive.chat())
             {
                 ensure!(

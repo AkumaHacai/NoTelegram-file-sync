@@ -66,7 +66,7 @@ public sealed partial class MainWindow
         var target=_destination;
         if(_space is {NeedsAttention:true} folder)
         {
-            Show(folder,"Telegram не подтвердил отправку","Перед повтором NoTFS запросит разрешение.",
+            Show(folder,"Telegram не подтвердил отправку","Перед повтором NoTFS запросит разрешение.","Синхронизировать сейчас",
                 ()=>_space==folder && folder.NeedsAttention,()=>SyncSpace(folder));
         }
         else if(MassPaused(target.Id) && _folder is {} path)
@@ -74,20 +74,20 @@ public sealed partial class MainWindow
             // Previous releases persisted this pause. Only the original binding
             // may resume and only through the existing confirmation dialog.
             var item=new ScheduleItem(target,path,_syncRules.GetValueOrDefault(target.Id));
-            Show(item,"Отправка приостановлена","Изменилось 20 или больше файлов. Проверьте папку.",
-                ()=>MassPaused(target.Id) && _folder==path,()=>ReviewMassEdit(item));
+            Show(item,"Отправка приостановлена","Изменилось 20 или больше файлов. Проверьте папку.",ReviewMassTitle,
+                ()=>MassPaused(target.Id) && _folder==path,()=>ReviewMassEdit(item with {Sync=_syncRules.GetValueOrDefault(target.Id)}));
         }
 
-        void Show(object source,string title,string message,Func<bool> current,Func<Task> action)
+        void Show(object source,string title,string message,string label,Func<bool> current,Func<Task> action)
         {
             Notify(message,InfoBarSeverity.Warning,T(title));
-            var button=new Button{Content=T("Синхронизировать сейчас"),Tag=source,IsEnabled=!_busy};
+            var button=new Button{Content=T(label),Tag=source,IsEnabled=!_busy};
             var owner=_client;
             button.Click+=async (_,_)=>
             {
                 if(_session!=null && owner==_client && !_quitting && !_stopping && Status.IsOpen &&
                     Status.ActionButton==button && target.SameDestination(_destination) && current())
-                    await Run("Синхронизировать сейчас",action);
+                    await Run(label,action);
             };
             Status.ActionButton=button;
         }
@@ -133,8 +133,8 @@ public sealed partial class MainWindow
             if(!Current() || _space!=folder) return;
             _cloudPagingFailed=false;
             RequestReload(job.Chat);
-            if(folder.NeedsAttention) ShowFolderDecision();
-            else if(folder.Renamed is {} renamed) WarnRenamed(renamed);
+            if(folder.Renamed is {} renamed) WarnRenamed(renamed);
+            else if(folder.NeedsAttention) ShowFolderDecision();
             else if(job.Warning!=null) Notify(job.Warning,InfoBarSeverity.Warning,TargetLabel(target));
             else Notify(CloudSummary(folder));
         });

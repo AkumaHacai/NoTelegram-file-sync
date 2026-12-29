@@ -169,7 +169,7 @@ public sealed partial class MainWindow
         {
             // A lock or a full disk may have cleared since the write failed.
             // Try to retain the last durable receipt before offering reset.
-            try { await history.Load(); UpdateScheduleClock(); }
+            try { await history.Load(); await HoldOldPauses(); UpdateScheduleClock(); }
             catch(JobHistoryException) { }
         }
         if(!history.Ready)
@@ -182,6 +182,7 @@ public sealed partial class MainWindow
             reset.IsPrimaryButtonEnabled=!_transfers.Active;
             if(await reset.ShowAsync()==ContentDialogResult.Primary && !_transfers.Active)
             {
+                await HoldOldPauses();
                 await history.Reset();
                 UpdateScheduleClock();
             }
@@ -292,7 +293,7 @@ public sealed partial class MainWindow
                 confirm.Children.Add(Note(T("Удалить завершённые записи всех заданий? Незавершённые повторы сохранятся.")));
                 var ask=FolderDialog(JobHistoryTitle,confirm,"Очистить");
                 ask.DefaultButton=ContentDialogButton.Close;
-                if(await ask.ShowAsync()==ContentDialogResult.Primary && !_transfers.Active) await history.Clear();
+                if(await ask.ShowAsync()==ContentDialogResult.Primary && !_transfers.Active) await ClearJobHistory(history);
                 continue;
             }
             if(selected==null) return;

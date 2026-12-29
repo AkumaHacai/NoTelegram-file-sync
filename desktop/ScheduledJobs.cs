@@ -106,7 +106,7 @@ public sealed partial class MainWindow
         }
         finally { UpdateScheduleClock(); }
         var reason=trace.Run.Reason;
-        bool check=reason is JobReason.Offline or JobReason.Unconfirmed;
+        bool check=reason is JobReason.Offline or JobReason.Unconfirmed or JobReason.Throttled;
         await trace.Finish(check?JobStatus.Failed:job.Warning!=null || reason!=JobReason.None ?
             JobStatus.Warning:JobStatus.Completed);
         UpdateScheduleClock();

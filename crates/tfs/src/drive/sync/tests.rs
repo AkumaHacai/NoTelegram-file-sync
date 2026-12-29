@@ -9,6 +9,8 @@ struct Fake {
     group_pages: usize,
     recent_reads: usize,
     rival_on_send: bool,
+    // Another device publishes this path when the chat has this many messages.
+    rival: Option<(usize, String)>,
     messages: Vec<(DriveFile, Vec<u8>)>,
     chat: i64,
     pages: usize,
@@ -55,6 +57,10 @@ impl Drive for Fake {
                 .take(2)
                 .map(|(f, _)| f.clone())
                 .collect()
+        } else if self.rival.is_some() {
+            // The live client returns at most this many messages.
+            let recent = self.messages.iter().rev().take(50);
+            recent.map(|(f, _)| f.clone()).collect()
         } else {
             Vec::new()
         })
@@ -127,6 +133,11 @@ impl Drive for Fake {
         let (label, relative) = caption.split_once('\n').unwrap().1.split_once('/').unwrap();
         if self.rival_on_send {
             self.add(relative, b"concurrent edit");
+        }
+        if let Some((at, path)) = self.rival.clone()
+            && at == self.messages.len()
+        {
+            self.add(&path, b"concurrent edit");
         }
         self.add(relative, &fs::read(path)?);
         let sent = &mut self.messages.last_mut().unwrap().0;
@@ -1105,6 +1116,52 @@ fn cloud_batch_reuses_journal_and_never_pulls_unrelated_messages() -> Result<()>
 }
 
 #[test]
+fn an_interrupted_import_reports_the_outage_and_keeps_confirmed_files() -> Result<()> {
+    let (_temp, profile, root) = folder()?;
+    let mut drive = Fake {
+        chat: -7,
+        ..Default::default()
+    };
+    let mut names = ["a.txt", "b.txt", "c.txt"].map(str::to_owned);
+    names.sort_by_key(|name| key(name));
+    for name in &names {
+        fs::write(root.join(name), name)?;
+    }
+    let mut first = BTreeMap::from([(names[0].clone(), 0)]);
+    manual_retry(&mut drive, &profile, &root, None, Some(&mut first))?;
+    // Telegram accepts the second file, then the connection drops.
+    drive.timeout_after_send = true;
+    let mut batch: BTreeMap<_, _> = names.iter().map(|name| (name.clone(), 0)).collect();
+    let result = manual_retry(&mut drive, &profile, &root, None, Some(&mut batch))?;
+    assert_eq!(drive.messages.len(), 2);
+    let known = drive.messages[0].0.clone();
+    let mut seen = std::collections::HashMap::new();
+    let mut reply = |info: &dyn Fn(i64) -> Result<DriveFile>| {
+        import_reply(("Работа", -7), batch.clone(), &result, &mut seen, info)
+    };
+    let kept = reply(&|_| Ok(known.clone()))?;
+    assert_eq!(kept["retryConnection"], true);
+    assert_eq!(kept["files"].as_array().unwrap().len(), 1);
+    assert_eq!(kept["files"][0]["relative"], names[0]);
+    assert_eq!(kept["issues"][0]["relative"], names[1]);
+    assert_eq!(kept["issues"][0]["reason"], "pending");
+    // A lookup timeout still returns the uncertain delivery.
+    let offline = reply(&|_| Err(tfs_telegram::SyncStop::timeout().into()))?;
+    assert_eq!(offline["retryConnection"], true);
+    assert_eq!(offline["files"], json!([]));
+    assert_eq!(offline["issues"], kept["issues"]);
+    assert!(reply(&|_| Err(Fake::throttled().into())).is_err());
+    // The next pass sends only the file that was never attempted.
+    for _ in 0..2 {
+        let next = manual_retry(&mut drive, &profile, &root, None, Some(&mut batch))?;
+        assert!(next.get("retryConnection").is_none());
+        assert!(batch.values().all(|id| *id > 0));
+        assert_eq!(drive.messages.len(), 3);
+    }
+    Ok(())
+}
+
+#[test]
 fn cloud_recovers_nested_ambiguous_receipts_and_distinguishes_same_basename() -> Result<()> {
     let (_temp, profile, root) = folder()?;
     let mut drive = Fake {
@@ -1359,6 +1416,75 @@ fn group_race_during_send_is_reported_without_retry() -> Result<()> {
         run(&mut group, &profile, 41, -7, &root, 100)?["uploaded"],
         0
     );
+    Ok(())
+}
+
+#[test]
+fn a_large_batch_reports_a_rival_before_it_leaves_recent_history() -> Result<()> {
+    // The rival edits a file we have just sent, or one still waiting its turn.
+    for (position, uploaded) in [(0, 65), (64, 64)] {
+        let (_temp, profile, root) = folder()?;
+        let mut group = Fake {
+            chat: -7,
+            ..Default::default()
+        };
+        let mut names: Vec<_> = (0..65).map(|i| format!("{i}.txt")).collect();
+        for name in &names {
+            fs::write(root.join(name), b"base")?;
+        }
+        run(&mut group, &profile, 41, -7, &root, 100)?;
+        for name in &names {
+            fs::write(root.join(name), b"our edit")?;
+        }
+        names.sort_by_key(|name| key(name));
+        let contested = &names[position];
+        group.rival = Some((65, contested.clone()));
+        let result = run(&mut group, &profile, 41, -7, &root, 100)?;
+        assert_eq!(result["conflicts"], 1, "{result}");
+        assert_eq!(result["uploaded"], uploaded);
+        assert_eq!(group.messages.len(), 66 + uploaded);
+        let versions: Vec<_> = group
+            .messages
+            .iter()
+            .filter(|(f, _)| f.name == *contested)
+            .map(|(_, bytes)| bytes.as_slice())
+            .collect();
+        let expected: &[&[u8]] = &[b"base", b"concurrent edit", b"our edit"];
+        assert_eq!(versions, expected[..if position == 0 { 3 } else { 2 }]);
+        assert_eq!(fs::read(root.join(contested))?, b"our edit");
+        assert_eq!(
+            run(&mut group, &profile, 41, -7, &root, 100)?["uploaded"],
+            0
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn a_rate_limit_inside_a_large_batch_leaves_only_the_unsent_files() -> Result<()> {
+    let (_temp, profile, root) = folder()?;
+    let mut group = Fake {
+        chat: -7,
+        ..Default::default()
+    };
+    for i in 0..25 {
+        fs::write(root.join(format!("{i}.txt")), b"base")?;
+    }
+    run(&mut group, &profile, 41, -7, &root, 100)?;
+    for i in 0..25 {
+        fs::write(root.join(format!("{i}.txt")), b"edited text")?;
+    }
+    group.throttle_at = Some(34);
+    let stop = run(&mut group, &profile, 41, -7, &root, 100).unwrap_err();
+    assert!(tfs_telegram::SyncStop::refused_submission(&stop));
+    assert_eq!(group.messages.len(), 34);
+    for expected in [16, 0] {
+        assert_eq!(
+            run(&mut group, &profile, 41, -7, &root, 100)?["uploaded"],
+            expected
+        );
+    }
+    assert_eq!(group.messages.len(), 50);
     Ok(())
 }
 

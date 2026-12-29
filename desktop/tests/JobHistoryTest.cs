@@ -138,6 +138,14 @@ internal static class JobHistoryTest
         var deferred=history.Last(backup.Key)!;
         Check(deferred is {RetryAt:null,Retryable:true} && deferred.Receipt==State,
             "rate limit keeps prior confirmations for a manual retry only");
+        var held=await history.Begin(sync,JobStart.Interval,null,true);
+        held.InterruptedSync(9,JobReason.Throttled);
+        await held.Finish(JobStatus.Failed);
+        var reopened=new JobHistory(storage,"one");
+        await reopened.Load();
+        Check(reopened.Last(sync.Key) is {Retryable:true,Reason:JobReason.Throttled,Totals.Sent:9} limit &&
+            limit.RetryAt-limit.Finished==TimeSpan.FromMinutes(15),"a limited folder check has one later retry");
+        await history.Retire(sync.Key);
         var resumed=await history.Begin(backup,JobStart.Calendar,now,true,deferred);
         Check(resumed.Checkpoint!.State==State,"retry carries confirmed parts");
         await resumed.Finish(JobStatus.Completed);
@@ -150,6 +158,7 @@ internal static class JobHistoryTest
         }
         await Sweeps(storage,backup,sync,now);
         await Limit(storage,backup,now);
+        await OldPauses(storage,sync,now);
         await LockedJournal(storage,backup,now);
         await Protocol();
         await Routes(storage);
@@ -277,6 +286,65 @@ internal static class JobHistoryTest
         Check(history.Items.Count==JobHistory.Limit && history.Last(pending[0].Binding.Key)==null &&
             history.Items.Last().Id==pending[^1].Id && history.Items.First().Id==next.Run.Id,
             "trim only finished jobs, never pending receipts");
+    }
+
+    // An old mass edit pause may exist only here. It is not a finished job, and
+    // it must not use up the room of other folders either.
+    private static async Task OldPauses(string storage,JobBinding binding,DateTimeOffset now)
+    {
+        const string profile="pauses";
+        var store=new WorkJournal<JobRun>(storage,profile,"job-history");
+        JobBinding Job(int id)=>binding with {Key=id.ToString("X64")};
+        JobRun Fixture(int id,JobStatus status,JobReason reason)=>
+            new JobRun(Guid.NewGuid(),Job(id),JobStart.Interval,null,now,true).End(status,reason,now);
+        var pause=Fixture(0,JobStatus.Failed,JobReason.MassEdit);
+        var history=new JobHistory(storage,profile);
+        async Task Open(IEnumerable<JobRun> newer)
+        {
+            await store.Save([..newer,pause]);
+            history=new JobHistory(storage,profile);
+            await history.Load();
+        }
+        async Task Finish(int id)
+        {
+            var run=await history.Begin(Job(id),JobStart.Manual,null,true);
+            await run.Finish(JobStatus.Completed);
+        }
+        async Task Kept(int count,string step)
+        {
+            var saved=new JobHistory(storage,profile);
+            await saved.Load();
+            Check(saved.Last(pause.Binding.Key)?.Id==pause.Id && saved.Items.Count==count,step);
+        }
+        await Open(Enumerable.Range(1,JobHistory.Limit-1).Select(i=>Fixture(i,JobStatus.Completed,JobReason.None)));
+        await Finish(1001);
+        await Finish(1002);
+        await Kept(JobHistory.Limit,"run 151 evicts a finished job, not a pause");
+        await history.Clear();
+        await Kept(1,"clear keeps an unsettled pause");
+
+        var retries=Enumerable.Range(1,JobHistory.Limit).Select(i=>Fixture(i,JobStatus.Failed,JobReason.Offline)).ToArray();
+        await Open(retries.Skip(1));
+        await Finish(1001);
+        await Finish(1002);
+        await Kept(JobHistory.Limit+1,"a pause does not block another folder at the limit");
+        await Open(retries);
+        try { await Finish(1001); throw new Exception("evicted a pending retry"); }
+        catch(InvalidOperationException) {}
+        await Kept(JobHistory.Limit+1,"a refused run keeps the pause");
+        await history.Clear(r=>r.Id==pause.Id);
+        Check(history.Items.Count==JobHistory.Limit && history.Last(pause.Binding.Key)==null,"a settled pause can be cleared");
+
+        await Open([]);
+        string file=Path.Combine(storage,$"job-history-{profile}.dpapi");
+        await File.WriteAllBytesAsync(file,[1]);
+        try { await history.Load(); throw new Exception("damaged history accepted"); }
+        catch(JobHistoryException) {}
+        await history.Reset();
+        await Kept(1,"reset keeps a pause that was already read");
+        await Finish(0);
+        await history.Clear();
+        Check(history.Items.Count==0,"an approved run releases the old pause");
     }
 
     private static async Task Protocol()

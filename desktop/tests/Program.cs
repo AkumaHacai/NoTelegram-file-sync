@@ -604,6 +604,12 @@ foreach(var invalidPage in new[]{
     try { await invalidClient.CompareAsync(@"C:\Тест",group.Id); throw new Exception("incomplete comparison reached the file list"); }
     catch(InvalidDataException) {}
 }
+using(var interruptedImport=new DriveClient(new StringReader(
+    """{"ok":true,"files":[],"conflicts":0,"busy":null,"issues":[{"relative":"a.txt","reason":"pending"}],"retryConnection":true}"""),TextWriter.Null))
+{
+    var stoppedImport=await new DriveClient.CloudStore(interruptedImport,group.Id,false).Import(@"C:\Тест",["a.txt"],default,_=>{});
+    Check(stoppedImport is {RetryConnection:true,Files.Count:0,Issues:[{Relative:"a.txt",Reason:"pending"}]});
+}
 using(var subsetOut=new StringWriter())
 using(var subsetClient=new DriveClient(new StringReader("""
     {"ok":true,"entries":[{"relative":"док/一.txt","size":14,"date":124,"message":27,"state":"synced"}],"skipped":1,"lastAudit":1797959842}

@@ -586,6 +586,10 @@ internal sealed class ProviderTest(string temp) : ICloudStore
             using var provider=new CloudFolder(root,temp.FullName,"import-retry",fake,1000,_=>{},true);
             if(await provider.Scan(automatic:true)!=0 || fake.imports!=0 || !provider.NeedsAttention)
                 throw new Exception("automatic import retried or hid a pending send");
+            // There is nothing left to approve once the new file is gone.
+            File.Delete(file);
+            if(await provider.Scan()!=0 || provider.NeedsAttention) throw new Exception("a deleted import kept its warning");
+            File.WriteAllBytes(file,fake.content);
             UnconfirmedUpload pending;
             try { await provider.Scan(); throw new Exception("no approval offered for import"); }
             catch(UnconfirmedUpload e) { pending=e; }
@@ -820,6 +824,9 @@ internal sealed class ProviderTest(string temp) : ICloudStore
     private sealed class BatchStore(string dir) : ICloudStore
     {
         internal readonly HashSet<long> Waiting=[];
+        internal int Writes;
+        internal Func<CloudDoc,Exception?>? Refuse;
+        internal Func<Task>? During;
         internal readonly List<(CloudDoc Parent,CloudDoc Child,byte[] Bytes)> Sent=[];
         public Task<CloudPage> List(long? before)=>throw new InvalidOperationException();
         public Task<CloudImports> Import(string folder,string[] paths,CancellationToken cancel,Action<SyncUpdate> progress,
@@ -834,6 +841,9 @@ internal sealed class ProviderTest(string temp) : ICloudStore
         }
         public async Task<CloudWrite> Write(CloudDoc doc,Func<string,Task> produce,CancellationToken token,string? resend=null)
         {
+            Writes++;
+            if(Refuse?.Invoke(doc) is {} refused) throw refused;
+            if(During!=null) await During();
             string ticket=doc.Id.ToString("x64");
             if(Waiting.Contains(doc.Id) && resend==null) throw new UnconfirmedUpload(new(doc.Name,ticket),doc);
             if(resend!=null && (resend!=ticket || !Waiting.Remove(doc.Id))) throw new InvalidDataException("incorrect approval");
@@ -924,6 +934,270 @@ internal sealed class ProviderTest(string temp) : ICloudStore
         Console.WriteLine("Passed: 19, 20 and 21 cloud edits upload automatically once per document, including moved files.");
     }
 
+    // A limit or an outage applies to the whole chat. Stop, keep every edit
+    // and continue later without repeating a document already sent.
+    private static async Task InterruptedBatch()
+    {
+        const int count=21;
+        var temp=Directory.CreateTempSubdirectory("tfs-stop-");
+        var root=temp.CreateSubdirectory("cloud").FullName;
+        var store=new BatchStore(temp.FullName);
+        var entries=Enumerable.Range(1,count).Select(i=>new CloudFolder.Entry($"file{i}.txt",
+            new(i,$"file{i}.txt",5,1781209599,"A",i,0,"",true))).ToArray();
+        File.WriteAllText(Path.Combine(temp.FullName,"cloud-stop.json"),JsonSerializer.Serialize(entries));
+        void Edit(string text,int files=count)
+        {
+            foreach(var entry in entries.Take(files))
+            {
+                string path=Path.Combine(root,entry.Name);
+                if(File.Exists(path)) EditInPlace(path,text);
+                else File.WriteAllText(path,text);
+                File.SetLastWriteTimeUtc(path,DateTime.UtcNow.AddMinutes(-3));
+            }
+        }
+        async Task Stopped<T>(Task<int> scan,int writes,int sent) where T:Exception
+        {
+            try { await scan; throw new Exception("interrupted batch reported success"); }
+            catch(T) {}
+            if(store.Writes!=writes || store.Sent.Count!=sent)
+                throw new Exception($"interrupted batch wrote {store.Writes} and sent {store.Sent.Count}");
+        }
+        try
+        {
+            using var provider=new CloudFolder(root,temp.FullName,"stop",store,1000,Console.WriteLine);
+            Edit("other");
+            store.Refuse=_=>store.Writes==2 ? new RejectedDriveException("limit",true) : null;
+            await Stopped<RejectedDriveException>(provider.Scan(automatic:true),2,1);
+            store.Refuse=null;
+            if(await provider.Scan(automatic:true)!=0 || store.Writes!=2) throw new Exception("no pause after a rate limit");
+            provider.RequestScan();
+            if(await provider.Scan(automatic:true)!=count-1 || store.Sent.Count!=count ||
+                store.Sent.DistinctBy(s=>s.Child.Name).Count()!=count) throw new Exception("resumed batch lost or repeated a file");
+
+            // One failing file cannot starve the others after an outage ends.
+            Edit("third");
+            store.Writes=0;
+            store.Refuse=doc=>doc.Name=="file1.txt" ? new TemporaryDriveException("offline") : null;
+            await Stopped<TemporaryDriveException>(provider.Scan(automatic:true),1,count);
+            provider.RequestScan();
+            await Stopped<TemporaryDriveException>(provider.Scan(automatic:true),1+count,2*count-1);
+            store.Refuse=null;
+            if(await provider.Scan()!=1 || store.Sent.Count!=2*count) throw new Exception("failed file did not recover once");
+
+            // Disconnecting waits for the current file, not the whole batch.
+            Edit("forth");
+            var entered=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var release=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            store.During=()=>{ entered.TrySetResult(); return release.Task; };
+            var batch=Task.Run(()=>provider.Scan(automatic:true));
+            await entered.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            provider.SuspendMonitoring(true);
+            try
+            {
+                await provider.PreviewReturn().WaitAsync(TimeSpan.FromSeconds(10));
+                throw new Exception("paused transfer released the folder");
+            }
+            catch(InvalidOperationException e) when(e.Message==CloudFolder.TransferPaused) {}
+            provider.SuspendMonitoring(false);
+            var preview=provider.PreviewReturn();
+            release.SetResult();
+            await preview.WaitAsync(TimeSpan.FromSeconds(30));
+            if(await batch!=1 || store.Sent.Count!=2*count+1) throw new Exception("disconnect waited for the whole batch");
+            store.During=null;
+            if(await provider.Scan(automatic:true)!=count-1 || store.Sent.Count!=3*count)
+                throw new Exception("cancelled disconnect did not resume the batch");
+
+            // A deleted document cannot keep the folder waiting for a decision.
+            var changes=new List<bool>();
+            provider.AttentionChanged+=()=>changes.Add(provider.NeedsAttention);
+            store.Waiting.UnionWith(entries.Take(2).Select(entry=>store.Sent.Last(s=>s.Child.Name==entry.Name).Child.Id));
+            Edit("fifth",2);
+            try { await provider.Scan(automatic:true); throw new Exception("missing receipt ignored"); }
+            catch(UnconfirmedUpload) {}
+            File.Delete(Path.Combine(root,entries[0].Name));
+            UnconfirmedUpload pending;
+            try { await provider.Scan(); throw new Exception("second receipt ignored"); }
+            catch(UnconfirmedUpload e) { pending=e; }
+            if(!provider.NeedsAttention || await provider.Scan(resend:pending)!=1 || provider.NeedsAttention ||
+                !changes.SequenceEqual([true,false]) || store.Sent.Count!=3*count+1)
+                throw new Exception("deleted document kept or cleared the wrong warning");
+            await provider.StopAsync();
+            Console.WriteLine("Passed: cloud batch limit, outage, pause, disconnect and a deleted unconfirmed file.");
+        }
+        finally
+        {
+            if(CloudNative.Owns(root,"stop")==true) CloudNative.Check(CloudNative.CfUnregisterSyncRoot(root));
+            temp.Delete(true);
+        }
+    }
+
+    // Keeps every accepted document, so a repeated request finds it instead of
+    // creating another. This matches the adapter's journal and chat check.
+    private sealed class ImportStore(string dir) : ICloudStore
+    {
+        internal readonly Dictionary<string,(CloudDoc Doc,byte[] Bytes)> Sent=new(StringComparer.Ordinal);
+        internal int Imports,Reads;
+        internal bool Lost;
+        internal Func<CloudDoc,Exception?>? Refuse;
+        public Task<CloudPage> List(long? before)=>throw new InvalidOperationException();
+        public Task<bool> Pending(CloudDoc doc,CancellationToken token)=>throw new InvalidOperationException();
+        public Task<CloudWrite> Write(CloudDoc doc,Func<string,Task> produce,CancellationToken token,string? resend=null)=>
+            throw new InvalidOperationException();
+        private CloudAddition Send(string folder,string path)
+        {
+            if(!Sent.TryGetValue(path,out var item))
+            {
+                var data=File.ReadAllBytes(Path.Combine(folder,path));
+                long id=100+Sent.Count;
+                Sent[path]=item=(new(id,Path.GetFileName(path),data.Length,1781209599,"I"+id,id,0,"",true),data);
+            }
+            return new(path,item.Doc);
+        }
+        public Task<CloudImports> Import(string folder,string[] paths,CancellationToken cancel,Action<SyncUpdate> progress,
+            bool repair=false,ResendChoice? resend=null)
+        {
+            Imports++;
+            if(!Lost) return Task.FromResult(new CloudImports(paths.Select(path=>Send(folder,path)).ToList(),0));
+            // The second document arrives, but its confirmation does not.
+            Lost=false;
+            var confirmed=Send(folder,paths[0]);
+            Send(folder,paths[1]);
+            return Task.FromResult(new CloudImports([confirmed],0,Issues:[new(paths[1],"pending")],RetryConnection:true));
+        }
+        public async Task Read(CloudDoc doc,Func<string,Task> consume,CancellationToken token,bool fresh=true)
+        {
+            Reads++;
+            if(Refuse?.Invoke(doc) is {} refused) throw refused;
+            string path=Path.Combine(dir,"import-check");
+            File.WriteAllBytes(path,Sent.Values.Single(item=>item.Doc==doc).Bytes);
+            try { await consume(path); }
+            finally { File.Delete(path); }
+        }
+    }
+
+    private static async Task InterruptedImport()
+    {
+        var temp=Directory.CreateTempSubdirectory("tfs-import-stop-");
+        var root=temp.CreateSubdirectory("cloud").FullName;
+        var store=new ImportStore(temp.FullName);
+        void Add(string prefix,int count)
+        {
+            for(int i=0;i<count;i++) File.WriteAllText(Path.Combine(root,$"{prefix}{i}.txt"),$"{prefix} {i}");
+        }
+        void Expect(int imports,int reads,int sent,string step)
+        {
+            if(store.Imports!=imports || store.Reads!=reads || store.Sent.Count!=sent)
+                throw new Exception($"{step}: imports {store.Imports}, reads {store.Reads}, sent {store.Sent.Count}");
+        }
+        try
+        {
+            Add("new",33);
+            var local=new List<string>();
+            using var provider=new CloudFolder(root,temp.FullName,"import-stop",store,1000,
+                e=>{ if(e!=null) local.Add(e.GetType().Name); },true);
+            store.Refuse=_=>new RejectedDriveException("limit",true);
+            try { await provider.Scan(automatic:true); throw new Exception("import ignored a rate limit"); }
+            catch(RejectedDriveException) {}
+            Expect(1,1,32,"limit during the first check");
+            if(await provider.Scan(automatic:true)!=0 || local.Count!=0) throw new Exception("no pause after an import limit");
+            Expect(1,1,32,"pause after a limit");
+            store.Refuse=null;
+            provider.RequestScan();
+            if(await provider.Scan(automatic:true)!=33) throw new Exception("import did not resume");
+            Expect(3,34,33,"resume after a limit");
+
+            // Keep the confirmed file, flag the uncertain one, send no more.
+            Add("later",33);
+            store.Lost=true;
+            try { await provider.Scan(automatic:true); throw new Exception("import ignored a timeout"); }
+            catch(TemporaryDriveException) {}
+            Expect(4,35,35,"timeout inside an import");
+            if(!provider.NeedsAttention || provider.Count!=34) throw new Exception("timeout lost a confirmed or uncertain file");
+            provider.RequestScan();
+            if(await provider.Scan(automatic:true)!=31 || !provider.NeedsAttention) throw new Exception("uncertain file blocked its siblings");
+            Expect(5,66,66,"resume after a timeout");
+            if(await provider.Scan()!=1 || provider.NeedsAttention || provider.Count!=66) throw new Exception("late receipt did not settle");
+            Expect(6,67,66,"late receipt");
+
+            // One file that cannot be verified does not stop its siblings.
+            Add("mixed",3);
+            store.Refuse=doc=>doc.Name=="mixed1.txt" ? new InvalidDataException("fixture") : null;
+            if(await provider.Scan()!=2 || !local.SequenceEqual([nameof(InvalidDataException)]))
+                throw new Exception("a local error stopped the import");
+            store.Refuse=null;
+            if(await provider.Scan()!=1 || provider.Count!=69) throw new Exception("local error did not recover");
+            Expect(8,71,69,"local error");
+            await provider.StopAsync();
+            Console.WriteLine("Passed: cloud import stops at a limit or a timeout, keeps receipts and isolates a local error.");
+        }
+        finally
+        {
+            if(CloudNative.Owns(root,"import-stop")==true) CloudNative.Check(CloudNative.CfUnregisterSyncRoot(root));
+            temp.Delete(true);
+        }
+    }
+
+    // Telegram has the restored version, but the index stays locked. Finish
+    // the local switch later, including after a restart or a deleted file.
+    private static async Task InterruptedRestore()
+    {
+        foreach(string next in new[]{"scan","restart","missing"})
+        {
+            var temp=Directory.CreateTempSubdirectory("tfs-restore-lock-");
+            var root=temp.CreateSubdirectory("cloud").FullName;
+            var index=Path.Combine(temp.FullName,"cloud-restore-lock.json");
+            var fake=new ProviderTest(temp.FullName);
+            var path=Path.Combine(root,fake.head.Name);
+            int published=0;
+            DriveFile Current()=>new(fake.head.Id,fake.head.Name,fake.head.Size,fake.head.Date,true)
+                {Version=fake.head.Version,Root=fake.head.Root,Parent=fake.head.Parent,Digest=fake.head.Digest};
+            async Task Finish(CloudFolder folder)
+            {
+                await folder.Scan();
+                if(await File.ReadAllTextAsync(path)!="restored" || !CloudNative.Inspect(path).InSync ||
+                    published!=1 || fake.uploads!=0) throw new Exception("interrupted restore did not settle once: "+next);
+                await folder.StopAsync();
+            }
+            try
+            {
+                using(var folder=new CloudFolder(root,temp.FullName,"restore-lock",fake,1000,Console.WriteLine))
+                {
+                    await folder.Refresh();
+                    if(await File.ReadAllTextAsync(path)!="hello") throw new Exception("missing original");
+                    FileStream? held=null;
+                    try
+                    {
+                        await folder.RestoreVersion(Current(),()=>
+                        {
+                            published++;
+                            held=File.OpenRead(index);
+                            fake.content="restored"u8.ToArray();
+                            fake.head=fake.head with{Id=fake.head.Id+1,Parent=fake.head.Id,Size=fake.content.Length,
+                                Version="restored",Digest=new string('d',64)};
+                            return Task.FromResult(Current());
+                        });
+                        throw new Exception("a locked index was reported as success");
+                    }
+                    catch(InvalidOperationException) {}
+                    finally { held?.Dispose(); }
+                    if(await File.ReadAllTextAsync(path)!="hello") throw new Exception("lock lost the local bytes");
+                    if(next=="scan") { await Finish(folder); continue; }
+                    await folder.StopAsync();
+                }
+                if(next=="missing") File.Delete(path);
+                using var again=new CloudFolder(root,temp.FullName,"restore-lock",fake,1000,Console.WriteLine,resume:true);
+                await again.Refresh();
+                await Finish(again);
+            }
+            finally
+            {
+                if(CloudNative.Owns(root,"restore-lock")==true) CloudNative.Check(CloudNative.CfUnregisterSyncRoot(root));
+                temp.Delete(true);
+            }
+        }
+        Console.WriteLine("Passed: restored version settles after a long index lock, a restart and a deleted local file.");
+    }
+
     private static async Task AutomaticEviction()
     {
         var temp=Directory.CreateTempSubdirectory("tfs-timer-");
@@ -1003,10 +1277,15 @@ internal sealed class ProviderTest(string temp) : ICloudStore
         await ReceiptRecovery();
         await ImportRecovery();
         await BulkVersions();
+        await InterruptedBatch();
+        await InterruptedImport();
+        await InterruptedRestore();
         await Catalog();
         await CatalogUpgrade();
         await Interruptions();
 #endif
+        if(!CloudFolder.Settling(5,0) || CloudFolder.Settling(5,300_000) || CloudFolder.Settling(30,0) || CloudFolder.Settling(-1,0))
+            throw new Exception("quick saves wait at most five minutes");
         var batches=CloudFolder.ImportBatches([("Test/Win.iso",7344226304L),("Test/info.txt",10),("Test/sub/a.zip",13688584),("Test/notes.txt",100)]).ToArray();
         if(batches.Length!=2 || batches[1].Single()!="Test/Win.iso" || batches[0].Length!=3) throw new Exception("large sibling");
         var nested=new DriveFile(1,"name.txt",5,1781209599){Tree="Test/a/b/name.txt"};

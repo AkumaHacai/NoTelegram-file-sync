@@ -153,12 +153,33 @@ pub(super) fn import(
         },
         report,
     )?;
+    let info = |id| session.drive_info(id);
+    import_reply((label, chat), batch, &result, seen, info)
+}
+
+// Confirmed files are already in the index. Losing the connection here must
+// not hide an uncertain delivery or let the desktop start another batch.
+fn import_reply(
+    (label, chat): (&str, i64),
+    batch: BTreeMap<String, i64>,
+    result: &Value,
+    seen: &mut std::collections::HashMap<i64, DriveFile>,
+    mut info: impl FnMut(i64) -> Result<DriveFile>,
+) -> Result<Value> {
+    let mut retry = result["retryConnection"] == true;
     let mut files = Vec::new();
     for (relative, id) in batch {
         if id == 0 {
             continue;
         }
-        let file = session.drive_info(id)?;
+        let file = match info(id) {
+            Ok(file) => file,
+            Err(e) if tfs_telegram::SyncStop::is_transient(&e) => {
+                retry = true;
+                break;
+            }
+            Err(e) => return Err(e),
+        };
         if let Some(remote) = parse_in(label, chat, file)
             && remote.relative == relative
         {
@@ -168,7 +189,7 @@ pub(super) fn import(
         }
     }
     Ok(
-        json!({"ok":true,"files":files,"conflicts":result["conflicts"],"busy":result["busy"],"issues":result["issues"]}),
+        json!({"ok":true,"files":files,"conflicts":result["conflicts"],"busy":result["busy"],"issues":result["issues"],"retryConnection":retry}),
     )
 }
 
@@ -1818,6 +1839,40 @@ fn retry_ticket(
     .to_string())
 }
 
+// The recent history covers 50 messages. Check it during a large batch, before
+// another device's version scrolls past. Never send over a version seen here.
+const RIVAL_CHECK: usize = 40;
+
+fn find_rivals(
+    drive: &mut impl Drive,
+    (label, chat): (&str, i64),
+    waiting: &BTreeSet<String>,
+    remote: &mut BTreeMap<String, Remote>,
+    published: &mut BTreeMap<String, (i64, i64)>,
+    stats: &mut Stats,
+    mut imports: Option<&mut BTreeMap<String, i64>>,
+) -> Result<()> {
+    for file in read_retry(|| drive.recent())? {
+        let Some(item) = parse_in(label, chat, file) else {
+            continue;
+        };
+        let id = key(&item.relative);
+        if let Some(&(base, sent)) = published.get(&id) {
+            if item.file.id > base && item.file.id != sent {
+                published.remove(&id);
+                stats.conflict(&id);
+                if let Some(batch) = imports.as_deref_mut() {
+                    batch.remove(&item.relative);
+                }
+            }
+        } else if waiting.contains(&id) && remote.get(&id).is_none_or(|r| r.file.id < item.file.id)
+        {
+            remote.insert(id, item);
+        }
+    }
+    Ok(())
+}
+
 fn run_progress(
     drive: &mut impl Drive,
     profile: &Path,
@@ -2111,13 +2166,28 @@ fn run_progress(
     let mut deferred = Vec::new();
     let mut buffer = Vec::new();
     let mut published = BTreeMap::new();
+    let mut waiting: BTreeSet<_> = local.keys().cloned().collect();
+    let mut unchecked = 0;
     for (id, item) in local {
         tfs_telegram::transfer::check()?;
+        if unchecked == RIVAL_CHECK {
+            unchecked = 0;
+            find_rivals(
+                drive,
+                (label, chat),
+                &waiting,
+                &mut remote,
+                &mut published,
+                &mut stats,
+                imports.as_deref_mut(),
+            )?;
+        }
+        waiting.remove(&id);
+        let incoming = remote.remove(&id);
         if stats.collisions.contains(&id) {
             continue;
         }
         let relative = item.relative;
-        let incoming = remote.remove(&id);
         if blocked.contains(&id) {
             continue;
         }
@@ -2467,6 +2537,7 @@ fn run_progress(
             // acknowledged versions on the next pass.
             journal.save(&id, &record)?;
             stats.uploaded += 1;
+            unchecked += 1;
             report(json!({"event":"sync","relative":relative,"stage":"sent"}))?;
         }
         if !edited
@@ -2490,21 +2561,15 @@ fn run_progress(
         "Группа доступна только для отправки"
     );
     if !stats.retry_connection && !published.is_empty() {
-        for file in read_retry(|| drive.recent())? {
-            if let Some(item) = parse_in(label, chat, file) {
-                let id = key(&item.relative);
-                if let Some(&(base, sent)) = published.get(&id)
-                    && item.file.id > base
-                    && item.file.id != sent
-                {
-                    published.remove(&id);
-                    stats.conflict(&id);
-                    if let Some(batch) = imports.as_deref_mut() {
-                        batch.remove(&item.relative);
-                    }
-                }
-            }
-        }
+        find_rivals(
+            drive,
+            (label, chat),
+            &waiting,
+            &mut remote,
+            &mut published,
+            &mut stats,
+            imports,
+        )?;
     }
     // No implicit downloads from a manual repair, a delayed send or a stale approval.
     if !receive {

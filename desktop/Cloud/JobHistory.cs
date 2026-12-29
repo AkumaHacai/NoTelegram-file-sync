@@ -57,7 +57,7 @@ internal sealed record JobRun(Guid Id,JobBinding Binding,JobStart Start,DateTime
     internal const int SampleLimit=8;
     internal bool Retryable=>Resumable && Status is JobStatus.Interrupted or JobStatus.Failed or JobStatus.Cancelled &&
         Reason is not (JobReason.Changed or JobReason.Replaced or JobReason.Access or JobReason.Busy or JobReason.MassEdit) &&
-        (Reason!=JobReason.Throttled || Receipt!=null);
+        (Reason!=JobReason.Throttled || Receipt!=null || Binding.Kind==JobKind.Sync);
     internal bool Valid=>Id!=Guid.Empty && Binding is {Key.Length:64,Folder.Length:>0 and <=129,Destination.Length:>0 and <=129} &&
         Binding.Key.All(char.IsAsciiHexDigit) && Enum.IsDefined(Binding.Kind) && Enum.IsDefined(Start) &&
         Enum.IsDefined(Status) && Enum.IsDefined(Reason) && Enum.IsDefined(Previous) && Started!=default &&
@@ -66,16 +66,21 @@ internal sealed record JobRun(Guid Id,JobBinding Binding,JobStart Start,DateTime
         Examples is {Length:<=SampleLimit} && Examples.All(e=>e is {Path.Length:>0 and <=201,Reason.Length:>0 and <32}) &&
         (WarningKey==null || Sweep && WarningKey.Length==64 && WarningKey.All(char.IsAsciiHexDigit)) &&
         (Receipt==null || Binding.Kind==JobKind.Backup && Resumable && Receipt.Length is >0 and <=BackupCheckpoint.MaxBytes) &&
-        (RetryAt==null || Retryable && Retries<3 && (Reason is JobReason.Offline or JobReason.Unconfirmed ||
+        (RetryAt==null || Retryable && Retries<3 && (Reconcilable(Reason) ||
             Status==JobStatus.Interrupted && Reason==JobReason.Stopped && Start!=JobStart.Manual));
+
+    // A sync retry compares the folder with the chat first, so it is also safe
+    // after a rate limit. A backup still needs an explicit retry in that case.
+    private bool Reconcilable(JobReason reason)=>reason is JobReason.Offline or JobReason.Unconfirmed ||
+        reason==JobReason.Throttled && Binding.Kind==JobKind.Sync;
 
     internal JobRun End(JobStatus status,JobReason reason,DateTimeOffset now)
     {
         var result=this with {Finished=now,Status=status,Reason=reason,RetryAt=null};
         if(!result.Retryable) return result with {Receipt=null};
-        if(status!=JobStatus.Failed || reason is not (JobReason.Offline or JobReason.Unconfirmed) || Retries>=3)
+        if(status!=JobStatus.Failed || !Reconcilable(reason) || Retries>=3)
             return result;
-        return result with {RetryAt=now.AddMinutes(Retries switch {0=>1,1=>5,_=>15})};
+        return result with {RetryAt=now.AddMinutes(reason==JobReason.Throttled ? 15 : Retries switch {0=>1,1=>5,_=>15})};
     }
 
     public override string ToString()=>$"{Binding.Kind} {Status} {Reason}";
@@ -99,9 +104,8 @@ internal sealed class JobHistory(string directory,string profile)
         try
         {
             var saved=await store.Read();
-            if(saved.Length>Limit+1 || saved.Any(r=>r is not {Valid:true}) ||
-                saved.Length>Limit && !saved.Any(r=>r.Sweep && r.Status==JobStatus.Running) ||
-                saved.DistinctBy(r=>r.Id).Count()!=saved.Length) throw new InvalidDataException();
+            if(saved.Any(r=>r is not {Valid:true}) || saved.DistinctBy(r=>r.Id).Count()!=saved.Length ||
+                saved.Count(r=>!Held(saved,r))>Room(saved)) throw new InvalidDataException();
             var active=new HashSet<string>();
             for(int i=0;i<saved.Length;i++)
             {
@@ -123,19 +127,35 @@ internal sealed class JobHistory(string directory,string profile)
     internal async Task Reset()
     {
         if(Ready) throw new InvalidOperationException();
-        await store.Save([]);
+        // The last readable state can still hold a pause nobody approved.
+        await store.Save(items.Where(r=>Held(items,r)).ToArray());
         await Load();
     }
 
+    // Older builds could record a mass edit pause only here. A later run of the
+    // same job needs an approval, so the latest entry is still unanswered.
+    private static bool Held(JobRun[] list,JobRun run)=>run.Reason==JobReason.MassEdit &&
+        Array.Find(list,r=>r.Binding.Key==run.Binding.Key)?.Id==run.Id;
+
     // The serial transfer queue can have one provisional sweep. Keep its
     // crash record without evicting an older job before the outcome is known.
+    private static int Room(JobRun[] list)=>list.Any(r=>r.Sweep && r.Status==JobStatus.Running) ? Limit+1 : Limit;
+
     private static JobRun[] Bound(JobRun[] list)
     {
-        if(list.Length<=Limit) return list;
-        int remove=Array.FindLastIndex(list,r=>r.Status!=JobStatus.Running && !r.Retryable);
-        if(remove<0) throw new InvalidOperationException("Сначала завершите задания, ожидающие повтора.");
-        if(list.Length==Limit+1 && list.Any(r=>r.Sweep && r.Status==JobStatus.Running)) return list;
-        return [..list[..remove],..list[(remove+1)..]];
+        while(list.Length>Limit)
+        {
+            int remove=Array.FindLastIndex(list,r=>r.Status!=JobStatus.Running && !r.Retryable && !Held(list,r));
+            if(remove<=0) // Never the run that has just finished.
+            {
+                // A paused folder must not stop the jobs of other folders.
+                if(list.Count(r=>!Held(list,r))<=Limit) return list;
+                throw new InvalidOperationException("Сначала завершите задания, ожидающие повтора.");
+            }
+            if(list.Length<=Room(list)) return list;
+            list=[..list[..remove],..list[(remove+1)..]];
+        }
+        return list;
     }
 
     private async Task Commit(Func<JobRun[],JobRun[]> update)
@@ -155,7 +175,9 @@ internal sealed class JobHistory(string directory,string profile)
 
     // Clearing completed history never drops an in-flight checkpoint or a
     // pending retry. The user can explicitly stop retries before clearing.
-    internal Task Clear()=>Commit(list=>list.Where(r=>r.Status==JobStatus.Running || r.Retryable).ToArray());
+    // An old pause also stays until the caller confirms that it is settled.
+    internal Task Clear(Func<JobRun,bool>? settled=null)=>Commit(list=>list.Where(r=>
+        r.Status==JobStatus.Running || r.Retryable || Held(list,r) && settled?.Invoke(r)!=true).ToArray());
 
     internal Task Retire(string key)=>Commit(list=>list.Select(r=>r.Binding.Key==key && r.Retryable ?
         r with {Resumable=false,Receipt=null,RetryAt=null}:r).ToArray());

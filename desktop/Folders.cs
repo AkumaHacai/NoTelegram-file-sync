@@ -395,7 +395,8 @@ public sealed partial class MainWindow
 
     private async Task ReviewMassEdit(ScheduleItem item)
     {
-        if(_transfers.Active || !MassPaused(item.Target.Id)) throw new InvalidOperationException(ReviewSchedule);
+        if(_transfers.Active) throw new InvalidOperationException("Дождитесь окончания операции.");
+        if(!MassPaused(item.Target.Id)) throw new InvalidOperationException(ReviewSchedule);
         Progress.Visibility=Visibility.Collapsed;
         var binding=Binding(item)??throw new InvalidOperationException(ReviewSchedule);
         using var root=CloudNative.LockRoot(item.Source);
@@ -724,17 +725,24 @@ public sealed partial class MainWindow
                 if(target.SameDestination(_destination)) ShowFolderDecision();
                 return;
             }
-            catch(TemporaryDriveException ex)
+            catch(InvalidOperationException ex) when(ex is TemporaryDriveException or RejectedDriveException {Throttled:true})
             {
+                bool throttled=ex is RejectedDriveException;
                 KeepInterruptedBatch();
-                trace?.InterruptedSync(sent,JobReason.Offline);
+                trace?.InterruptedSync(sent,JobFailure(ex));
+                // An unclaimed slot stays due. Wait for the recovery timer
+                // instead of asking a throttled chat again on the next tick.
+                if(scheduled!=null && _syncRules.GetValueOrDefault(id)==scheduled && _waitingForAccess.Add(id)) PlanRecovery();
                 if(_folders.GetValueOrDefault(id)!=path || !_connections.TryGetValue(id,out var connection)) return;
                 // Resume by reconciling the journal, never by repeating a raw send.
                 var now=DateTimeOffset.UtcNow;
-                foreach(var file in resumed??[])
+                // Frequent file probes must not extend a rate limit. The next
+                // full check covers these files and has its own delay.
+                if(throttled && resumed!=null && pending!=null) pending.Interrupted(Environment.TickCount64);
+                else foreach(var file in resumed??[])
                     if(file.AfterOutage(connection.Identity,now) is {} later)
                         ReportBusy(target,path,later.Name,null,null,restored:later);
-                job.Warning=T("Временная ошибка Telegram. Папка осталась подключённой.");
+                job.Warning=throttled ? ReasonText(JobReason.Throttled) : T("Временная ошибка Telegram. Папка осталась подключённой.");
                 if(_destination.Id==id) { _rowStages.Clear(); Filter(); }
                 Notify(job.Warning,InfoBarSeverity.Warning,TargetLabel(target));
                 await RecordSyncIssues(profile,target,path,[new("",DriveClient.Display(ErrorMessage(ex)))]);

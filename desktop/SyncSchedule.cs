@@ -24,6 +24,8 @@ public sealed partial class MainWindow
             _syncStore=store;
         }
         catch { Notify(SyncRuleError,InfoBarSeverity.Warning); return; }
+        // A missing chat or drive can postpone the folder for a long time.
+        await HoldOldPauses();
         if(_syncRules.Keys.Any(id=>id<0) && !Client.DirectoryLoaded) await WarmDirectory(Client);
         bool paused=false;
         foreach(var rule in _syncRules.Values.ToArray())
@@ -125,10 +127,7 @@ public sealed partial class MainWindow
         _awaitingDirectory.Remove(id);
         _connections[id]=(rule.Identity,rule.Rules,rule.ReceiveSaved);
         _folders.Add(id,path);
-        if(rule.MassReviewRequired ||
-            Binding(new(target,path,rule)) is {} binding &&
-            _history?.Last(binding.Key) is {Reason:JobReason.MassEdit} pause && pause.Id!=rule.ReviewedMassEdit)
-            _pausedSyncReasons[id]=JobReason.MassEdit;
+        if(NeedsMassReview(rule)) await HoldForReview(rule);
         else _pausedSyncReasons.Remove(id);
         PlanRecovery();
         RefreshTray();
@@ -141,6 +140,49 @@ public sealed partial class MainWindow
         if(rule.OnChange && !MassPaused(id)) AttachWaits(target,path,null);
     }
 
+    private bool NeedsMassReview(SyncRule rule)=>rule.MassReviewRequired ||
+        Binding(new(rule.Target,rule.Source,rule)) is {} binding &&
+        _history?.Last(binding.Key) is {Reason:JobReason.MassEdit} pause && pause.Id!=rule.ReviewedMassEdit;
+
+    // Copy an old pause into the rule, so only an explicit approval can release
+    // the folder. Until that is on disk, the history keeps its own entry.
+    private async Task<bool> HoldForReview(SyncRule rule)
+    {
+        long id=rule.Target.Id;
+        if(_folders.GetValueOrDefault(id)==rule.Source) _pausedSyncReasons[id]=JobReason.MassEdit;
+        if(rule.MassReviewRequired) return true;
+        bool waiting=_awaitingDirectory.Contains(id);
+        try { await SaveSyncRule(id,rule with {MassReviewRequired=true}); }
+        catch(InvalidOperationException) { Notify(SyncRuleError,InfoBarSeverity.Warning); return false; }
+        // Saving the pause must not cancel the reconnection of a missing chat.
+        if(waiting && !_folders.ContainsKey(id)) { _awaitingDirectory.Add(id); PlanRecovery(); }
+        return true;
+    }
+
+    // The history can become readable after the folders are already attached,
+    // and an earlier save could have failed.
+    private async Task HoldOldPauses()
+    {
+        var held=_syncRules.Values.Where(NeedsMassReview).ToArray();
+        // Stop every attached folder before the first save can yield.
+        foreach(var rule in held)
+            if(_folders.GetValueOrDefault(rule.Target.Id)==rule.Source) _pausedSyncReasons[rule.Target.Id]=JobReason.MassEdit;
+        UpdateSyncTimer();
+        UpdateAccount();
+        foreach(var rule in held)
+            if(ReferenceEquals(_syncRules.GetValueOrDefault(rule.Target.Id),rule) && !await HoldForReview(rule)) break;
+    }
+
+    // Rules that could not be read may still depend on their history entry.
+    private bool PauseSettled(JobRun run)=>_syncStore is {Skipped:0} && !_syncRules.Values.Any(rule=>
+        !rule.MassReviewRequired && NeedsMassReview(rule) && Binding(new(rule.Target,rule.Source,rule))?.Key==run.Binding.Key);
+
+    private async Task ClearJobHistory(JobHistory history)
+    {
+        await HoldOldPauses();
+        await history.Clear(PauseSettled);
+    }
+
     private async Task SaveSyncRule(long chat,SyncRule? replacement)
     {
         if(_syncStore==null || replacement!=null && (!replacement.Valid || replacement.Target.Id!=chat))
@@ -148,6 +190,8 @@ public sealed partial class MainWindow
         var old=_syncRules.GetValueOrDefault(chat);
         var changed=old?.OnChange!=replacement?.OnChange || old?.Calendar!=replacement?.Calendar || old?.ReceiveSaved!=replacement?.ReceiveSaved ||
             old?.Rules!=replacement?.Rules;
+        // An unreadable history can hold an old pause under the current revision.
+        if(changed && old!=null && replacement?.Source==old.Source && _history is {Ready:false}) throw new JobHistoryException();
         if(replacement!=null)
             replacement=replacement with {Revision=changed?Guid.NewGuid():old?.Revision};
         var updated=_syncRules.Values.Where(r=>r.Target.Id!=chat).ToList();
