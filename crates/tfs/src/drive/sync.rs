@@ -1914,6 +1914,12 @@ impl Rivals {
         for _ in 0..10_000 {
             tfs_telegram::transfer::check()?;
             let page = read_retry(|| drive.history(chat, before))?;
+            // Even after the sent document was seen, an empty reply before
+            // the lower boundary can hide another version. Accept this end
+            // of history only if Telegram confirms the boundary was deleted.
+            if self.since > 0 && page.next.is_none() && page.files.is_empty() {
+                self.unseen.insert(self.since);
+            }
             for file in page.files {
                 if file.chat_id != chat || !file.mine || file.id <= self.since {
                     continue;

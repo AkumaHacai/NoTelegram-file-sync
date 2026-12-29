@@ -1551,7 +1551,14 @@ fn rival_check_uses_physical_history_across_busy_and_filtered_pages() -> Result<
 
 #[test]
 fn interrupted_or_stuck_history_resumes_without_republishing() -> Result<()> {
-    for stuck in [false, true] {
+    // The first page may already contain our send. A later empty response
+    // can still hide a competitor behind text or file parts.
+    for (interrupt, stuck, stale) in [
+        (Some(3), false, None),
+        (None, true, None),
+        (None, false, Some(3)),
+        (None, false, Some(4)),
+    ] {
         let (_temp, profile, root) = folder()?;
         let mut drive = Fake {
             chat: -7,
@@ -1563,19 +1570,28 @@ fn interrupted_or_stuck_history_resumes_without_republishing() -> Result<()> {
         drive.traffic = 130;
         drive.rival = Some((1, "a".into()));
         drive.history_reads = 0;
-        // The preflight head, then two verification pages.
-        drive.interrupt_history = (!stuck).then_some(3);
+        drive.interrupt_history = interrupt;
         drive.stuck_history = stuck;
-        assert!(run(&mut drive, &profile, 41, -7, &root, 100).is_err());
-        assert_eq!(drive.history_reads, 3);
+        drive.stale_history = stale;
+        let error = run(&mut drive, &profile, 41, -7, &root, 100).unwrap_err();
+        if stale.is_some() {
+            assert!(tfs_telegram::SyncStop::is_transient(&error));
+        }
+        assert_eq!(drive.history_reads, stale.unwrap_or(3));
         assert_eq!(drive.messages.len(), 133);
         drive.stuck_history = false;
         drive.interrupt_history = None;
+        drive.stale_history = None;
         drive.history_reads = 0;
+        if stale == Some(4) {
+            // The oldest message really can disappear between two passes.
+            assert_eq!(drive.messages.remove(0).0.id, 1);
+        }
+        let remaining = drive.messages.len();
         let recovered = run(&mut drive, &profile, 41, -7, &root, 100)?;
         assert_eq!(recovered["uploaded"], 0);
         assert_eq!(recovered["conflicts"], 1);
-        assert_eq!(drive.messages.len(), 133);
+        assert_eq!(drive.messages.len(), remaining);
         assert_eq!(fs::read(root.join("a"))?, b"our edit");
         drive.history_reads = 0;
         let settled = run(&mut drive, &profile, 41, -7, &root, 100)?;
