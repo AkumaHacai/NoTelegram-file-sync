@@ -476,24 +476,22 @@ impl Resent {
         if !path.try_exists()? {
             return Ok(Self::default());
         }
-        let mut file = files::guard(&path)?;
+        let file = files::guard(&path)?;
         let size = file.metadata()?.len();
         ensure!(
             single_link(&file)?
                 && paths::resolve(&path)? == path
                 && size > 0
-                && size.is_multiple_of(32)
                 && size <= 1024 * 1024,
             "{CONFLICT}"
         );
-        let mut bytes = Vec::new();
-        file.read_to_end(&mut bytes)?;
-        ensure!(bytes.len() as u64 == size, "{CONFLICT}");
-        let mut hashes = Vec::new();
-        for chunk in bytes.chunks_exact(32) {
-            hashes.push(blake3::Hash::from(<[u8; 32]>::try_from(chunk)?));
-        }
-        Ok(Self(hashes))
+        let mut bytes = Vec::with_capacity(size as usize);
+        file.take(size + 1).read_to_end(&mut bytes)?;
+        let (hashes, tail) = bytes.as_chunks::<32>();
+        ensure!(bytes.len() as u64 == size && tail.is_empty(), "{CONFLICT}");
+        Ok(Self(
+            hashes.iter().copied().map(blake3::Hash::from).collect(),
+        ))
     }
 
     // Commit before the new attempt can reach Telegram.
