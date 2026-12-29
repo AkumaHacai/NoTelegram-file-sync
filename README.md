@@ -8,15 +8,15 @@ NoTFS connects a folder on your PC to **Saved Messages**, a group you administer
 
 [Telegram feedback bot](https://t.me/ReplyForMe_app)
 
-**Windows 11 x64 and ARM64 / NoTFS 0.9.3 / Apache-2.0**
+**Windows 11 x64 and ARM64 / NoTFS 0.9.4 / Apache-2.0**
 
-**[What's new in 0.9.3](https://github.com/AkumaHacai/NoTelegram-file-sync/releases/tag/v0.9.3)**
+**[What's new in 0.9.4](https://github.com/AkumaHacai/NoTelegram-file-sync/releases/tag/v0.9.4)**
 
-Folder sync and cloud mode now send batches of 20 or more edits automatically. Previous versions stay in Telegram. If an earlier release paused a folder, check it and confirm once to resume.
+The file list now follows the edge of the window more smoothly as you resize it. The chat pane stays in place when you switch between wide and compact layouts.
 
 [Download MSI or ZIP](https://github.com/AkumaHacai/NoTelegram-file-sync/releases/latest) / [Get started](#get-started) / [Schedule](#file-versions-and-full-backups) / [Proxy](#connect-through-a-proxy) / [Restore a backup](#restore-a-backup) / [Test results](docs/status.md) / [Roadmap](ROADMAP.md) / [Sign-in guide for CIS users in Russian](docs/telegram-sign-in.ru.md)
 
-[MSI x64](https://github.com/AkumaHacai/NoTelegram-file-sync/releases/download/v0.9.3/NoTFS-0.9.3-win-x64.msi) / [MSI ARM64](https://github.com/AkumaHacai/NoTelegram-file-sync/releases/download/v0.9.3/NoTFS-0.9.3-win-arm64.msi) / [ZIP x64](https://github.com/AkumaHacai/NoTelegram-file-sync/releases/download/v0.9.3/NoTFS-0.9.3-win-x64.zip) / [ZIP ARM64](https://github.com/AkumaHacai/NoTelegram-file-sync/releases/download/v0.9.3/NoTFS-0.9.3-win-arm64.zip) / [SHA-256](https://github.com/AkumaHacai/NoTelegram-file-sync/releases/download/v0.9.3/SHA256SUMS.txt)
+[MSI x64](https://github.com/AkumaHacai/NoTelegram-file-sync/releases/download/v0.9.4/NoTFS-0.9.4-win-x64.msi) / [MSI ARM64](https://github.com/AkumaHacai/NoTelegram-file-sync/releases/download/v0.9.4/NoTFS-0.9.4-win-arm64.msi) / [ZIP x64](https://github.com/AkumaHacai/NoTelegram-file-sync/releases/download/v0.9.4/NoTFS-0.9.4-win-x64.zip) / [ZIP ARM64](https://github.com/AkumaHacai/NoTelegram-file-sync/releases/download/v0.9.4/NoTFS-0.9.4-win-arm64.zip) / [SHA-256](https://github.com/AkumaHacai/NoTelegram-file-sync/releases/download/v0.9.4/SHA256SUMS.txt)
 
 > Start with copies of a few files. Keep an independent backup. NoTFS is an unofficial client that uses the Telegram API. Signing in grants it access to your account. **Only the Backups feature encrypts files before upload.** Chat members can read ordinary uploads, synced files and their relative paths.
 
@@ -131,7 +131,7 @@ If the connection drops, select the same backup and destination again. NoTFS rec
 
 ## Updates and development
 
-**Updating to 0.9.3.** Wait for transfers to finish, then choose **Settings → Check for updates**. Quit NoTFS, including the tray instance, before running an MSI manually. Updates use the system HTTP connection. TG WS Proxy is for Telegram.
+**Updating to 0.9.4.** Wait for transfers to finish, then choose **Settings → Check for updates**. Quit NoTFS, including the tray instance, before running an MSI manually. Updates use the system HTTP connection. TG WS Proxy is for Telegram.
 
 Extract the portable ZIP to a new directory. Disable startup in the old copy before moving it. To switch the app used by Explorer commands, open Explorer settings in the desired copy of NoTFS and choose **Apply**.
 

@@ -1,8 +1,14 @@
 # NoTFS test results
 
-**29 December 2026 UTC / Windows 11** / [NoTFS 0.9.3](https://github.com/AkumaHacai/NoTelegram-file-sync/releases/tag/v0.9.3) / [Regular channel](https://github.com/AkumaHacai/NoTelegram-file-sync/releases/latest) / [Changes](../CHANGELOG.md). Use disposable files for a first test. Keep an independent backup and recovery keys outside the source folder.
+**29 December 2026 UTC / Windows 11** / [NoTFS 0.9.4](https://github.com/AkumaHacai/NoTelegram-file-sync/releases/tag/v0.9.4) / [Regular channel](https://github.com/AkumaHacai/NoTelegram-file-sync/releases/latest) / [Changes](../CHANGELOG.md). Use disposable files for a first test. Keep an independent backup and recovery keys outside the source folder.
 
 [Getting started](../README.md) / [Руководство для Windows](desktop.md) / [Проверки на русском](#что-проверяли) / [Release checklist](release.md)
+
+## 0.9.4 window resizing
+
+On Windows x64 at 100% scaling with animations enabled, we compared two instrumented builds using the same 50 synthetic documents. During 140 width changes within one layout, per-row column setup ran 7,140 times on 0.9.3 and zero times with the fix. With 12 rows visible, the list prepared 18 rows instead of 50. When switching layouts, the file list was offset in 9 of 156 sampled frames before the fix and 0 of 156 after it.
+
+These are local measurements. Very fast dragging can still expose the background briefly. The [automated window checks](../desktop/AdaptiveLayoutChecks.cs) exercise the real WinUI window, including repeated transitions between layouts. See the [release notes](https://github.com/AkumaHacai/NoTelegram-file-sync/releases/tag/v0.9.4) for installer checks on each architecture.
 
 ## 0.9.3 Windows checks
 
@@ -251,6 +257,8 @@ dotnet run --project desktop/tests/AdapterSmoke.csproj -c Release -- --database-
 ```
 
 ## Что проверяли
+
+**[Версия 0.9.4](#094-window-resizing).** На Windows x64 с масштабом 100% и включённой анимацией сравнили две сборки на 50 вымышленных документах. При смене ширины списка смещение было видно на 9 из 156 кадров в 0.9.3. После исправления его не увидели ни на одном из 156 кадров. При очень быстром растягивании окна на мгновение может быть виден фон.
 
 **[Версия 0.9.3](#093-windows-checks).** Проверили потерю ответа при одновременной правке на двух устройствах. Временный профиль открывали по очереди в коде 0.9.3 и 0.9.2. В шести сценариях для группы и «Избранного» предупреждение появилось ровно один раз. Обе версии файла сохранились. Повторных передач не было. Ответы Telegram имитировал локальный тест. Отдельно проверили краткую блокировку индекса и журнала в Windows.
 

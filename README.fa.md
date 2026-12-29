@@ -10,15 +10,15 @@
 
 [ربات بازخورد تلگرام](https://t.me/ReplyForMe_app)
 
-**ویندوز ۱۱ برای x64 و ARM64 / NoTFS 0.9.3 / Apache-2.0**
+**ویندوز ۱۱ برای x64 و ARM64 / NoTFS 0.9.4 / Apache-2.0**
 
-**[تغییرات 0.9.3](https://github.com/AkumaHacai/NoTelegram-file-sync/releases/tag/v0.9.3)**
+**[تغییرات 0.9.4](https://github.com/AkumaHacai/NoTelegram-file-sync/releases/tag/v0.9.4)**
 
-اکنون در حالت ابری و همگام‌سازی پوشه، حتی اگر ۲۰ فایل یا بیشتر تغییر کرده باشند، ویرایش‌ها خودکار ارسال می‌شوند. نسخه‌های قبلی در تلگرام می‌مانند. اگر نسخهٔ قبلی برنامه همگام‌سازی پوشه‌ای را متوقف کرده، فایل‌ها را بررسی کنید و برای ادامه یک بار ارسال را تأیید کنید.
+هنگام تغییر اندازهٔ پنجره، فهرست فایل‌ها روان‌تر با لبهٔ پنجره حرکت می‌کند. با جابه‌جایی بین نمای عریض و فشرده، فهرست فایل‌ها دیگر به‌خاطر نوار کناری گفتگوها ناگهان جابه‌جا نمی‌شود.
 
 [دریافت MSI یا ZIP](https://github.com/AkumaHacai/NoTelegram-file-sync/releases/latest) / [شروع کار](#شروع-کار) / [زمان‌بندی](#نسخههای-فایل-و-پشتیبانگیری-کامل) / [پروکسی](#اتصال-از-طریق-پروکسی) / [بازیابی](#بازیابی-نسخه-پشتیبان) / [نتایج آزمون](docs/status.md) / [نقشهٔ راه](ROADMAP.md)
 
-[MSI x64](https://github.com/AkumaHacai/NoTelegram-file-sync/releases/download/v0.9.3/NoTFS-0.9.3-win-x64.msi) / [MSI ARM64](https://github.com/AkumaHacai/NoTelegram-file-sync/releases/download/v0.9.3/NoTFS-0.9.3-win-arm64.msi) / [ZIP x64](https://github.com/AkumaHacai/NoTelegram-file-sync/releases/download/v0.9.3/NoTFS-0.9.3-win-x64.zip) / [ZIP ARM64](https://github.com/AkumaHacai/NoTelegram-file-sync/releases/download/v0.9.3/NoTFS-0.9.3-win-arm64.zip) / [SHA-256](https://github.com/AkumaHacai/NoTelegram-file-sync/releases/download/v0.9.3/SHA256SUMS.txt)
+[MSI x64](https://github.com/AkumaHacai/NoTelegram-file-sync/releases/download/v0.9.4/NoTFS-0.9.4-win-x64.msi) / [MSI ARM64](https://github.com/AkumaHacai/NoTelegram-file-sync/releases/download/v0.9.4/NoTFS-0.9.4-win-arm64.msi) / [ZIP x64](https://github.com/AkumaHacai/NoTelegram-file-sync/releases/download/v0.9.4/NoTFS-0.9.4-win-x64.zip) / [ZIP ARM64](https://github.com/AkumaHacai/NoTelegram-file-sync/releases/download/v0.9.4/NoTFS-0.9.4-win-arm64.zip) / [SHA-256](https://github.com/AkumaHacai/NoTelegram-file-sync/releases/download/v0.9.4/SHA256SUMS.txt)
 
 > ابتدا با چند فایل آزمایشی کار کنید و از داده‌های مهم یک نسخهٔ مستقل نگه دارید. NoTFS برنامه‌ای غیررسمی است که از Telegram API استفاده می‌کند و با ورود، به حساب شما دسترسی دارد. **برنامه فقط نسخه‌های پشتیبان را پیش از ارسال رمزگذاری می‌کند.** در حالت بارگذاری عادی، همگام‌سازی و حالت ابری، اعضای گفتگو می‌توانند محتوا و مسیر نسبی فایل‌ها را ببینند.
 
@@ -138,7 +138,7 @@ NoTFS ابتدا دسترسی مستقیم به `telegram.org` را بررسی �
 
 ## به‌روزرسانی و توسعه
 
-**به‌روزرسانی به 0.9.3.** پس از پایان انتقال‌ها، **تنظیمات ← بررسی به‌روزرسانی** را انتخاب کنید. پیش از نصب دستی MSI، از برنامه و نماد آن کنار ساعت خارج شوید. به‌روزرسانی از اتصال HTTP سیستم استفاده می‌کند. TG WS Proxy فقط برای تلگرام است.
+**به‌روزرسانی به 0.9.4.** پس از پایان انتقال‌ها، **تنظیمات ← بررسی به‌روزرسانی** را انتخاب کنید. پیش از نصب دستی MSI، از برنامه و نماد آن کنار ساعت خارج شوید. به‌روزرسانی از اتصال HTTP سیستم استفاده می‌کند. TG WS Proxy فقط برای تلگرام است.
 
 نسخهٔ قابل حمل را در پوشه‌ای تازه استخراج کنید. پیش از انتقال، اجرای خودکار نسخهٔ قبلی را غیرفعال کنید. برای تغییر برنامهٔ مربوط به فرمان‌های فایل اکسپلورر، تنظیمات آن را در نسخهٔ دلخواه NoTFS باز کنید و **اعمال** را بزنید.
 

@@ -1,5 +1,12 @@
 # NoTFS changes
 
+## 0.9.4 for Windows 11
+
+- The file list follows the window more closely as you drag an edge. NoTFS prepares fewer rows outside the visible area and stops reconfiguring every row on each change of width.
+- The chat pane stays aligned when you switch between wide and compact layouts. Opening it from the menu still uses the normal Windows animation.
+- The window background follows the active theme while WinUI draws the next frame. Very fast dragging can still briefly reveal the background.
+- Upgrade from 0.9.3 using the MSI for your architecture or extract the ZIP into a new folder. Sync settings, file versions and recovery keys are unchanged. See the [test results](docs/status.md#094-window-resizing) and [release notes](https://github.com/AkumaHacai/NoTelegram-file-sync/releases/tag/v0.9.4) for checksums and test coverage.
+
 ## 0.9.3 for Windows 11
 
 - Folder sync and cloud mode upload 20 or more edits without pausing. Each changed file keeps its previous versions in Telegram. A folder already paused in 0.9.2 needs one confirmation.

@@ -8,15 +8,15 @@ NoTFS связывает папку на ПК с **«Избранным»**, г�
 
 [Telegram-бот обратной связи](https://t.me/ReplyForMe_app)
 
-**Windows 11 x64 и ARM64 / NoTFS 0.9.3 / Apache-2.0**
+**Windows 11 x64 и ARM64 / NoTFS 0.9.4 / Apache-2.0**
 
-**[Что нового в 0.9.3](https://github.com/AkumaHacai/NoTelegram-file-sync/releases/tag/v0.9.3)**
+**[Что нового в 0.9.4](https://github.com/AkumaHacai/NoTelegram-file-sync/releases/tag/v0.9.4)**
 
-Синхронизация и режим облака теперь отправляют правки автоматически, даже если изменились 20 файлов и больше. Прежние версии остаются в Telegram. Если старая версия приостановила папку, проверьте её и один раз подтвердите отправку.
+При растягивании окна список файлов плавнее следует за рамкой. При переходе между узким и широким окном список больше не скачет из-за панели чатов.
 
 [Скачать MSI или ZIP](https://github.com/AkumaHacai/NoTelegram-file-sync/releases/latest) / [Как начать](#как-начать) / [Расписание](#версии-файлов-и-полные-копии) / [Прокси](#подключение-через-прокси) / [Восстановление](#как-восстановить-зашифрованную-копию) / [Проверки](docs/status.md#что-проверяли) / [План](ROADMAP.md) / [Памятка по входу для СНГ](docs/telegram-sign-in.ru.md)
 
-[MSI x64](https://github.com/AkumaHacai/NoTelegram-file-sync/releases/download/v0.9.3/NoTFS-0.9.3-win-x64.msi) / [MSI ARM64](https://github.com/AkumaHacai/NoTelegram-file-sync/releases/download/v0.9.3/NoTFS-0.9.3-win-arm64.msi) / [ZIP x64](https://github.com/AkumaHacai/NoTelegram-file-sync/releases/download/v0.9.3/NoTFS-0.9.3-win-x64.zip) / [ZIP ARM64](https://github.com/AkumaHacai/NoTelegram-file-sync/releases/download/v0.9.3/NoTFS-0.9.3-win-arm64.zip) / [SHA-256](https://github.com/AkumaHacai/NoTelegram-file-sync/releases/download/v0.9.3/SHA256SUMS.txt)
+[MSI x64](https://github.com/AkumaHacai/NoTelegram-file-sync/releases/download/v0.9.4/NoTFS-0.9.4-win-x64.msi) / [MSI ARM64](https://github.com/AkumaHacai/NoTelegram-file-sync/releases/download/v0.9.4/NoTFS-0.9.4-win-arm64.msi) / [ZIP x64](https://github.com/AkumaHacai/NoTelegram-file-sync/releases/download/v0.9.4/NoTFS-0.9.4-win-x64.zip) / [ZIP ARM64](https://github.com/AkumaHacai/NoTelegram-file-sync/releases/download/v0.9.4/NoTFS-0.9.4-win-arm64.zip) / [SHA-256](https://github.com/AkumaHacai/NoTelegram-file-sync/releases/download/v0.9.4/SHA256SUMS.txt)
 
 > Для знакомства возьмите копии нескольких файлов. Храните важные данные ещё в одном месте. NoTFS работает через Telegram API. Вход даёт этому неофициальному клиенту доступ к аккаунту. **Приложение шифрует данные перед отправкой только в режиме резервного копирования.** При обычной загрузке, синхронизации и экономии места участники чата видят содержимое и относительные пути.
 
@@ -131,7 +131,7 @@ Windows защищает сохранённые параметры в вашем
 
 ## Обновления и разработка
 
-**Переход на 0.9.3.** Дождитесь окончания передач и откройте **Настройки → Проверить обновления**. Для обновления через MSI полностью закройте NoTFS, в том числе в трее. Прокси TG WS используется для Telegram. Обновления скачиваются через системное HTTP-подключение.
+**Переход на 0.9.4.** Дождитесь окончания передач и откройте **Настройки → Проверить обновления**. Для обновления через MSI полностью закройте NoTFS, в том числе в трее. Прокси TG WS используется для Telegram. Обновления скачиваются через системное HTTP-подключение.
 
 Распакуйте переносную версию в новую папку. Если для старой копии включён автозапуск, отключите его до переноса. Чтобы сменить приложение для команд Проводника, откройте его настройки в нужной копии NoTFS и нажмите **Применить**.
 

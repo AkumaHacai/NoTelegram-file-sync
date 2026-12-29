@@ -4,10 +4,11 @@
 
 Windows 11 x64 and ARM64 / Updated 29 December 2026
 
-## Available in 0.9.3
+## Available in 0.9.4
 
-**[Stable 0.9.3](https://github.com/AkumaHacai/NoTelegram-file-sync/releases/tag/v0.9.3)** includes the restore work from [0.8](docs/technical-plan.md#08). There is no separate 0.8 release.
+**[Stable 0.9.4](https://github.com/AkumaHacai/NoTelegram-file-sync/releases/tag/v0.9.4)** includes the restore work from [0.8](docs/technical-plan.md#08). There is no separate 0.8 release.
 
+- Resize the window with less lag in the file list when the chat pane opens or closes.
 - Folder sync and cloud mode send large batches of changes automatically. An older pause needs one confirmation. Sync resumes interrupted checks for competing edits even after a temporary return to 0.9.2.
 - Check your key, backup parts, download size and space on each drive before restoring. Resume in the same folder and open the report from Transfers. Verified temporary parts expire after seven days of inactivity and are cleaned up on startup.
 - Choose [startup and background mode](docs/technical-plan.md#09) independently. Both are off by default. Pause, resume or quit from the notification area.
@@ -36,8 +37,9 @@ A mobile app, a separate drive letter and a media player are outside these Windo
 
 ## План на русском
 
-**[Стабильная 0.9.3](https://github.com/AkumaHacai/NoTelegram-file-sync/releases/tag/v0.9.3)** включает восстановление из [0.8](docs/technical-plan.md#08). Отдельного выпуска 0.8 нет.
+**[Стабильная 0.9.4](https://github.com/AkumaHacai/NoTelegram-file-sync/releases/tag/v0.9.4)** включает восстановление из [0.8](docs/technical-plan.md#08). Отдельного выпуска 0.8 нет.
 
+- При изменении размера окна список файлов плавнее следует за рамкой, в том числе при появлении и скрытии панели чатов.
 - Синхронизация и режим облака отправляют большие серии правок автоматически. Для прежней паузы нужно одно подтверждение. Прерванная сверка версий продолжится даже после временного возврата к 0.9.2.
 - До восстановления проверьте ключ, части копии, объём загрузки и место на каждом диске. Прерванное восстановление можно продолжить в той же папке. Откройте отчёт из очереди передач. После семи дней без использования NoTFS при запуске удалит временные части.
 - Включите [автозапуск и работу в фоне](docs/technical-plan.md#09) по отдельности. По умолчанию обе настройки выключены. Из трея можно приостановить работу, продолжить её или выйти.
