@@ -1,6 +1,6 @@
 //! 0.9.2 replays the send log and rewrites the index without review fields.
 //! This companion can only request a history check for an existing receipt.
-use super::{Index, Record, unsafe_meta};
+use super::{Index, Record, replace_file, retry_locked, unsafe_meta};
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::fs::{self, File};
@@ -135,7 +135,7 @@ impl<'a> Reviews<'a> {
             .filter_map(|(id, r)| Check::pending(self.scope, id, r))
             .peekable();
         if pending.peek().is_none() {
-            fs::remove_file(&self.path)?;
+            retry_locked(|| fs::remove_file(&self.path))?;
             return Ok(());
         }
         let mut tmp = tempfile::NamedTempFile::new_in(self.path.parent().context("Нет профиля")?)?;
@@ -147,7 +147,7 @@ impl<'a> Reviews<'a> {
             out.flush()?;
         }
         tmp.as_file().sync_all()?;
-        self.file = Some(tmp.persist(&self.path)?);
+        self.file = Some(replace_file(tmp, &self.path)?);
         Ok(())
     }
 

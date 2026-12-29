@@ -1918,6 +1918,95 @@ fn short_history_stops_after_a_bounded_window_of_filtered_messages() -> Result<(
     Ok(())
 }
 
+#[cfg(windows)]
+#[test]
+fn short_lock_does_not_fail_a_finished_sync() -> Result<()> {
+    use std::os::windows::fs::OpenOptionsExt;
+    for extension in ["json", "review"] {
+        let (_temp, profile, root) = folder()?;
+        let mut drive = Fake {
+            chat: -7,
+            ..Default::default()
+        };
+        fs::write(root.join("a"), b"base")?;
+        run(&mut drive, &profile, 41, -7, &root, 100)?;
+        fs::write(root.join("a"), b"our edit")?;
+        let path = index_path(&profile, 41, -7, &paths::resolve(&root)?)?;
+        let file = path.with_extension(extension);
+        let mut release = None;
+        let result = run_progress(
+            &mut drive,
+            &profile,
+            41,
+            -7,
+            &root,
+            Policy {
+                receive: false,
+                snapshot: None,
+                rules: &Rules::SYNC,
+                limit: 100,
+                repair: false,
+                retry: None,
+                approval: None,
+                resend: None,
+                imports: None,
+            },
+            &mut |event| {
+                if event["stage"] == "sent" {
+                    // Share reading and writing, but not deletion or rename.
+                    let lock = File::options().read(true).share_mode(3).open(&file)?;
+                    release = Some(std::thread::spawn(move || {
+                        std::thread::sleep(std::time::Duration::from_millis(100));
+                        drop(lock);
+                    }));
+                }
+                Ok(())
+            },
+        );
+        release.unwrap().join().unwrap();
+        assert_eq!(result?["uploaded"], 1, "{extension}");
+        assert!(!path.with_extension("review").exists());
+    }
+    Ok(())
+}
+
+#[test]
+fn lost_reply_still_reports_a_concurrent_edit_once() -> Result<()> {
+    for chat in [-7, 0] {
+        for (rival, edited) in [(true, false), (true, true), (false, false), (false, true)] {
+            let (_temp, profile, root) = folder()?;
+            let mut drive = Fake {
+                chat,
+                ..Default::default()
+            };
+            fs::write(root.join("a"), b"base")?;
+            run(&mut drive, &profile, 41, chat, &root, 100)?;
+            fs::write(root.join("a"), b"our edit")?;
+            drive.rival = rival.then(|| (1, "a".into()));
+            let sent = if rival { 3 } else { 2 };
+            drive.timeout_at = Some(sent);
+            let lost = run(&mut drive, &profile, 41, chat, &root, 100)?;
+            assert_eq!(lost["unconfirmed"], true);
+            if edited {
+                fs::write(root.join("a"), b"next edit")?;
+            }
+            // An interrupted check keeps the base for the next attempt.
+            drive.history_reads = 0;
+            drive.stale_history = Some(2);
+            assert!(run(&mut drive, &profile, 41, chat, &root, 100).is_err());
+            assert_eq!(drive.messages.len() as i64, sent);
+            drive.stale_history = None;
+            for (conflicts, uploaded) in [(u64::from(rival), u64::from(edited)), (0, 0)] {
+                let result = run(&mut drive, &profile, 41, chat, &root, 100)?;
+                assert_eq!(result["conflicts"], conflicts, "chat={chat} {result}");
+                assert_eq!(result["uploaded"], uploaded, "chat={chat} {result}");
+            }
+            assert_eq!(drive.messages.len() as i64, sent + i64::from(edited));
+        }
+    }
+    Ok(())
+}
+
 #[test]
 fn interrupted_or_stuck_history_resumes_without_republishing() -> Result<()> {
     // The first page may already contain our send. A later empty response

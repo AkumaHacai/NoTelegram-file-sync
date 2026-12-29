@@ -310,6 +310,7 @@ struct Record {
     review_from: Option<i64>,
     // Older indexes only know the chat boundary. The original document can
     // predate it when the first history page was short and search lagged.
+    // An unconfirmed send keeps only this field until its receipt is found.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     review_base: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -367,9 +368,35 @@ impl Index {
             writer.flush()?;
         }
         temp.as_file().sync_all()?;
-        temp.persist(path).map_err(|e| e.error)?;
+        replace_file(temp, path)?;
         Ok(())
     }
+}
+
+// Antivirus or backup software can briefly hold a file without sharing its
+// deletion. Repeat only the local step, never a send. A lasting lock still fails.
+fn retry_locked<T>(mut commit: impl FnMut() -> std::io::Result<T>) -> std::io::Result<T> {
+    for delay in [15, 30, 60, 120] {
+        match commit() {
+            // Access denied, sharing violation, lock violation.
+            Err(e) if cfg!(windows) && matches!(e.raw_os_error(), Some(5 | 32 | 33)) => {
+                std::thread::sleep(std::time::Duration::from_millis(delay));
+            }
+            result => return result,
+        }
+    }
+    commit()
+}
+
+fn replace_file(temp: tempfile::NamedTempFile, path: &Path) -> std::io::Result<File> {
+    let mut temp = Some(temp);
+    retry_locked(|| {
+        let ready = temp.take().ok_or(std::io::ErrorKind::NotFound)?;
+        ready.persist(path).map_err(|e| {
+            temp = Some(e.file);
+            e.error
+        })
+    })
 }
 
 // Two small durable lines per upload avoid rewriting the whole index for every
@@ -1982,6 +2009,43 @@ impl Rivals {
     }
 }
 
+// A send without a reply never had its history check. Look for another version
+// between its base and the receipt, at most 100 messages back like the check above.
+fn hidden_rival(
+    drive: &mut impl Drive,
+    (label, chat): (&str, i64),
+    id: &str,
+    base: i64,
+    sent: i64,
+) -> Result<bool> {
+    let mut before = sent;
+    let mut scanned = 0;
+    while before > base && scanned < 100 {
+        tfs_telegram::transfer::check()?;
+        let (page, count) = read_retry(|| drive.history(chat, Some(before)))?;
+        scanned += count;
+        for file in page.files {
+            if file.id > base
+                && file.id < sent
+                && parse_in(label, chat, file).is_some_and(|item| key(&item.relative) == id)
+            {
+                return Ok(true);
+            }
+        }
+        let Some(next) = page.next else {
+            // An empty reply above an existing base is incomplete history.
+            ensure!(
+                !read_retry(|| drive.missing(&[base]))?.is_empty(),
+                tfs_telegram::SyncStop::cold_chat()
+            );
+            break;
+        };
+        ensure!(next > 0 && next < before, "Повтор страницы Telegram");
+        before = next;
+    }
+    Ok(false)
+}
+
 fn run_progress(
     drive: &mut impl Drive,
     profile: &Path,
@@ -2569,6 +2633,15 @@ fn run_progress(
                 continue;
             }
         }
+        if recovered
+            && let Some(base) = old.and_then(|r| r.review_base)
+            && let Some(item) = &newer
+            && hidden_rival(drive, (label, chat), &id, base, item.file.id)?
+        {
+            // Both versions stay in the chat. Adopting the receipt below
+            // replaces the base, so this is reported once.
+            stats.conflict(&id);
+        }
         let mut record = Record {
             review_from: None,
             review_base: None,
@@ -2593,6 +2666,7 @@ fn run_progress(
             // if the process dies after Telegram accepted them but before the reply.
             let base_id = record.id;
             record.id = 0;
+            record.review_base = (base_id > 0).then_some(base_id);
             report(json!({"event":"sync","relative":relative,"stage":"sending"}))?;
             // A part is not a committed file. If staging or chunk transport
             // fails, allow a retry until the logical document is about to send.
@@ -2718,7 +2792,7 @@ fn run_progress(
             rivals.check(drive, (label, chat), &mut remote, &mut stats, imports)?;
         }
         if stats.uploaded > 0 {
-            for record in index.records.values_mut() {
+            for record in index.records.values_mut().filter(|r| r.id > 0) {
                 record.review_from = None;
                 record.review_base = None;
             }
