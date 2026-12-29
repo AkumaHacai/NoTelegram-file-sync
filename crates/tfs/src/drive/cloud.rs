@@ -153,28 +153,33 @@ pub(super) fn declared(file: &DriveFile, rev: &Revision) -> Option<blake3::Hash>
 
 // A replaced attempt can arrive with a later ID than the approved one. Keep it
 // in the history, but never offer its older bytes as the current version.
-pub(super) fn replaced(drive: &impl Drive, profile: &Path, file: &DriveFile) -> Result<bool> {
-    let Some(rev) = revision(file, drive.chat()).filter(|rev| rev.parent != 0) else {
-        return Ok(false);
+pub(super) fn visible(drive: &impl Drive, profile: &Path, file: &DriveFile) -> bool {
+    let Some(rev) = revision(file, drive.chat()) else {
+        return true;
     };
-    let head = head_path(&paths::resolve(profile)?, drive, rev.root);
-    if !Resent::load(&head)?.covers(drive, file) {
-        return Ok(false);
+    let head = head_path(profile, drive, rev.root);
+    let Ok(resent) = Resent::load(&head) else {
+        // A locked or damaged retry record affects only this series. Never
+        // substitute the original or a late retry for the confirmed version.
+        return Head::load(&head).is_ok_and(|saved| saved.id == file.id && saved.intent.is_none());
+    };
+    if !resent.covers(drive, file) {
+        return true;
     }
     // Identical bytes share a fingerprint. The confirmed copy stays visible,
     // and so does an attempt that is still waiting for its own receipt.
-    let saved = Head::load(&head)?;
     let attempt = upload_fingerprint(drive, &file.name, &file.caption);
-    Ok(saved.id != file.id && saved.intent != Some(attempt))
+    Head::load(&head).is_ok_and(|saved| saved.id == file.id || saved.intent == Some(attempt))
 }
 
 pub(super) fn list(drive: &mut impl Drive, profile: &Path, before: Option<i64>) -> Result<Value> {
+    let profile = paths::resolve(profile)?;
     let page = drive.page(before, "")?;
     let mut documents = BTreeMap::new();
     for file in page.files {
         if !restricted(&file)
-            && !replaced(drive, profile, &file)?
             && let Some(rev) = revision(&file, drive.chat())
+            && visible(drive, &profile, &file)
         {
             documents.insert(file.id, metadata(&file, &rev));
         }
@@ -186,8 +191,8 @@ pub(super) fn list(drive: &mut impl Drive, profile: &Path, before: Option<i64>) 
         for file in drive.recent()? {
             if file.id > latest
                 && !restricted(&file)
-                && !replaced(drive, profile, &file)?
                 && let Some(rev) = revision(&file, drive.chat())
+                && visible(drive, &profile, &file)
             {
                 documents.insert(file.id, metadata(&file, &rev));
             }
@@ -476,12 +481,14 @@ impl Resent {
         ensure!(
             single_link(&file)?
                 && paths::resolve(&path)? == path
+                && size > 0
                 && size.is_multiple_of(32)
                 && size <= 1024 * 1024,
             "{CONFLICT}"
         );
         let mut bytes = Vec::new();
         file.read_to_end(&mut bytes)?;
+        ensure!(bytes.len() as u64 == size, "{CONFLICT}");
         let mut hashes = Vec::new();
         for chunk in bytes.chunks_exact(32) {
             hashes.push(blake3::Hash::from(<[u8; 32]>::try_from(chunk)?));
@@ -517,7 +524,9 @@ impl Resent {
 // unacknowledged. Do not mark the placeholder clean until it has reconciled.
 pub(super) fn pending(drive: &impl Drive, profile: &Path, root: i64, id: i64) -> Result<bool> {
     ensure!(root > 0 && id >= root, "{STALE}");
-    let head = Head::load(&head_path(&paths::resolve(profile)?, drive, root))?;
+    let path = head_path(&paths::resolve(profile)?, drive, root);
+    Resent::load(&path)?;
+    let head = Head::load(&path)?;
     Ok(head.intent.is_some() || head.id > id)
 }
 

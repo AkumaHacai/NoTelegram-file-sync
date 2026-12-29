@@ -390,6 +390,102 @@ fn edited_document_keeps_its_original_nested_path() -> Result<()> {
     Ok(())
 }
 
+fn damaged_series(profile: &Path) -> Result<(Fake, PathBuf)> {
+    let mut drive = fake();
+    let mut ws = Workspace::default();
+    let stage = stage(&mut ws, &mut drive, profile)?;
+    let (_, confirmed) = ws.put(&mut drive, profile, 1, "remote-one", &stage)?;
+    ws.release(&stage)?;
+    drive.files.push((
+        DriveFile {
+            id: 3,
+            name: "unrelated.txt".into(),
+            unique_id: "unrelated".into(),
+            ..original()
+        },
+        b"two".to_vec(),
+    ));
+    drive.files.push((
+        DriveFile {
+            id: 4,
+            unique_id: "late".into(),
+            ..confirmed
+        },
+        b"new content".to_vec(),
+    ));
+    let path = head_path(&paths::resolve(profile)?, &drive, 1);
+    Ok((drive, Resent::path(&path)))
+}
+
+fn check_isolated(drive: &mut Fake, profile: &Path) -> Result<()> {
+    let resolved = paths::resolve(profile)?;
+    let catalog: Vec<_> = drive
+        .files
+        .iter()
+        .filter(|(file, _)| visible(drive, &resolved, file))
+        .map(|(file, _)| file.id)
+        .collect();
+    assert_eq!(catalog, [2, 3]);
+    assert!(pending(drive, profile, 1, 2).is_err());
+    assert!(!pending(drive, profile, 3, 3)?);
+    // Both the recent history and paginated catalog should retain only the
+    // confirmed tip and the unrelated file. A late retry must not take over.
+    let ids = |page: &Value| {
+        page["files"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|f| f["id"].as_i64().unwrap())
+            .collect::<Vec<_>>()
+    };
+    drive.indexed = 1;
+    assert_eq!(ids(&list(drive, profile, None)?), [3, 2]);
+    drive.indexed = drive.files.len();
+    let page = list(drive, profile, None)?;
+    assert_eq!(ids(&page), [3]);
+    assert_eq!(page["next"], 2);
+    assert_eq!(ids(&list(drive, profile, Some(2))?), [2]);
+    let mut ws = Workspace::default();
+    let version = drive.files[1].0.unique_id.clone();
+    let staged = ws.stage(drive, profile, 2, &version)?;
+    let path = PathBuf::from(staged["path"].as_str().unwrap());
+    fs::write(&path, b"unsent local edit")?;
+    assert!(ws.put(drive, profile, 2, &version, &path).is_err());
+    assert_eq!(fs::read(&path)?, b"unsent local edit");
+    assert_eq!(drive.sends, 1);
+    ws.release(&path)?;
+    Ok(())
+}
+
+#[test]
+fn malformed_retry_record_only_holds_back_its_own_series() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let (mut drive, note) = damaged_series(dir.path())?;
+    for data in [vec![17], vec![], vec![0; 33]] {
+        fs::write(&note, &data)?;
+        check_isolated(&mut drive, dir.path())?;
+        assert_eq!(fs::read(&note)?, data);
+    }
+    // Without a trustworthy head, don't substitute the older root either.
+    fs::write(note.with_extension("head"), [0])?;
+    assert_eq!(list(&mut drive, dir.path(), Some(2))?["files"], json!([]));
+    Ok(())
+}
+
+#[cfg(windows)]
+#[test]
+fn locked_retry_record_recovers_without_restarting() -> Result<()> {
+    use std::os::windows::fs::OpenOptionsExt;
+    let dir = tempfile::tempdir()?;
+    let (mut drive, note) = damaged_series(dir.path())?;
+    fs::write(&note, [9; 32])?;
+    let locked = OpenOptions::new().read(true).share_mode(0).open(&note)?;
+    check_isolated(&mut drive, dir.path())?;
+    drop(locked);
+    assert_eq!(list(&mut drive, dir.path(), None)?["files"][0]["id"], 4);
+    Ok(())
+}
+
 #[test]
 fn private_download_version_upload_and_history_survive_reopening() -> Result<()> {
     let dir = tempfile::tempdir()?;

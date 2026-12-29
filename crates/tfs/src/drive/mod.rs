@@ -888,6 +888,7 @@ impl Library {
                     "Проверьте поисковый запрос"
                 );
                 ensure!(before.is_none() || query == self.query, "Обновите список");
+                let profile = paths::resolve(profile.path())?;
                 let page = session.drive_catalog(before, query, false)?;
                 if before.is_none() {
                     self.seen.clear();
@@ -895,9 +896,8 @@ impl Library {
                 }
                 let mut files = Vec::with_capacity(page.files.len());
                 for file in page.files {
-                    // A damaged side record must not hide the whole chat.
                     if files::validate_name(&file.name).is_ok()
-                        && !cloud::replaced(session, profile.path(), &file).unwrap_or(false)
+                        && cloud::visible(session, &profile, &file)
                     {
                         files.push(listed_file(session, &file));
                         self.seen.insert(file.id, file);
