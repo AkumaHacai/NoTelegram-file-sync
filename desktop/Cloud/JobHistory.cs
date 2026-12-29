@@ -1,4 +1,5 @@
 #if WINDOWS
+using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text.Json;
 
@@ -55,6 +56,7 @@ internal sealed record JobRun(Guid Id,JobBinding Binding,JobStart Start,DateTime
     internal bool Sweep=>Binding.Kind==JobKind.Sync && Start==JobStart.Interval && Due==null && Retries==0;
 
     internal const int SampleLimit=8;
+    internal const int RetryLimit=3;
     internal bool Retryable=>Resumable && Status is JobStatus.Interrupted or JobStatus.Failed or JobStatus.Cancelled &&
         Reason is not (JobReason.Changed or JobReason.Replaced or JobReason.Access or JobReason.Busy or JobReason.MassEdit) &&
         (Reason!=JobReason.Throttled || Receipt!=null || Binding.Kind==JobKind.Sync);
@@ -66,7 +68,7 @@ internal sealed record JobRun(Guid Id,JobBinding Binding,JobStart Start,DateTime
         Examples is {Length:<=SampleLimit} && Examples.All(e=>e is {Path.Length:>0 and <=201,Reason.Length:>0 and <32}) &&
         (WarningKey==null || Sweep && WarningKey.Length==64 && WarningKey.All(char.IsAsciiHexDigit)) &&
         (Receipt==null || Binding.Kind==JobKind.Backup && Resumable && Receipt.Length is >0 and <=BackupCheckpoint.MaxBytes) &&
-        (RetryAt==null || Retryable && Retries<3 && (Reconcilable(Reason) ||
+        (RetryAt==null || Retryable && Retries<RetryLimit && (Reconcilable(Reason) ||
             Status==JobStatus.Interrupted && Reason==JobReason.Stopped && Start!=JobStart.Manual));
 
     // A sync retry compares the folder with the chat first, so it is also safe
@@ -78,7 +80,7 @@ internal sealed record JobRun(Guid Id,JobBinding Binding,JobStart Start,DateTime
     {
         var result=this with {Finished=now,Status=status,Reason=reason,RetryAt=null};
         if(!result.Retryable) return result with {Receipt=null};
-        if(status!=JobStatus.Failed || !Reconcilable(reason) || Retries>=3)
+        if(status!=JobStatus.Failed || !Reconcilable(reason) || Retries>=RetryLimit)
             return result;
         return result with {RetryAt=now.AddMinutes(reason==JobReason.Throttled ? 15 : Retries switch {0=>1,1=>5,_=>15})};
     }
@@ -95,35 +97,64 @@ internal sealed class JobHistory(string directory,string profile)
     private readonly WorkJournal<JobRun> store=new(directory,profile,"job-history");
     private readonly WorkJournal<Detail> details=new(directory,profile,"job-history-detail");
     private Detail? activeDetail;
+    private bool detailsMayExist;
     private readonly SemaphoreSlim writer=new(1,1);
     private volatile JobRun[] items=[];
     internal IReadOnlyList<JobRun> Items=>items;
     internal bool Ready {get;private set;}
+    internal bool Incomplete {get;private set;}
     internal JobRun? Last(string key)=>Array.Find(items,r=>r.Binding.Key==key);
 
     internal async Task Load()
     {
         try
         {
-            var saved=await Read();
-            if(saved.Any(r=>r is not {Valid:true}) || saved.DistinctBy(r=>r.Id).Count()!=saved.Length ||
-                saved.Count(r=>!Held(saved,r))>Room(saved)) throw new InvalidDataException();
-            var active=new HashSet<string>();
-            for(int i=0;i<saved.Length;i++)
+            activeDetail=null;
+            detailsMayExist=true;
+            Incomplete=false;
+            var rows=await store.Read();
+            if(rows.Length>=Limit || rows.Any(r=>r is {Reason:JobReason.Offline,RetryAt:not null}))
             {
-                var job=saved[i];
-                if(job.Receipt!=null) BackupCheckpoint.KeyId(job.Receipt);
-                if(!active.Add(job.Binding.Key) && (job.Status==JobStatus.Running || job.Retryable))
-                    throw new InvalidDataException();
-                // Closing Windows can leave a provisional entry. It isn't proof
-                // of a failed delivery. Only an explicit retry can resume it.
-                if(job.Status==JobStatus.Running)
-                    saved[i]=job.End(JobStatus.Interrupted,JobReason.Stopped,DateTimeOffset.UtcNow);
+                // Keep the original rows for matching the companion. A malformed
+                // companion cannot mask a problem in the primary journal.
+                items=Prepare([..rows]);
+                try
+                {
+                    if(await ReadDetail(rows) is {} detail)
+                    {
+                        items=Prepare(Merge(rows,detail));
+                        activeDetail=detail;
+                    }
+                }
+                catch(Exception ex) when(DamagedDetail(ex)) { Incomplete=true; }
             }
-            items=Bound(saved);
+            else items=Prepare(rows);
             Ready=true;
         }
         catch { Ready=false; throw new JobHistoryException(); }
+    }
+
+    private static JobRun[] Prepare(JobRun[] saved)
+    {
+        if(saved.Any(r=>r is not {Valid:true}) || saved.DistinctBy(r=>r.Id).Count()!=saved.Length ||
+            saved.Count(r=>!Held(saved,r))>Room(saved)) throw new InvalidDataException();
+        var active=new HashSet<string>();
+        for(int i=0;i<saved.Length;i++)
+        {
+            var job=saved[i];
+            if(job.Receipt!=null) BackupCheckpoint.KeyId(job.Receipt);
+            bool latest=active.Add(job.Binding.Key);
+            // 0.9.2 never scheduled a limited sync or retired it on the next run.
+            // A current run without a deadline can still be retried after three attempts.
+            if(job is {Binding.Kind:JobKind.Sync,Status:JobStatus.Failed,Reason:JobReason.Throttled,
+                Resumable:true,RetryAt:null} && (!latest || job.Retries<JobRun.RetryLimit))
+                saved[i]=job with {Resumable=false};
+            else if(!latest && (job.Status==JobStatus.Running || job.Retryable)) throw new InvalidDataException();
+            // An unacknowledged shutdown needs an explicit retry.
+            if(job.Status==JobStatus.Running)
+                saved[i]=job.End(JobStatus.Interrupted,JobReason.Stopped,DateTimeOffset.UtcNow);
+        }
+        return Bound(saved);
     }
 
     internal async Task Reset()
@@ -173,18 +204,29 @@ internal sealed class JobHistory(string directory,string profile)
         finally { CryptographicOperations.ZeroMemory(bytes); }
     }
 
-    private async Task<JobRun[]> Read()
+    // DataProtectionProvider reports malformed ASN.1 and a bad authentication
+    // tag via WinRT. Sharing violations and access failures must still stop writes.
+    private static bool DamagedDetail(Exception ex)=>ex is InvalidDataException or JsonException or CryptographicException ||
+        ex is COMException && ((uint)ex.HResult>>8==0x800931 || (uint)ex.HResult==0xC000A002);
+
+    private async Task<Detail?> ReadDetail(JobRun[] rows)
     {
-        var rows=await store.Read();
-        activeDetail=null;
-        if(rows.Length<Limit && !rows.Any(r=>r is {Reason:JobReason.Offline,RetryAt:not null})) return rows;
         var saved=await details.Read();
-        if(saved.Length==0) return rows;
+        if(saved.Length==0) return null;
+        if(saved.Length>2 || saved.Any(d=>d is not {State.Length:64,Overflow:not null,Throttled:not null}) ||
+            saved.Length==2 && saved[0].State==saved[1].State) throw new InvalidDataException();
         var state=State(rows);
-        activeDetail=saved.SingleOrDefault(d=>d.State==state);
-        if(activeDetail is not {} detail) return rows;
+        return Array.Find(saved,d=>d.State==state);
+    }
+
+    private static JobRun[] Merge(JobRun[] rows,Detail detail)
+    {
         var result=rows.ToList();
-        foreach(var (index,job) in detail.Overflow.OrderBy(p=>p.Key)) result.Insert(index,job);
+        foreach(var (index,job) in detail.Overflow.OrderBy(p=>p.Key))
+        {
+            if(index<0 || index>result.Count || job==null) throw new InvalidDataException();
+            result.Insert(index,job);
+        }
         var limited=detail.Throttled.ToHashSet();
         for(int i=0;i<result.Count;i++)
         {
@@ -198,7 +240,7 @@ internal sealed class JobHistory(string directory,string profile)
         return result.ToArray();
     }
 
-    private async Task Write(JobRun[] list)
+    private async Task Write(JobRun[] list,bool clear=false)
     {
         // Keep unanswered pauses, active jobs and backup checkpoints visible.
         int Priority(JobRun r)=>Held(list,r) || r.Status==JobStatus.Running || r.Receipt!=null ? 2 :
@@ -208,7 +250,10 @@ internal sealed class JobHistory(string directory,string profile)
         if(list.Length<=Limit && limited.Count==0)
         {
             await store.Save(list);
-            if(activeDetail!=null || !Ready) await details.Save([]);
+            // An older client can change or empty the main file and leave a
+            // companion we never needed to open. Remove it on the next save.
+            if(detailsMayExist || !Ready) await details.Save([]);
+            detailsMayExist=false;
             activeDetail=null;
             return;
         }
@@ -220,12 +265,15 @@ internal sealed class JobHistory(string directory,string profile)
         // Until the main write commits, a crash must still leave the previous
         // state readable. With identical rows the detail write is the commit.
         bool unchanged=activeDetail?.State==next.State;
-        await details.Save(activeDetail!=null && !unchanged ? [next,activeDetail] : [next]);
+        detailsMayExist=true;
+        var prior=unchanged ? null : activeDetail;
+        await details.Save(prior!=null ? [next,prior] : [next]);
         if(!unchanged) await store.Save(rows);
+        if(clear && prior!=null) await details.Save([next]);
         activeDetail=next;
     }
 
-    private async Task Commit(Func<JobRun[],JobRun[]> update)
+    private async Task Commit(Func<JobRun[],JobRun[]> update,bool clear=false)
     {
         await writer.WaitAsync();
         try
@@ -233,9 +281,10 @@ internal sealed class JobHistory(string directory,string profile)
             if(!Ready) throw new JobHistoryException();
             var next=Bound(update(items));
             if(next.Any(r=>!r.Valid)) throw new InvalidDataException();
-            try { await Write(next); }
+            try { await Write(next,clear); }
             catch { Ready=false; throw new JobHistoryException(); }
             items=next;
+            if(clear) Incomplete=false;
         }
         finally { writer.Release(); }
     }
@@ -244,7 +293,7 @@ internal sealed class JobHistory(string directory,string profile)
     // pending retry. The user can explicitly stop retries before clearing.
     // An old pause also stays until the caller confirms that it is settled.
     internal Task Clear(Func<JobRun,bool>? settled=null)=>Commit(list=>list.Where(r=>
-        r.Status==JobStatus.Running || r.Retryable || Held(list,r) && settled?.Invoke(r)!=true).ToArray());
+        r.Status==JobStatus.Running || r.Retryable || Held(list,r) && settled?.Invoke(r)!=true).ToArray(),clear:true);
 
     internal Task Retire(string key)=>Commit(list=>list.Select(r=>r.Binding.Key==key && r.Retryable ?
         r with {Resumable=false,Receipt=null,RetryAt=null}:r).ToArray());
@@ -368,7 +417,7 @@ internal sealed class JobAttempt(JobHistory history,JobRun run,string? previousW
     {
         var now=DateTimeOffset.UtcNow;
         Run=Run.End(JobStatus.Interrupted,JobReason.Stopped,now);
-        if(Run.Retryable && Run.Start!=JobStart.Manual && Run.Retries<3)
+        if(Run.Retryable && Run.Start!=JobStart.Manual && Run.Retries<JobRun.RetryLimit)
             Run=Run with {RetryAt=now};
         await history.Save(Run);
     }

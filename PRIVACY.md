@@ -50,6 +50,8 @@ In 0.7.3, **Settings → Schedule** lists scheduled sync and backup jobs. Each s
 
 NoTFS 0.7.4 keeps up to 150 runs in `job-history-<profile>.dpapi` under `%LOCALAPPDATA%\TFS-Desktop`. The journal is protected for the current Windows user and scoped to the signed-in Telegram account and network. It records folder or database names, chat titles, a job identifier, timing, outcome, retry count, transfer counts and up to eight examples of skipped relative paths with reasons. The separate sync error log has its own retention.
 
+To keep this journal readable by 0.9.2, newer builds can also write `job-history-detail-<profile>.dpapi` with the same Windows protection. It stores a fingerprint of the main journal, identifiers of rate-limited sync runs and any records beyond the older limit. The file can hold the previous and current states while the main journal is being replaced. NoTFS uses details only when the fingerprint matches. If the file is damaged, the main journal remains available with its original retry times. A rate limit may then appear as a connection failure, and extra records may be unavailable.
+
 An unfinished recurring folder backup may also retain an encrypted receipt. It includes a fingerprint of the job and its file list, message identifiers and checksums. Before a local key is written, the first receipt also binds its planned location to the job using a fingerprint. For a password-protected key, the receipt includes a copy of the wrapped key. Job history stores no plaintext key, password, proxy credentials or file contents. A retry can read messages and download a part from the selected destination to verify it. If you chose Saved Messages for the key, NoTFS checks that location for the wrapped key.
 
 When another program locks an upload file, a marked `backup-stage-…` directory can remain under the local Telegram profile. NoTFS tries to clean it up at the next backup or sign-in.
@@ -62,7 +64,7 @@ If a stage disappears from its original path, NoTFS checks for a completed resto
 
 If the final rename fails, NoTFS retries cleanup for up to one minute while running. After a crash it checks registered stages when the same profile next opens. It checks paths and Windows file identities, skips links and refuses to delete unrecognized entries. Locked or changed files, a disconnected drive or a damaged record can leave data on disk. Existing folders from older builds without a record are never adopted for cleanup.
 
-**Job history → Clear** removes finished records across all filters. A pending retry keeps its record. Use **Stop retries** before clearing to discard that run’s recovery data. Neither action removes Telegram messages, local keys or schedules. If the journal cannot be opened, scheduled jobs pause. **Reset history** discards all history and unfinished retries for that profile.
+**Job history → Clear** removes finished records across all filters and discards obsolete companion data. It preserves pending retries and unanswered pauses. Use **Stop retries** before clearing to discard that run’s recovery data. Neither action removes Telegram messages, local keys or schedules. If the main journal cannot be opened or access to a required file is blocked, scheduled jobs pause. **Reset history** discards the profile's history and unfinished retries, retaining unanswered pauses from the last readable state.
 
 ### Telegram connection settings
 

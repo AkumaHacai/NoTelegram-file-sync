@@ -1,4 +1,5 @@
 История заданий|Job history|سابقهٔ کارها|任务历史
+Часть истории заданий недоступна.|Part of the job history is unavailable.|بخشی از سابقهٔ کارها در دسترس نیست.|部分任务历史不可用。
 Если изменить расписание, повторы прошлого запуска прекратятся.|Changing the schedule stops retries for the previous run.|تغییر زمان‌بندی، تلاش‌های دوباره برای اجرای قبلی را متوقف می‌کند.|更改计划将停止重试上一次任务。
 При прошлой попытке не было связи с Telegram.|NoTFS couldn't reach Telegram on the previous attempt.|در تلاش قبلی ارتباط با تلگرام برقرار نشد.|上次尝试时无法连接到 Telegram。
 При прошлой попытке Telegram не подтвердил отправку.|Telegram didn't confirm delivery on the previous attempt.|تلگرام در تلاش قبلی ارسال را تأیید نکرد.|上次尝试时 Telegram 未确认发送。

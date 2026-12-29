@@ -155,7 +155,7 @@ public sealed partial class MainWindow
                 else if(current.Backup==null) panel.Children.Add(Note(SyncFrequency()));
             }
         }
-        if(run.Retries>=3 && run.Status==JobStatus.Failed && run.RetryAt==null)
+        if(run.Retries>=JobRun.RetryLimit && run.Status==JobStatus.Failed && run.RetryAt==null)
             panel.Children.Add(Note(T("Автоматические повторы закончились.")));
         if(run.Retryable && current==null) panel.Children.Add(Note(T("Исходное задание отключено или изменилось.")));
         return panel;
@@ -169,7 +169,7 @@ public sealed partial class MainWindow
         {
             // A lock or a full disk may have cleared since the write failed.
             // Try to retain the last durable receipt before offering reset.
-            try { await history.Load(); await HoldOldPauses(); UpdateScheduleClock(); }
+            try { await ReadJobHistory(history); await HoldOldPauses(); UpdateScheduleClock(); }
             catch(JobHistoryException) { }
         }
         if(!history.Ready)

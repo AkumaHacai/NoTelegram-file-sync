@@ -171,11 +171,100 @@ internal static class JobHistoryTest
         await Sweeps(storage,backup,sync,now);
         await Limit(storage,backup,now);
         await OldPauses(storage,sync,now);
+        await LegacyLimits(storage,sync,now);
+        await DamagedDetails(storage,sync,now);
         await Rollback(storage,sync);
         await LockedJournal(storage,backup,now);
         await Protocol();
         await Routes(storage);
         Console.WriteLine("Passed: job history, encrypted checkpoints, interrupted runs, bounded retries and proxy recovery.");
+    }
+
+    private static async Task LegacyLimits(string storage,JobBinding binding,DateTimeOffset now)
+    {
+        const string profile="limits-092";
+        var old=new WorkJournal<JobRun>(storage,profile,"job-history");
+        var history=new JobHistory(storage,profile);
+        JobRun Row(JobStatus status,JobReason why)=>new JobRun(Guid.NewGuid(),binding,JobStart.Calendar,now,now,true)
+            .End(status,why,now);
+        // 0.9.2 never scheduled a limited sync or retired it on the next run.
+        var first=Row(JobStatus.Failed,JobReason.Throttled) with {RetryAt=null};
+        var second=first with {Id=Guid.NewGuid()};
+        var completed=Row(JobStatus.Completed,JobReason.None);
+        var pause=Row(JobStatus.Failed,JobReason.MassEdit) with {Binding=binding with {Key=new string('A',64)}};
+        await old.Save([second,first,pause]);
+        await history.Load();
+        Check(history.Items.All(r=>!r.Retryable) && history.Items[0].Id==second.Id,
+            "two legacy limits remain history instead of turning into queued retries");
+        await old.Save([completed,second,first with {Retries=3},pause]);
+        await history.Load();
+        Check(history.Items.Count==4 && !history.Items.Any(r=>r.Retryable) && history.Items[0].Id==completed.Id,
+            "0.9.2 success supersedes both ordinary and exhausted limits on upgrade");
+        await history.Clear();
+        await history.Load();
+        Check(history.Items.Single().Id==pause.Id,"upgrading and clearing old limits keeps another folder's pause");
+
+        await old.Save(Enumerable.Range(1,JobHistory.Limit).Select(i=>first with {
+            Id=Guid.NewGuid(),Binding=binding with {Key=i.ToString("X64")}}).ToArray());
+        await history.Load();
+        await (await history.Begin(binding,JobStart.Manual,null,true)).Finish(JobStatus.Completed);
+        Check(history.Items.Count==JobHistory.Limit && history.Items.All(r=>!r.Retryable),
+            "a full 0.9.2 history still has room for a new job");
+
+        await old.Save([first with {Retries=3}]);
+        await history.Load();
+        Check(history.Items.Single() is {Retryable:true,RetryAt:null},"keep an exhausted manual retry on the latest run");
+        await old.Save([completed,Row(JobStatus.Failed,JobReason.Offline)]);
+        try { await history.Load(); throw new Exception("accepted a conflicting live retry"); }
+        catch(JobHistoryException) {}
+    }
+
+    private static async Task DamagedDetails(string storage,JobBinding binding,DateTimeOffset now)
+    {
+        const string profile="damaged-details";
+        string file=Path.Combine(storage,$"job-history-detail-{profile}.dpapi");
+        var old=new WorkJournal<JobRun>(storage,profile,"job-history");
+        var history=new JobHistory(storage,profile);
+        var pause=new JobRun(Guid.NewGuid(),binding,JobStart.Interval,null,now,true)
+            .End(JobStatus.Failed,JobReason.MassEdit,now);
+        var rows=Enumerable.Range(1,JobHistory.Limit-1).Select(i=>new JobRun(Guid.NewGuid(),
+            binding with {Key=i.ToString("X64")},JobStart.Calendar,now,now,true)
+            .End(JobStatus.Completed,JobReason.None,now)).Append(pause).ToArray();
+        await old.Save(rows);
+        await File.WriteAllBytesAsync(file,[1]);
+        using(File.Open(file,FileMode.Open,FileAccess.Read,FileShare.None))
+        {
+            try { await history.Load(); throw new Exception("ignored a locked detail journal"); }
+            catch(JobHistoryException) {}
+            Check(!history.Ready,"a temporary lock must not downgrade the journal");
+        }
+        await history.Load();
+        Check(history.Ready && history.Incomplete && history.Items.Select(r=>r.Id).SequenceEqual(rows.Select(r=>r.Id)),
+            "bad details cannot hide the 150 main rows or release an old pause");
+        await history.Clear();
+        Check(!history.Incomplete && !File.Exists(file) && history.Items.Single().Id==pause.Id,
+            "clear removes damaged details but not the pause");
+
+        var run=await history.Begin(rows[0].Binding,JobStart.Calendar,now,true);
+        await run.Finish(JobStatus.Failed,JobReason.Throttled);
+        using(File.Open(file,FileMode.Open,FileAccess.Read,FileShare.None))
+        {
+            try { await history.Load(); throw new Exception("ignored a locked retry"); }
+            catch(JobHistoryException) {}
+        }
+        await history.Load();
+        Check(!history.Incomplete && history.Last(run.Run.Binding.Key)?.Reason==JobReason.Throttled,
+            "the exact reason returns when a temporary lock is released");
+        var bytes=await File.ReadAllBytesAsync(file);
+        bytes[^1]^=1;
+        await File.WriteAllBytesAsync(file,bytes);
+        await history.Load();
+        Check(history.Incomplete && history.Last(run.Run.Binding.Key) is {Reason:JobReason.Offline} retry && retry.RetryAt==run.Run.RetryAt &&
+            retry.RetryAt!=null && history.Last(binding.Key)?.Id==pause.Id,
+            "bad authentication of the details preserves the main retry time and pause");
+        await new WorkJournal<JsonElement>(storage,profile,"job-history-detail").Save([JsonSerializer.SerializeToElement(new{bad=true})]);
+        await history.Load();
+        Check(history.Incomplete && history.Items.Count==2,"invalid detail schema does not invalidate the main history");
     }
 
     private static async Task Rollback(string storage,JobBinding binding)
@@ -204,7 +293,25 @@ internal static class JobHistoryTest
             "a failed second write leaves the previous retry intact");
         await old.Save([legacy.Single() with {Id=Guid.NewGuid()}]);
         await history.Load();
-        Check(history.Items.Single().Reason==JobReason.Offline,"never attach an old rate limit to other work");
+        Check(!history.Incomplete && history.Items.Single().Reason==JobReason.Offline,"never attach an old rate limit to other work");
+        var file=Path.Combine(storage,$"job-history-detail-{profile}.dpapi");
+        var stale=await File.ReadAllBytesAsync(file);
+        await history.Clear();
+        Check(!File.Exists(file) && history.Items.Single().Retryable,"clear removes stale details for a different queue");
+        await old.Save([]);
+        await File.WriteAllBytesAsync(file,stale);
+        history=new JobHistory(storage,profile);
+        await history.Load();
+        await history.Clear();
+        Check(!File.Exists(file) && history.Items.Count==0,"clear removes stale details even for an empty main journal");
+
+        await (await history.Begin(binding,JobStart.Manual,null,true)).Finish(JobStatus.Failed,JobReason.Throttled);
+        await (await history.Begin(other,JobStart.Manual,null,true)).Finish(JobStatus.Completed);
+        await history.Clear();
+        var details=await new WorkJournal<JsonElement>(storage,profile,"job-history-detail").Read();
+        await history.Load();
+        Check(details.Length==1 && history.Items.Single().Reason==JobReason.Throttled,
+            "clear keeps only the current companion when a deferred retry survives");
     }
 
     private static async Task LockedJournal(string storage,JobBinding binding,DateTimeOffset now)

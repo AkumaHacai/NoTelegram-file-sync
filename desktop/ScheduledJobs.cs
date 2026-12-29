@@ -12,8 +12,14 @@ public sealed partial class MainWindow
     {
         if(App.Preview || App.Smoke) return;
         _history=new(PreferencesDirectory,Profile);
-        try { await _history.Load(); }
+        try { await ReadJobHistory(_history); }
         catch(JobHistoryException) { Notify(JobHistory.Unavailable,InfoBarSeverity.Warning); }
+    }
+
+    private async Task ReadJobHistory(JobHistory history)
+    {
+        await history.Load();
+        if(history.Incomplete) Notify("Часть истории заданий недоступна.",InfoBarSeverity.Warning);
     }
 
     private JobBinding? Binding(ScheduleItem item)
