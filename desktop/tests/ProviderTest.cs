@@ -1258,11 +1258,48 @@ internal sealed class ProviderTest(string temp) : ICloudStore
         }
     }
 
-    // Always drain the parallel timer fixture, including when a different
-    // case fails. Its temporary sync root must be unregistered before exit.
+    // A close need not trigger a write notification. Cover both an editor
+    // creating a file and an existing file held by a reader at startup.
+    private static async Task BusyImport(bool existing)
+    {
+        var temp=Directory.CreateTempSubdirectory("cloud-watcher-");
+        var root=Directory.CreateDirectory(Path.Combine(temp.FullName,"root")).FullName;
+        var store=new ProviderTest(temp.FullName);
+        try
+        {
+            using(var first=new CloudFolder(root,temp.FullName,"empty",store,1000,Console.WriteLine,true)) { }
+            using var folder=new CloudFolder(root,temp.FullName,"empty",store,1000,Console.WriteLine,true,true);
+            var busy=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            folder.FileBusy+=(name,_,_)=>{ if(name==store.parent+"/"+store.head.Name) busy.TrySetResult(); };
+            if(!existing) folder.Start();
+            var nest=Directory.CreateDirectory(Path.Combine(root,store.parent)).FullName;
+            var path=Path.Combine(nest,store.head.Name);
+            if(existing) File.WriteAllBytes(path,store.content);
+            using(var held=existing ? File.Open(path,FileMode.Open,FileAccess.Read,FileShare.None) : File.Create(path))
+            {
+                if(existing) folder.Start();
+                else { held.Write(store.content); held.Flush(); }
+                await busy.Task.WaitAsync(TimeSpan.FromSeconds(15));
+                if(store.imports!=0) throw new Exception("imported a locked file");
+            }
+            // Without the desktop retry queue, allow one full 60 s sweep.
+            using var timeout=new CancellationTokenSource(TimeSpan.FromSeconds(75));
+            while(!CloudNative.Inspect(path).Offline) await Task.Delay(150,timeout.Token);
+            if(await File.ReadAllTextAsync(path)!="hello" || store.imports!=1)
+                throw new Exception("watcher import");
+            Console.WriteLine($"Passed: one verified import after a locked {(existing?"existing":"new")} file closed.");
+        }
+        finally
+        {
+            if(CloudNative.Owns(root,"empty")==true) CloudNative.Check(CloudNative.CfUnregisterSyncRoot(root));
+            temp.Delete(true);
+        }
+    }
+
+    // Always drain the parallel fixtures and unregister their temporary sync roots.
     public static Task Run()=>
 #if WINDOWS
-        Task.WhenAll(AutomaticEviction(),RunCases());
+        Task.WhenAll(AutomaticEviction(),BusyImport(false),BusyImport(true),RunCases());
 #else
         RunCases();
 #endif
@@ -1359,26 +1396,6 @@ internal sealed class ProviderTest(string temp) : ICloudStore
                 throw new Exception("local copy not available after detach");
             Console.WriteLine("Passed: local copy available after disconnect.");
         }
-        var fresh=Directory.CreateDirectory(Path.Combine(temp.FullName,"empty")).FullName;
-        var empty=new ProviderTest(temp.FullName);
-        using(var selection=new CloudFolder(fresh,temp.FullName,"empty",empty,1000,Console.WriteLine,true)) { }
-        using(var selection=new CloudFolder(fresh,temp.FullName,"empty",empty,1000,Console.WriteLine,true,true))
-        {
-            selection.Start();
-            var nest=Directory.CreateDirectory(Path.Combine(fresh,"nested")).FullName;
-            var target=Path.Combine(nest,empty.head.Name);
-            using(var output=File.Create(target))
-            {
-                output.Write(empty.content);
-                output.Flush();
-                await Task.Delay(2600);
-                if(empty.imports!=0) throw new Exception("open writer");
-            }
-            using var timeout=new CancellationTokenSource(55000);
-            while(!CloudNative.Inspect(target).Offline) await Task.Delay(150,timeout.Token);
-            if(await File.ReadAllTextAsync(target)!="hello" || empty.imports!=1) throw new Exception("watcher import");
-        }
-        CloudNative.Check(CloudNative.CfUnregisterSyncRoot(fresh));
         Console.WriteLine("Passed: nested in-place verification, failed proof, free, reconnect and edit.");
         fake=new ProviderTest(temp.FullName);
         try
