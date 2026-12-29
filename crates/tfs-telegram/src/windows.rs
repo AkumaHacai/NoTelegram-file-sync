@@ -244,13 +244,13 @@ pub fn inspect() -> Result<String> {
 fn rejects_unknown_or_modified_dll_before_loading() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let path = dir.path().join("tdjson.dll");
-    fs::write(&path, "invalid")?;
-    assert!(
-        verified_bundle(&path)
-            .unwrap_err()
-            .to_string()
-            .contains("SHA-256")
-    );
+    // ARM64 checks a dependency first. Every expected name must be present
+    // so the test exercises the digest check regardless of iteration order.
+    for (name, _) in DLLS {
+        fs::write(dir.path().join(name), "invalid")?;
+    }
+    let error = verified_bundle(&path).unwrap_err().to_string();
+    assert!(error.contains("SHA-256"), "{error}");
     fs::write(dir.path().join("extra.dll"), "unexpected")?;
     assert!(
         verified_bundle(&path)
