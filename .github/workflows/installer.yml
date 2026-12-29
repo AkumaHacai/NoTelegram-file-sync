@@ -96,6 +96,10 @@ jobs:
             Sort-Object { [version]$_.Parent.Parent.Name } -Descending | Select-Object -First 1
           if (!$crt) { throw 'MSVC redistributable not found' }
           ./tools/package.ps1 -Arch $env:ARCH -Wix ./target/wix/wix.exe -Crt $crt.FullName -Destination current -StableFixture target/stable-test.msi
+      - name: Check embedded setup screens in both themes
+        if: env.TAG == ''
+        shell: powershell
+        run: ./tools/setup/Test-SetupUI.ps1 -Arch $env:ARCH
       - name: Run Rust regression tests on native ARM64
         if: env.TAG == '' && matrix.arch == 'arm64'
         run: |

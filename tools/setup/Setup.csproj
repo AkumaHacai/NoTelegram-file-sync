@@ -1,0 +1,15 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net48</TargetFramework>
+    <PlatformTarget>AnyCPU</PlatformTarget>
+    <UseWPF>true</UseWPF>
+    <RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="WixToolset.Dtf.CustomAction" Version="4.0.6" />
+    <Content Include="EmbeddedUI.config" />
+    <EmbeddedResource Include="../../brand/icon-256x256.png" LogicalName="Logo.png" />
+    <EmbeddedResource Include="Labels.txt" LogicalName="Labels.txt" />
+    <EmbeddedResource Include="WiX-LICENSE.txt" />
+  </ItemGroup>
+</Project>

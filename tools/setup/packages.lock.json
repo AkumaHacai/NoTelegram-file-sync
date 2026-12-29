@@ -1,0 +1,21 @@
+{
+  "version": 1,
+  "dependencies": {
+    ".NETFramework,Version=v4.8": {
+      "WixToolset.Dtf.CustomAction": {
+        "type": "Direct",
+        "requested": "[4.0.6, )",
+        "resolved": "4.0.6",
+        "contentHash": "n7naTp5HizmEUqz0kioApIc8odl+LgaxuoAbHqTrCmXoloTvnV63yyQQQNawWFTt4XbxUzg4976IbRlDSRUg2w==",
+        "dependencies": {
+          "WixToolset.Dtf.WindowsInstaller": "4.0.6"
+        }
+      },
+      "WixToolset.Dtf.WindowsInstaller": {
+        "type": "Transitive",
+        "resolved": "4.0.6",
+        "contentHash": "N2ZXs8FvaVNcW33zmyWbXzqwwh/f7SPKfbIx42ZLGiSwnH33Drhdgue44ubFSNTe7a+vtrt2JcAV8euQLB+ymA=="
+      }
+    }
+  }
+}

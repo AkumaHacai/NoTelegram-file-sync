@@ -34,6 +34,14 @@ foreach ($dll in 'msvcp140','msvcp140_1','msvcp140_2','msvcp140_atomic_wait','ms
     Copy-Item -LiteralPath $source -Destination $stage
 }
 
+$uiProject="$PSScriptRoot/setup/Setup.csproj"
+dotnet build $uiProject -c Release -p:Platform=$Arch -p:RestoreLockedMode=true
+if ($LASTEXITCODE) { throw 'Embedded setup UI build failed' }
+$uiFile="$PSScriptRoot/setup/bin/$Arch/Release/net48/Setup.CA.dll"
+$ui=[Security.SecurityElement]::Escape($uiFile)
+$icon=[Security.SecurityElement]::Escape("$repo/brand/NoTFS.ico")
+$displayVersion=if ($project.VersionSuffix) { "$version-$($project.VersionSuffix)" } else { $version }
+
 # One component per directory, with a stable HKCU key path for per-user installs.
 function Write-TfsDirectory([string]$dir) {
     $relative=[IO.Path]::GetRelativePath($stage,$dir)
@@ -63,7 +71,15 @@ $xml=@"
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
   <Package Name="NoTFS" Manufacturer="NoTFS" Version="$msiVersion"
            Scope="perUser" UpgradeCode="65A320AF-50EC-49CA-9F52-E6EE7E07BC91" InstallerVersion="500">
-    <MajorUpgrade DowngradeErrorMessage="A newer version of NoTFS is already installed." />
+    <UI>
+      <EmbeddedUI SourceFile="$ui" IgnoreInfo="yes" />
+    </UI>
+    <Icon Id="NoTFS.ico" SourceFile="$icon" />
+    <Property Id="ARPPRODUCTICON" Value="NoTFS.ico" />
+    <Property Id="NoTFSVersion" Value="$displayVersion" />
+    <Property Id="NoTFSArch" Value="$Arch" />
+    <!-- Repackaging an existing release must replace its old product registration. -->
+    <MajorUpgrade AllowSameVersionUpgrades="yes" DowngradeErrorMessage="A newer version of NoTFS is already installed." />
     <MediaTemplate EmbedCab="yes" />
     <StandardDirectory Id="LocalAppDataFolder">
       <Directory Id="Programs" Name="Programs">$directories</Directory>
@@ -88,6 +104,14 @@ if ($package.Name -ne 'NoTFS' -or $package.Version -ne $msiVersion -or
     !$package.SelectSingleNode(".//*[local-name()='Shortcut' and @Name='NoTFS']")) {
     throw 'Unexpected installer name, version or Start menu shortcut'
 }
+$embedded="$work/check/MsiEmbeddedUI/Setup.CA.dll"
+if (!$package.UI.EmbeddedUI -or (Get-FileHash $embedded).Hash -ne (Get-FileHash $uiFile).Hash) {
+    throw 'Missing or mismatched embedded setup UI'
+}
+# The managed UI is AnyCPU, but Windows Installer loads a native DTF host.
+$pe=[IO.File]::ReadAllBytes($embedded)
+$machine=[BitConverter]::ToUInt16($pe, [BitConverter]::ToInt32($pe,60) + 4)
+if ($machine -ne @{x64=0x8664; arm64=0xAA64}[$Arch]) { throw "Wrong setup UI architecture for $Arch" }
 foreach ($entry in ([xml]$xml).SelectNodes("//*[local-name()='File']")) {
     if ((Get-FileHash -LiteralPath $entry.Source).Hash -ne (Get-FileHash -LiteralPath "$work/check/File/$($entry.Id)").Hash) {
         throw "Installer payload mismatch: $($entry.Id)"
