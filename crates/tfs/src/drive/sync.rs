@@ -12,6 +12,7 @@ use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 use tfs_telegram::{DriveFile, DrivePage, Session};
 
+mod reviews;
 mod rules;
 mod shadow;
 mod staging;
@@ -929,6 +930,8 @@ pub(super) fn restore_version(
         unchanged(&original).with_context(|| format!("{changed} {}", original.display()))?;
     record.id = sent.id;
     record.remote = hash.to_string();
+    record.review_base = None;
+    record.review_from = None;
     record.local.clone_from(&record.remote);
     record.size = size;
     record.modified = None;
@@ -2038,6 +2041,7 @@ fn run_progress(
     let path = index_path(&profile, account, chat, &root)?;
     let mut index = Index::load(&path)?;
     let mut journal = Journal::recover(&path, &mut index)?;
+    let mut reviews = reviews::Reviews::recover(&path, &mut index)?;
     let mut stats = Stats::default();
     let source_root = snapshot.unwrap_or(&root);
     let mut local = if let Some(paths) = retry {
@@ -2680,7 +2684,11 @@ fn run_progress(
             // Until this final checkpoint the pending entry still prevents
             // resends. Preserve verified timestamps to avoid reprocessing
             // acknowledged versions on the next pass.
+            // Write the independent check first. Even if it fails, keep the
+            // verified receipt in the main log before returning the error.
+            let review = reviews.remember(&id, &record);
             journal.save(&id, &record)?;
+            review?;
             stats.uploaded += 1;
             unchecked += 1;
             report(json!({"event":"sync","relative":relative,"stage":"sent"}))?;
@@ -2882,6 +2890,7 @@ fn run_progress(
         index.store(&path)?;
     }
     journal.clear()?;
+    reviews.finish(&index)?;
     result["ok"] = json!(true);
     if let Some(key) = stats.warning_key() {
         result["warningKey"] = json!(key);

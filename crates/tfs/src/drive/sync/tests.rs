@@ -22,7 +22,7 @@ struct Fake {
     chat: i64,
     pages: usize,
     lost: bool,
-    timeout_after_send: bool,
+    timeout_at: Option<i64>,
     write_forbidden: bool,
     throttle_at: Option<usize>,
     throttle_verification: bool,
@@ -183,7 +183,8 @@ impl Drive for Fake {
         let sent = &mut self.messages.last_mut().unwrap().0;
         sent.caption = super::caption(label, relative, &sent.unique_id);
         assert_eq!(sent.caption, caption);
-        if std::mem::take(&mut self.timeout_after_send) {
+        if self.timeout_at == Some(sent.id) {
+            self.timeout_at = None;
             anyhow::bail!(tfs_telegram::SyncStop::timeout());
         }
         ensure!(!std::mem::take(&mut self.lost), "lost acknowledgement");
@@ -1170,7 +1171,7 @@ fn an_interrupted_import_reports_the_outage_and_keeps_confirmed_files() -> Resul
     let mut first = BTreeMap::from([(names[0].clone(), 0)]);
     manual_retry(&mut drive, &profile, &root, None, Some(&mut first))?;
     // Telegram accepts the second file, then the connection drops.
-    drive.timeout_after_send = true;
+    drive.timeout_at = Some(2);
     let mut batch: BTreeMap<_, _> = names.iter().map(|name| (name.clone(), 0)).collect();
     let result = manual_retry(&mut drive, &profile, &root, None, Some(&mut batch))?;
     assert_eq!(drive.messages.len(), 2);
@@ -1580,27 +1581,310 @@ fn short_history_and_delayed_search_do_not_hide_another_devices_edit() -> Result
     Ok(())
 }
 
+// 0.9.2 replays the send log, then rewrites its index without fields
+// introduced after that release. It never opens the independent review.
+fn rewrite_as_092(path: &Path) -> Result<()> {
+    let mut index = Index::load(path)?;
+    Journal::recover(path, &mut index)?;
+    for item in index.records.values_mut() {
+        item.review_from = None;
+        item.review_base = None;
+    }
+    index.store(path)
+}
+
+fn interrupted_review(chat: i64) -> Result<(TempDir, PathBuf, PathBuf, Fake, PathBuf)> {
+    let (temp, profile, root) = folder()?;
+    let mut drive = Fake {
+        chat,
+        ..Default::default()
+    };
+    fs::write(root.join("a"), b"base")?;
+    run(&mut drive, &profile, 41, chat, &root, 100)?;
+    drive.add("a", b"other device");
+    drive.unindexed.insert(2);
+    drive.add("unrelated", b"another folder");
+    drive.messages.last_mut().unwrap().0.caption.clear();
+    drive.first_page = Some(1);
+    drive.history_reads = 0;
+    drive.interrupt_history = Some(2);
+    fs::write(root.join("a"), b"our edit")?;
+    assert!(run(&mut drive, &profile, 41, chat, &root, 100).is_err());
+    assert_eq!(drive.messages.len(), 4);
+    drive.interrupt_history = None;
+    let path = index_path(&profile, 41, chat, &paths::resolve(&root)?)?;
+    Ok((temp, profile, root, drive, path))
+}
+
+#[test]
+fn legacy_rewrite_preserves_interrupted_review_exactly_once() -> Result<()> {
+    for chat in [-7, 0] {
+        let (_temp, profile, root, mut drive, path) = interrupted_review(chat)?;
+        rewrite_as_092(&path)?;
+        drive.unindexed.clear();
+        let recovered = run(&mut drive, &profile, 41, chat, &root, 100)?;
+        assert_eq!(recovered["conflicts"], 1, "chat={chat}");
+        assert_eq!(recovered["uploaded"], 0);
+        assert!(!path.with_extension("review").exists());
+        rewrite_as_092(&path)?;
+        let steady = run(&mut drive, &profile, 41, chat, &root, 100)?;
+        assert_eq!(steady["conflicts"], 0);
+        assert_eq!(steady["uploaded"], 0);
+        assert_eq!(drive.messages.len(), 4);
+        assert_eq!(drive.downloads, 0);
+        assert_eq!(drive.messages[1].1, b"other device");
+        assert_eq!(fs::read(root.join("a"))?, b"our edit");
+    }
+    Ok(())
+}
+
+#[test]
+fn legacy_rewrite_during_second_interruption_keeps_the_file_base() -> Result<()> {
+    let (_temp, profile, root, mut drive, path) = interrupted_review(-7)?;
+    rewrite_as_092(&path)?;
+    drive.history_reads = 0;
+    drive.interrupt_history = Some(2);
+    assert!(run(&mut drive, &profile, 41, -7, &root, 100).is_err());
+    rewrite_as_092(&path)?;
+    drive.interrupt_history = None;
+    let result = run(&mut drive, &profile, 41, -7, &root, 100)?;
+    assert_eq!(result["conflicts"], 1);
+    assert_eq!(result["uploaded"], 0);
+    assert_eq!(drive.messages.len(), 4);
+    Ok(())
+}
+
+#[test]
+fn legacy_review_does_not_follow_an_explicit_version_restore() -> Result<()> {
+    let (_temp, profile, root, mut drive, path) = interrupted_review(0)?;
+    let current = drive.messages.last().unwrap().0.clone();
+    let stage = profile.join("old.txt");
+    fs::write(&stage, b"base")?;
+    let hash = blake3::hash(b"base");
+    let previous = blake3::hash(current.unique_id.as_bytes());
+    let restored = DriveFile {
+        id: 5,
+        size: 4,
+        unique_id: "restored".into(),
+        caption: format!("#TFSVersion1_4 4 {previous} {hash}\nРабота/a"),
+        ..current.clone()
+    };
+    restore_version(Some(&root), &profile, 41, &current, &stage, hash, || {
+        Ok(Restore::Published(restored.clone()))
+    })?;
+    drive.messages.push((restored, b"base".to_vec()));
+    let index = Index::load(&path)?;
+    let record = &index.records[&key("a")];
+    assert_eq!(record.id, 5);
+    assert!(record.review_from.is_none() && record.review_base.is_none());
+    let result = run(&mut drive, &profile, 41, 0, &root, 100)?;
+    assert_eq!(result["conflicts"], 0);
+    assert_eq!(result["uploaded"], 0);
+    assert_eq!(fs::read(root.join("a"))?, b"base");
+    assert!(!path.with_extension("review").exists());
+    Ok(())
+}
+
+#[test]
+fn legacy_review_write_failure_keeps_the_verified_send_receipt() -> Result<()> {
+    let (_temp, profile, root) = folder()?;
+    let mut drive = Fake::default();
+    fs::write(root.join("a"), b"base")?;
+    run(&mut drive, &profile, 41, 0, &root, 100)?;
+    fs::write(root.join("a"), b"own edit")?;
+    let path = index_path(&profile, 41, 0, &paths::resolve(&root)?)?;
+    let file = path.with_extension("review");
+    let result = run_progress(
+        &mut drive,
+        &profile,
+        41,
+        0,
+        &root,
+        Policy {
+            receive: true,
+            snapshot: None,
+            rules: &Rules::SYNC,
+            limit: 100,
+            repair: false,
+            retry: None,
+            approval: None,
+            resend: None,
+            imports: None,
+        },
+        &mut |event| {
+            if event["stage"] == "sending" {
+                // Simulate another writer claiming the path after the scan.
+                fs::write(&file, b"busy")?;
+            }
+            Ok(())
+        },
+    );
+    assert!(result.is_err());
+    assert_eq!(fs::read(&file)?, b"busy");
+    fs::remove_file(&file)?;
+    let mut index = Index::load(&path)?;
+    Journal::recover(&path, &mut index)?;
+    assert_eq!(index.records[&key("a")].id, 2);
+    assert_eq!(index.records[&key("a")].review_from, Some(1));
+    let retry = run(&mut drive, &profile, 41, 0, &root, 100)?;
+    assert_eq!(retry["conflicts"], 0);
+    assert_eq!(retry["uploaded"], 0);
+    assert_eq!(drive.messages.len(), 2);
+    assert!(!file.exists());
+    Ok(())
+}
+
+#[test]
+fn legacy_review_repairs_just_the_missing_file_boundary() -> Result<()> {
+    let (_temp, profile, root, mut drive, path) = interrupted_review(-7)?;
+    let mut index = Index::load(&path)?;
+    Journal::recover(&path, &mut index)?;
+    // An intermediate build understood only the chat watermark.
+    let receipt = index.records.get_mut(&key("a")).unwrap();
+    assert_eq!(receipt.review_from, Some(3));
+    assert_eq!(receipt.review_base.take(), Some(1));
+    index.store(&path)?;
+    let result = run(&mut drive, &profile, 41, -7, &root, 100)?;
+    assert_eq!(result["conflicts"], 1);
+    assert_eq!(result["uploaded"], 0);
+    assert_eq!(drive.messages.len(), 4);
+    Ok(())
+}
+
+#[cfg(windows)]
+#[test]
+fn legacy_review_locked_by_another_process_can_be_retried() -> Result<()> {
+    use std::os::windows::fs::OpenOptionsExt;
+    let (_temp, profile, root, mut drive, path) = interrupted_review(-7)?;
+    rewrite_as_092(&path)?;
+    let file = path.with_extension("review");
+    let saved = fs::read(&file)?;
+    let lock = File::options().read(true).share_mode(0).open(&file)?;
+    assert!(run(&mut drive, &profile, 41, -7, &root, 100).is_err());
+    drop(lock);
+    assert_eq!(fs::read(&file)?, saved);
+    let result = run(&mut drive, &profile, 41, -7, &root, 100)?;
+    assert_eq!(result["conflicts"], 1);
+    assert_eq!(result["uploaded"], 0);
+    assert_eq!(drive.messages.len(), 4);
+    assert!(!file.exists());
+    Ok(())
+}
+
+#[test]
+fn legacy_review_ignores_stale_receipts_and_other_scopes() -> Result<()> {
+    let (_temp, profile, root, _drive, path) = interrupted_review(-7)?;
+    rewrite_as_092(&path)?;
+    let saved = fs::read(path.with_extension("review"))?;
+    let root = paths::resolve(&root)?;
+    for (account, chat) in [(42, -7), (41, -9), (41, 0)] {
+        let other = index_path(&profile, account, chat, &root)?;
+        fs::write(other.with_extension("review"), &saved)?;
+        let mut index = Index::load(&path)?;
+        reviews::Reviews::recover(&other, &mut index)?;
+        assert!(index.records[&key("a")].review_from.is_none());
+        assert!(!other.with_extension("review").exists());
+    }
+    for change in ["message", "content", "unconfirmed", "missing"] {
+        fs::write(path.with_extension("review"), &saved)?;
+        let mut index = Index::load(&path)?;
+        let record = index.records.get_mut(&key("a")).unwrap();
+        match change {
+            "message" => record.id += 1,
+            "content" => {
+                record.local = key("other bytes");
+                record.remote.clone_from(&record.local);
+            }
+            "unconfirmed" => record.id = 0,
+            _ => index.records.clear(),
+        }
+        let before = serde_json::to_vec(&index)?;
+        reviews::Reviews::recover(&path, &mut index)?;
+        assert_eq!(serde_json::to_vec(&index)?, before, "{change}");
+        assert!(!path.with_extension("review").exists());
+    }
+    Ok(())
+}
+
+#[test]
+fn legacy_review_survives_torn_tail_and_damaged_neighbor() -> Result<()> {
+    let (_temp, profile, root, mut drive, path) = interrupted_review(0)?;
+    rewrite_as_092(&path)?;
+    let file = path.with_extension("review");
+    let line = fs::read(&file)?;
+    let mut broken: Value = serde_json::from_slice(&line)?;
+    broken["base"] = json!(2);
+    // A corrupted boundary would mask the concurrent edit if trusted.
+    let mut data = serde_json::to_vec(&broken)?;
+    data.extend_from_slice(b"\ninvalid\n");
+    data.extend_from_slice(&line);
+    data.extend_from_slice(&line[..line.len() / 2]);
+    fs::write(&file, data)?;
+    let result = run(&mut drive, &profile, 41, 0, &root, 100)?;
+    assert_eq!(result["conflicts"], 1);
+    assert_eq!(result["uploaded"], 0);
+    assert_eq!(drive.messages.len(), 4);
+    assert!(!file.exists());
+    Ok(())
+}
+
+#[test]
+fn legacy_review_covers_partial_batch_without_claiming_unconfirmed_send() -> Result<()> {
+    for lost_reply in [false, true] {
+        let (_temp, profile, root) = folder()?;
+        let mut drive = Fake {
+            chat: -7,
+            ..Default::default()
+        };
+        let path = index_path(&profile, 41, -7, &paths::resolve(&root)?)?;
+        let review = path.with_extension("review");
+        for name in ["a", "b", "c"] {
+            fs::write(root.join(name), b"base")?;
+        }
+        run(&mut drive, &profile, 41, -7, &root, 100)?;
+        assert!(!review.exists());
+        for name in ["a", "b", "c"] {
+            fs::write(root.join(name), b"edited")?;
+        }
+        let first = ["a", "b", "c"]
+            .into_iter()
+            .min_by_key(|name| key(name))
+            .unwrap();
+        drive.rival = Some((3, first.into()));
+        if lost_reply {
+            drive.timeout_at = Some(7); // accepted, but no receipt
+            let interrupted = run(&mut drive, &profile, 41, -7, &root, 100)?;
+            assert_eq!(interrupted["retryConnection"], true);
+            assert_eq!(interrupted["unconfirmed"], true);
+        } else {
+            drive.throttle_at = Some(6); // explicit rejection
+            assert!(run(&mut drive, &profile, 41, -7, &root, 100).is_err());
+        }
+        assert_eq!(fs::read_to_string(&review)?.lines().count(), 2);
+        rewrite_as_092(&path)?;
+        let retained = drive.messages.clone();
+        let result = run(&mut drive, &profile, 41, -7, &root, 100)?;
+        assert_eq!(result["conflicts"], 1);
+        assert_eq!(result["uploaded"], if lost_reply { 0 } else { 1 });
+        assert_eq!(drive.messages.len(), 7);
+        assert_eq!(drive.messages[..retained.len()], retained);
+        assert_eq!(drive.downloads, 0);
+        assert!(!review.exists());
+        assert_eq!(
+            run(&mut drive, &profile, 41, -7, &root, 100)?["uploaded"],
+            0
+        );
+    }
+    Ok(())
+}
+
 #[test]
 fn short_history_rechecks_the_file_base_after_an_interrupted_send() -> Result<()> {
     for chat in [-7, 0] {
-        let (_temp, profile, root) = folder()?;
-        let mut drive = Fake {
-            chat,
-            ..Default::default()
-        };
-        fs::write(root.join("a"), b"base")?;
-        run(&mut drive, &profile, 41, chat, &root, 100)?;
-        drive.add("a", b"other device");
-        drive.unindexed.insert(2);
-        drive.add("unrelated", b"another folder");
-        drive.messages.last_mut().unwrap().0.caption.clear();
-        drive.first_page = Some(1);
-        drive.history_reads = 0;
-        drive.interrupt_history = Some(2);
-        fs::write(root.join("a"), b"our edit")?;
-        assert!(run(&mut drive, &profile, 41, chat, &root, 100).is_err());
-        assert_eq!(drive.messages.len(), 4);
-        drive.interrupt_history = None;
+        let (_temp, profile, root, mut drive, path) = interrupted_review(chat)?;
+        // An interrupted build from before the companion was introduced
+        // has only the fields in its existing send log.
+        fs::remove_file(path.with_extension("review"))?;
         let next = run(&mut drive, &profile, 41, chat, &root, 100)?;
         assert_eq!(next["conflicts"], 1, "chat={chat} {next}");
         assert_eq!(next["uploaded"], 0);
@@ -1903,7 +2187,7 @@ fn a_disconnected_batch_stops_at_the_first_missing_reply() -> Result<()> {
     let (_temp, profile, root) = folder()?;
     let mut drive = Fake {
         chat: -7,
-        timeout_after_send: true,
+        timeout_at: Some(1),
         ..Default::default()
     };
     for file in ["a.txt", "b.txt", "c.txt"] {
@@ -1924,7 +2208,7 @@ fn timeout_after_upload_records_a_retry_and_reconciles_without_resending() -> Re
     let (_temp, profile, root) = folder()?;
     let mut drive = Fake {
         chat: -7,
-        timeout_after_send: true,
+        timeout_at: Some(1),
         ..Default::default()
     };
     fs::write(root.join("a.jpg"), b"abc")?;
