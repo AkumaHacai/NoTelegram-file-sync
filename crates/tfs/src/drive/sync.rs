@@ -43,18 +43,7 @@ const PREFIX: &str = "#TFS1 ";
 
 pub(super) trait Drive {
     fn group_page(&mut self, before: Option<i64>) -> Result<DrivePage>;
-    fn recent(&mut self) -> Result<Vec<DriveFile>>;
-    fn history(&mut self, chat: i64, before: Option<i64>) -> Result<DrivePage> {
-        let mut page = if chat == 0 {
-            self.page(before)
-        } else {
-            self.group_page(before)
-        }?;
-        if before.is_none() {
-            page.files.extend(self.recent()?);
-        }
-        Ok(page)
-    }
+    fn history(&mut self, chat: i64, before: Option<i64>) -> Result<(DrivePage, usize)>;
     fn missing(&mut self, ids: &[i64]) -> Result<BTreeSet<i64>>;
     fn page(&mut self, before: Option<i64>) -> Result<DrivePage>;
     fn send(
@@ -71,23 +60,20 @@ impl Drive for Session {
     fn group_page(&mut self, before: Option<i64>) -> Result<DrivePage> {
         self.drive_catalog(before, "", true)
     }
-    fn recent(&mut self) -> Result<Vec<DriveFile>> {
-        self.drive_recent()
-    }
-    fn history(&mut self, chat: i64, before: Option<i64>) -> Result<DrivePage> {
+    fn history(&mut self, chat: i64, before: Option<i64>) -> Result<(DrivePage, usize)> {
         ensure!(
             self.drive_target_id() == chat,
             "Изменился получатель синхронизации"
         );
         // The restoration cursor follows physical messages in the exact topic,
         // even when a page contains only text, other authors or file parts.
-        let (documents, next) = self.restore_page(chat, before)?;
+        let ((documents, next), scanned) = self.restore_page_counted(chat, before)?;
         let files = documents
             .into_iter()
             .map(|(_, file)| file)
             .filter(|file| file.mine)
             .collect();
-        Ok(DrivePage { files, next })
+        Ok((DrivePage { files, next }, scanned))
     }
     fn missing(&mut self, ids: &[i64]) -> Result<BTreeSet<i64>> {
         self.drive_missing(ids)
@@ -321,6 +307,10 @@ struct Record {
     // A verified send and its unfinished conflict check survive the same crash.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     review_from: Option<i64>,
+    // Older indexes only know the chat boundary. The original document can
+    // predate it when the first history page was short and search lagged.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    review_base: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     stamp: Option<(u32, u64, i64)>,
     id: i64,
@@ -1111,7 +1101,7 @@ impl Stats {
         chat: i64,
         page: &mut DrivePage,
     ) -> Result<()> {
-        let head = read_retry(|| drive.history(chat, None))?;
+        let (head, _) = read_retry(|| drive.history(chat, None))?;
         self.history_floor = head.next.unwrap_or_default();
         page.files.extend(head.files);
         Ok(())
@@ -1896,8 +1886,8 @@ struct Rivals {
 }
 
 impl Rivals {
-    fn track(&mut self, id: &str, from: i64, sent: i64) {
-        self.published.insert(id.to_owned(), (from, sent));
+    fn track(&mut self, id: &str, base: i64, sent: i64) {
+        self.published.insert(id.to_owned(), (base, sent));
         self.unseen.insert(sent);
     }
 
@@ -1911,17 +1901,27 @@ impl Rivals {
     ) -> Result<()> {
         let mut before = None;
         let mut high = self.since;
+        let mut scanned = 0;
         for _ in 0..10_000 {
             tfs_telegram::transfer::check()?;
-            let page = read_retry(|| drive.history(chat, before))?;
+            let (page, count) = read_retry(|| drive.history(chat, before))?;
+            scanned += count;
             // Even after the sent document was seen, an empty reply before
             // the lower boundary can hide another version. Accept this end
             // of history only if Telegram confirms the boundary was deleted.
-            if self.since > 0 && page.next.is_none() && page.files.is_empty() {
-                self.unseen.insert(self.since);
+            if page.next.is_none() && page.files.is_empty() {
+                if self.since > 0 && before.is_none_or(|id| id > self.since) {
+                    self.unseen.insert(self.since);
+                } else if let Some(cursor) = before {
+                    self.unseen.extend(
+                        self.published
+                            .values()
+                            .filter_map(|&(base, _)| (base < cursor).then_some(base)),
+                    );
+                }
             }
             for file in page.files {
-                if file.chat_id != chat || !file.mine || file.id <= self.since {
+                if file.chat_id != chat || !file.mine {
                     continue;
                 }
                 high = high.max(file.id);
@@ -1940,7 +1940,8 @@ impl Rivals {
                             batch.remove(&item.relative);
                         }
                     }
-                } else if self.waiting.contains(&id)
+                } else if item.file.id > self.since
+                    && self.waiting.contains(&id)
                     && remote.get(&id).is_none_or(|r| r.file.id < item.file.id)
                 {
                     remote.insert(id, item);
@@ -1951,7 +1952,12 @@ impl Rivals {
                     next > 0 && before.is_none_or(|old| next < old),
                     "Повтор страницы Telegram"
                 );
-                if next > self.since {
+                // Always reach the prior boundary. If the first response was
+                // short, also cover the most recent 100 physical messages or
+                // the originals of all published files, whichever comes first.
+                if next > self.since
+                    || scanned < 100 && self.published.values().any(|&(base, _)| base < next)
+                {
                     before = Some(next);
                     continue;
                 }
@@ -2278,12 +2284,13 @@ fn run_progress(
     };
     for (id, record) in &mut index.records {
         if let Some(from) = record.review_from.take() {
+            let base = record.review_base.take().unwrap_or(from);
             ensure!(
-                from > 0 && from < record.id,
+                base > 0 && base <= from && from < record.id,
                 "Недопустимый индекс синхронизации"
             );
             rivals.since = rivals.since.min(from);
-            rivals.track(id, from, record.id);
+            rivals.track(id, base, record.id);
             dirty = true;
         }
     }
@@ -2542,6 +2549,7 @@ fn run_progress(
                     );
                     let pending = Record {
                         review_from: None,
+                        review_base: None,
                         stamp: None,
                         id: 0,
                         remote: String::new(),
@@ -2559,6 +2567,7 @@ fn run_progress(
         }
         let mut record = Record {
             review_from: None,
+            review_base: None,
             stamp: capture.stamp,
             id: newer
                 .as_ref()
@@ -2645,7 +2654,8 @@ fn run_progress(
                 let from = rivals.since.max(base_id);
                 ensure!(sent.id > from, "Проверьте отправленный документ");
                 record.review_from = Some(from);
-                rivals.track(&id, from, sent.id);
+                record.review_base = (base_id < from).then_some(base_id);
+                rivals.track(&id, base_id, sent.id);
             }
         } else if record.remote != record.local {
             stats.conflict(&id);
@@ -2702,6 +2712,7 @@ fn run_progress(
         if stats.uploaded > 0 {
             for record in index.records.values_mut() {
                 record.review_from = None;
+                record.review_base = None;
             }
         }
     }
@@ -2781,6 +2792,7 @@ fn run_progress(
             }
             let record = Record {
                 review_from: None,
+                review_base: None,
                 stamp: None,
                 id: item.file.id,
                 local: item.hash.clone(),
@@ -2823,6 +2835,7 @@ fn run_progress(
         };
         let record = Record {
             review_from: None,
+            review_base: None,
             stamp: files::guard(&parent.join(&item.file.name))
                 .ok()
                 .and_then(|f| staging::stamp(&f)),

@@ -1120,6 +1120,27 @@ mod tests {
     }
 
     #[test]
+    fn sync_history_counts_filtered_messages_but_not_the_repeated_cursor() -> Result<()> {
+        let mut text = message(8);
+        text["content"] = json!({"@type":"messageText"});
+        let (mut client, sent) = fake(vec![
+            saved(),
+            json!({"@type":"messages","messages":[message(9),text,message(7)]}),
+            saved(),
+            json!({"@type":"messages","messages":[message(7)]}),
+        ]);
+        let ((files, next), count) = client.restore_page_counted(0, Some(9))?;
+        assert_eq!((next, count), (Some(7), 2));
+        assert_eq!(files.len(), 1);
+        assert_eq!(files[0].1.id, 7);
+        let ((files, end), count) = client.restore_page_counted(0, next)?;
+        assert!(files.is_empty());
+        assert_eq!((end, count), (None, 0));
+        assert_eq!(sent.borrow()[3]["from_message_id"], 7);
+        Ok(())
+    }
+
+    #[test]
     fn member_can_read_originals_without_becoming_a_sync_target() -> Result<()> {
         let chat = json!({"@type":"chat","id":-5,"title":"Shared","chat_lists":[{"@type":"chatListMain"}],
             "message_auto_delete_time":0,"has_protected_content":false,"type":{"@type":"chatTypeBasicGroup","basic_group_id":5}});

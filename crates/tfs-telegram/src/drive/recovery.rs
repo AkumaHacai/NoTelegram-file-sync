@@ -22,6 +22,16 @@ impl Session {
     /// The cursor follows every history message, including filtered pages.
     /// Search-by-document alone misses some files and newly posted revisions.
     pub fn restore_page(&mut self, chat: i64, before: Option<i64>) -> Result<RecoveryPage> {
+        Ok(self.restore_page_counted(chat, before)?.0)
+    }
+
+    /// Also count physical messages before filtering authors, text and multipart
+    /// fragments. TDLib can return fewer than the requested 100 messages.
+    pub fn restore_page_counted(
+        &mut self,
+        chat: i64,
+        before: Option<i64>,
+    ) -> Result<(RecoveryPage, usize)> {
         let chat = self.recovery_chat(chat)?;
         self.check_restore(chat)?;
         ensure!(before.is_none_or(|id| id > 0), "{FRESH}");
@@ -34,12 +44,14 @@ impl Session {
         );
         let mut next = None;
         let mut files = vec![];
+        let mut scanned = 0;
         for msg in messages {
             let id = number(msg, "id")?;
             ensure!(id > 0 && self.matches_scope(chat, msg), "{FRESH}");
             if before.is_some_and(|cursor| id >= cursor) {
                 continue;
             }
+            scanned += 1;
             next = Some(next.map_or(id, |n: i64| n.min(id)));
             if let Some(author) = msg["sender_id"]["user_id"].as_i64()
                 && let Some(file) = self.original(chat, msg, author)
@@ -47,7 +59,7 @@ impl Session {
                 files.push((author, file));
             }
         }
-        Ok((files, next))
+        Ok(((files, next), scanned))
     }
 
     pub fn restore_info(&mut self, chat: i64, author: i64, id: i64) -> Result<DriveFile> {

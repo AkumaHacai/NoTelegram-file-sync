@@ -12,6 +12,8 @@ struct Fake {
     // Another device publishes this path when the chat has this many messages.
     rival: Option<(usize, String)>,
     traffic: usize,
+    unindexed: BTreeSet<i64>,
+    first_page: Option<usize>,
     history_reads: usize,
     interrupt_history: Option<usize>,
     stale_history: Option<usize>,
@@ -53,7 +55,7 @@ impl Fake {
 }
 
 impl Drive for Fake {
-    fn history(&mut self, chat: i64, before: Option<i64>) -> Result<DrivePage> {
+    fn history(&mut self, chat: i64, before: Option<i64>) -> Result<(DrivePage, usize)> {
         assert_eq!(chat, self.chat);
         self.recent_reads += usize::from(before.is_none());
         self.history_reads += 1;
@@ -61,21 +63,30 @@ impl Drive for Fake {
             anyhow::bail!(tfs_telegram::transfer::Cancelled);
         }
         if self.stale_history == Some(self.history_reads) {
-            return Ok(DrivePage {
-                files: Vec::new(),
-                next: None,
-            });
+            return Ok((
+                DrivePage {
+                    files: Vec::new(),
+                    next: None,
+                },
+                0,
+            ));
         }
         let mut next = None;
         let mut files = Vec::new();
+        let mut scanned = 0;
         for (file, _) in self
             .messages
             .iter()
             .rev()
             .filter(|(file, _)| before.is_none_or(|id| file.id < id))
-            .take(50)
+            .take(if before.is_none() {
+                self.first_page.unwrap_or(50)
+            } else {
+                50
+            })
         {
             next = Some(file.id);
+            scanned += 1;
             if file.mine && file.caption != "#TFSPart1" {
                 files.push(file.clone());
             }
@@ -83,26 +94,9 @@ impl Drive for Fake {
         if self.stuck_history {
             next = before.or(next);
         }
-        Ok(DrivePage { files, next })
+        Ok((DrivePage { files, next }, scanned))
     }
 
-    fn recent(&mut self) -> Result<Vec<DriveFile>> {
-        self.recent_reads += 1;
-        Ok(if self.rival_on_send {
-            self.messages
-                .iter()
-                .rev()
-                .take(2)
-                .map(|(f, _)| f.clone())
-                .collect()
-        } else if self.rival.is_some() {
-            // The live client returns at most this many messages.
-            let recent = self.messages.iter().rev().take(50);
-            recent.map(|(f, _)| f.clone()).collect()
-        } else {
-            Vec::new()
-        })
-    }
     fn group_page(&mut self, before: Option<i64>) -> Result<DrivePage> {
         self.group_pages += 1;
         let mut files = self
@@ -110,6 +104,7 @@ impl Drive for Fake {
             .iter()
             .rev()
             .map(|(f, _)| f)
+            .filter(|f| !self.unindexed.contains(&f.id))
             .filter(|f| f.chat_id == self.chat && f.mine && before.is_none_or(|id| f.id <= id));
         Ok(DrivePage {
             files: files.by_ref().take(2).cloned().collect(),
@@ -132,6 +127,7 @@ impl Drive for Fake {
             .iter()
             .rev()
             .filter(|(file, _)| before.is_none_or(|cursor| file.id <= cursor))
+            .filter(|(file, _)| !self.unindexed.contains(&file.id))
             .map(|(file, _)| file.clone());
         Ok(DrivePage {
             files: files.by_ref().take(2).collect(),
@@ -1550,6 +1546,95 @@ fn rival_check_uses_physical_history_across_busy_and_filtered_pages() -> Result<
 }
 
 #[test]
+fn short_history_and_delayed_search_do_not_hide_another_devices_edit() -> Result<()> {
+    for chat in [-7, 0] {
+        for (page, traffic, sent) in [(1, 1, 1), (20, 30, 1), (100, 1, 0), (100, 130, 1)] {
+            let (_temp, profile, root) = folder()?;
+            let mut drive = Fake {
+                chat,
+                first_page: Some(page),
+                ..Default::default()
+            };
+            fs::write(root.join("a"), b"base")?;
+            run(&mut drive, &profile, 41, chat, &root, 100)?;
+            drive.add("a", b"other device");
+            drive.unindexed.insert(2);
+            for _ in 0..traffic {
+                drive.add("part", b"unrelated");
+                let noise = &mut drive.messages.last_mut().unwrap().0;
+                noise.caption = "#TFSPart1".into();
+                drive.unindexed.insert(noise.id);
+            }
+            fs::write(root.join("a"), b"our edit")?;
+            let changed = run(&mut drive, &profile, 41, chat, &root, 100)?;
+            assert_eq!(changed["conflicts"], 1, "chat={chat} page={page} {changed}");
+            assert_eq!(changed["uploaded"], sent);
+            assert_eq!(fs::read(root.join("a"))?, b"our edit");
+            assert_eq!(drive.messages[1].1, b"other device");
+            drive.unindexed.clear();
+            let next = run(&mut drive, &profile, 41, chat, &root, 100)?;
+            assert_eq!(next["uploaded"], 0);
+            assert_eq!(drive.messages.len(), traffic + 2 + sent);
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn short_history_rechecks_the_file_base_after_an_interrupted_send() -> Result<()> {
+    for chat in [-7, 0] {
+        let (_temp, profile, root) = folder()?;
+        let mut drive = Fake {
+            chat,
+            ..Default::default()
+        };
+        fs::write(root.join("a"), b"base")?;
+        run(&mut drive, &profile, 41, chat, &root, 100)?;
+        drive.add("a", b"other device");
+        drive.unindexed.insert(2);
+        drive.add("unrelated", b"another folder");
+        drive.messages.last_mut().unwrap().0.caption.clear();
+        drive.first_page = Some(1);
+        drive.history_reads = 0;
+        drive.interrupt_history = Some(2);
+        fs::write(root.join("a"), b"our edit")?;
+        assert!(run(&mut drive, &profile, 41, chat, &root, 100).is_err());
+        assert_eq!(drive.messages.len(), 4);
+        drive.interrupt_history = None;
+        let next = run(&mut drive, &profile, 41, chat, &root, 100)?;
+        assert_eq!(next["conflicts"], 1, "chat={chat} {next}");
+        assert_eq!(next["uploaded"], 0);
+        assert_eq!(drive.messages.len(), 4);
+        assert_eq!(fs::read(root.join("a"))?, b"our edit");
+    }
+    Ok(())
+}
+
+#[test]
+fn short_history_stops_after_a_bounded_window_of_filtered_messages() -> Result<()> {
+    let (_temp, profile, root) = folder()?;
+    let mut drive = Fake {
+        chat: -7,
+        first_page: Some(1),
+        ..Default::default()
+    };
+    fs::write(root.join("a"), b"base")?;
+    run(&mut drive, &profile, 41, -7, &root, 100)?;
+    for _ in 0..2500 {
+        drive.add("hidden", b"unrelated");
+        drive.messages.last_mut().unwrap().0.mine = false;
+    }
+    drive.history_reads = 0;
+    fs::write(root.join("a"), b"our edit")?;
+    let result = run(&mut drive, &profile, 41, -7, &root, 100)?;
+    assert_eq!(result["conflicts"], 0);
+    assert_eq!(result["uploaded"], 1);
+    // One preliminary page, the send, then two filtered pages of 50.
+    assert_eq!(drive.history_reads, 4);
+    Ok(())
+}
+
+#[test]
 fn interrupted_or_stuck_history_resumes_without_republishing() -> Result<()> {
     // The first page may already contain our send. A later empty response
     // can still hide a competitor behind text or file parts.
@@ -2050,6 +2135,7 @@ fn prior_journal_with_pending_media_and_torn_tail_recovers_without_resending() -
         &key(name),
         &Record {
             review_from: None,
+            review_base: None,
             stamp: None,
             id: 0,
             local: blake3::hash(b"abc").to_string(),
@@ -2215,7 +2301,8 @@ impl super::super::cloud::Drive for SavedVersions<'_> {
         self.0.group_page(before)
     }
     fn recent(&mut self) -> Result<Vec<DriveFile>> {
-        self.0.recent()
+        // These recovery tests deliberately rely on the paged catalog alone.
+        Ok(Vec::new())
     }
     fn info(&mut self, id: i64) -> Result<DriveFile> {
         Ok(self.0.messages[(id - 1) as usize].0.clone())
