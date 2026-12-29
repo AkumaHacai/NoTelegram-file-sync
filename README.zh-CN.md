@@ -8,15 +8,15 @@ NoTFS 可以将电脑上的文件夹连接到 Telegram 的**收藏夹**、你管
 
 [Telegram 反馈机器人](https://t.me/ReplyForMe_app)
 
-**Windows 11 x64 和 ARM64 / NoTFS 0.9.2 / Apache-2.0**
+**Windows 11 x64 和 ARM64 / NoTFS 0.9.3 / Apache-2.0**
 
-**[0.9.2 更新内容](https://github.com/AkumaHacai/NoTelegram-file-sync/releases/tag/v0.9.2)**
+**[0.9.3 更新内容](https://github.com/AkumaHacai/NoTelegram-file-sync/releases/tag/v0.9.3)**
 
-在 Windows 中重命名云端文件后，如果文件标识保持不变，后续修改仍会以原文件名加入 Telegram 中的版本历史。再次恢复旧版本时，NoTFS 会先检查上次发送是否成功。
+文件夹同步和云端模式现在会自动上传修改，哪怕一次改动了 20 个或更多文件。旧版本仍保留在 Telegram 中。如果旧版 NoTFS 已暂停某个文件夹，请先检查内容，再确认一次即可继续同步。
 
 [下载 MSI 或 ZIP](https://github.com/AkumaHacai/NoTelegram-file-sync/releases/latest) / [快速上手](#快速上手) / [定时任务](#文件版本和完整备份) / [代理](#通过代理连接) / [恢复备份](#恢复加密备份) / [测试记录](docs/status.md) / [开发计划](ROADMAP.md)
 
-[MSI x64](https://github.com/AkumaHacai/NoTelegram-file-sync/releases/download/v0.9.2/NoTFS-0.9.2-win-x64.msi) / [MSI ARM64](https://github.com/AkumaHacai/NoTelegram-file-sync/releases/download/v0.9.2/NoTFS-0.9.2-win-arm64.msi) / [ZIP x64](https://github.com/AkumaHacai/NoTelegram-file-sync/releases/download/v0.9.2/NoTFS-0.9.2-win-x64.zip) / [ZIP ARM64](https://github.com/AkumaHacai/NoTelegram-file-sync/releases/download/v0.9.2/NoTFS-0.9.2-win-arm64.zip) / [SHA-256](https://github.com/AkumaHacai/NoTelegram-file-sync/releases/download/v0.9.2/SHA256SUMS.txt)
+[MSI x64](https://github.com/AkumaHacai/NoTelegram-file-sync/releases/download/v0.9.3/NoTFS-0.9.3-win-x64.msi) / [MSI ARM64](https://github.com/AkumaHacai/NoTelegram-file-sync/releases/download/v0.9.3/NoTFS-0.9.3-win-arm64.msi) / [ZIP x64](https://github.com/AkumaHacai/NoTelegram-file-sync/releases/download/v0.9.3/NoTFS-0.9.3-win-x64.zip) / [ZIP ARM64](https://github.com/AkumaHacai/NoTelegram-file-sync/releases/download/v0.9.3/NoTFS-0.9.3-win-arm64.zip) / [SHA-256](https://github.com/AkumaHacai/NoTelegram-file-sync/releases/download/v0.9.3/SHA256SUMS.txt)
 
 > 请先用几个文件的副本试用，并单独保留重要数据。NoTFS 是使用 Telegram API 的非官方客户端，登录后可访问你的账号。**只有备份模式会在上传前加密数据。** 普通上传、同步和按需下载模式下，聊天成员能看到文件内容和相对路径。
 
@@ -131,7 +131,7 @@ NoTFS 使用 **ServerLess Telegram**，通过 Telegram API 同步和备份文件
 
 ## 更新与开发
 
-**升级到 0.9.2。** 等待传输结束，然后打开**设置 → 检查更新**。手动安装 MSI 前，请彻底退出 NoTFS，包括托盘中的实例。更新使用系统的 HTTP 连接，TG WS Proxy 仅用于 Telegram。
+**升级到 0.9.3。** 等待传输结束，然后打开**设置 → 检查更新**。手动安装 MSI 前，请彻底退出 NoTFS，包括托盘中的实例。更新使用系统的 HTTP 连接，TG WS Proxy 仅用于 Telegram。
 
 请将便携版 ZIP 解压到新目录。移动前先关闭旧版的自动启动。要切换资源管理器命令使用的程序，请在所需的 NoTFS 副本中打开资源管理器设置，点击**应用**。
 

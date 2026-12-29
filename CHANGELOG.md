@@ -1,5 +1,12 @@
 # NoTFS changes
 
+## 0.9.3 for Windows 11
+
+- Folder sync and cloud mode upload 20 or more edits without pausing. Each changed file keeps its previous versions in Telegram. A folder already paused in 0.9.2 needs one confirmation.
+- When Telegram accepts an edit but the reply is lost, folder sync checks for another version between the original and the upload. This works even if 0.9.2 has since rewritten the index or verified delivery. An unfinished check cannot authorize a resend.
+- A short lock on the index or the review file no longer interrupts a completed upload. If the check cannot be saved before a send, the file stays on the PC for the next attempt.
+- Cloud upload warnings appear in the tray and chat list. For ordinary sync, check the window and job history. See the [rollback limits](docs/desktop.md#история-заданий-и-повторы) and [release notes](https://github.com/AkumaHacai/NoTelegram-file-sync/releases/tag/v0.9.3).
+
 ## 0.9.3-pre.1 for Windows 11 (test build)
 
 - Folder sync and cloud mode upload large batches of edits automatically. Each changed document keeps its previous versions in Telegram. A folder paused by a previous release still needs one confirmation. Clearing the job history, a missing chat or a failed save does not remove that pause.
@@ -7,8 +14,7 @@
 - A Telegram rate limit no longer disconnects a synced folder. NoTFS keeps the remaining edits and checks the folder again later. Cloud mode stops sending edits and new files at a limit or an outage and waits longer after each failure.
 - In cloud mode, if the first copy of an approved resend arrives late, it stays in the version history and does not replace the current version on this computer. Later edits and restores of that file continue.
 - Turning off cloud mode waits for the current file instead of the whole batch. An interrupted version restore finishes at the next check. Frequent autosaves delay a cloud version by up to five minutes.
-- Sync checks the selected chat or topic back to the start of the batch. An interrupted check resumes without uploading confirmed versions again, even if you used 0.9.2 in between. If Telegram's reply was lost, sync still reports an edit from another device once the upload is found.
-- A short lock on a sync index by another program no longer stops a synced folder after its files were sent.
+- Sync checks the selected chat or topic back to the start of the batch. An interrupted check resumes without uploading confirmed versions again, even if you used 0.9.2 in between.
 - A locked or damaged retry record affects only the matching document. Both file lists keep its last confirmed version when available.
 - Version 0.9.2 can read scheduled sync retries and a full job history after a downgrade. See the [rollback limits](docs/desktop.md#история-заданий-и-повторы).
 

@@ -2,12 +2,13 @@
 
 [План на русском](#план-на-русском) / [Technical plan and acceptance tests in Russian](docs/technical-plan.md) / [Release history](https://github.com/AkumaHacai/NoTelegram-file-sync/releases)
 
-Windows 11 x64 and ARM64 / Updated 28 December 2026
+Windows 11 x64 and ARM64 / Updated 29 December 2026
 
-## Available in 0.9.2
+## Available in 0.9.3
 
-**[Stable 0.9.2](https://github.com/AkumaHacai/NoTelegram-file-sync/releases/tag/v0.9.2)** includes the restore work from [0.8](docs/technical-plan.md#08). There is no separate 0.8 release.
+**[Stable 0.9.3](https://github.com/AkumaHacai/NoTelegram-file-sync/releases/tag/v0.9.3)** includes the restore work from [0.8](docs/technical-plan.md#08). There is no separate 0.8 release.
 
+- Folder sync and cloud mode send large batches of changes automatically. An older pause needs one confirmation. Sync resumes interrupted checks for competing edits even after a temporary return to 0.9.2.
 - Check your key, backup parts, download size and space on each drive before restoring. Resume in the same folder and open the report from Transfers. Verified temporary parts expire after seven days of inactivity and are cleaned up on startup.
 - Choose [startup and background mode](docs/technical-plan.md#09) independently. Both are off by default. Pause, resume or quit from the notification area.
 - Choose an existing Telegram topic, including General. See the [private forum checks](docs/status.md#090-pre2-forum-checks). Create new topics in Telegram.
@@ -35,8 +36,9 @@ A mobile app, a separate drive letter and a media player are outside these Windo
 
 ## План на русском
 
-**[Стабильная 0.9.2](https://github.com/AkumaHacai/NoTelegram-file-sync/releases/tag/v0.9.2)** включает восстановление из [0.8](docs/technical-plan.md#08). Отдельного выпуска 0.8 нет.
+**[Стабильная 0.9.3](https://github.com/AkumaHacai/NoTelegram-file-sync/releases/tag/v0.9.3)** включает восстановление из [0.8](docs/technical-plan.md#08). Отдельного выпуска 0.8 нет.
 
+- Синхронизация и режим облака отправляют большие серии правок автоматически. Для прежней паузы нужно одно подтверждение. Прерванная сверка версий продолжится даже после временного возврата к 0.9.2.
 - До восстановления проверьте ключ, части копии, объём загрузки и место на каждом диске. Прерванное восстановление можно продолжить в той же папке. Откройте отчёт из очереди передач. После семи дней без использования NoTFS при запуске удалит временные части.
 - Включите [автозапуск и работу в фоне](docs/technical-plan.md#09) по отдельности. По умолчанию обе настройки выключены. Из трея можно приостановить работу, продолжить её или выйти.
 - Выберите существующую тему Telegram, включая General. Новые темы создаются в Telegram. [Как проверяли темы в закрытой группе](docs/status.md#090-pre2-forum-checks).

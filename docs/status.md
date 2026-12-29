@@ -1,8 +1,14 @@
 # NoTFS test results
 
-**28 December 2026 UTC / Windows 11** / [NoTFS 0.9.2](https://github.com/AkumaHacai/NoTelegram-file-sync/releases/tag/v0.9.2) / [Regular channel](https://github.com/AkumaHacai/NoTelegram-file-sync/releases/latest) / [Changes](../CHANGELOG.md). Use disposable files for a first test. Keep an independent backup and recovery keys outside the source folder.
+**29 December 2026 UTC / Windows 11** / [NoTFS 0.9.3](https://github.com/AkumaHacai/NoTelegram-file-sync/releases/tag/v0.9.3) / [Regular channel](https://github.com/AkumaHacai/NoTelegram-file-sync/releases/latest) / [Changes](../CHANGELOG.md). Use disposable files for a first test. Keep an independent backup and recovery keys outside the source folder.
 
 [Getting started](../README.md) / [Руководство для Windows](desktop.md) / [Проверки на русском](#что-проверяли) / [Release checklist](release.md)
+
+## 0.9.3 Windows checks
+
+Two x64 test processes used the 0.9.3 sync engine and the source of the [0.9.2 tag](https://github.com/AkumaHacai/NoTelegram-file-sync/tree/v0.9.2) with a shared temporary profile and simulated Telegram responses. A second device edited a document before the first upload arrived. The sender lost the reply. In both Saved Messages and a group, 0.9.2 either rewrote the index or completed the sync before 0.9.3 resumed. Each case and both controls without a rollback reported one conflict on return and none on the next pass. Both versions stayed intact. No additional upload or download occurred.
+
+On Windows, holding the sync index or the review file open without delete sharing for 100 ms no longer interrupted a completed upload. See the [release notes](https://github.com/AkumaHacai/NoTelegram-file-sync/releases/tag/v0.9.3) for installer checks and limitations.
 
 ## 0.9.3-pre.1 preview
 
@@ -245,6 +251,8 @@ dotnet run --project desktop/tests/AdapterSmoke.csproj -c Release -- --database-
 ```
 
 ## Что проверяли
+
+**[Версия 0.9.3](#093-windows-checks).** Проверили потерю ответа при одновременной правке на двух устройствах. Временный профиль открывали по очереди в коде 0.9.3 и 0.9.2. В шести сценариях для группы и «Избранного» предупреждение появилось ровно один раз. Обе версии файла сохранились. Повторных передач не было. Ответы Telegram имитировал локальный тест. Отдельно проверили краткую блокировку индекса и журнала в Windows.
 
 В ветке 0.9.3-pre.1 проверили возврат через 0.9.2 на тестовых данных. После обрыва и перезаписи индекса новая версия один раз показала предупреждение о параллельной правке. Подтверждённый файл повторно не отправлялся. Результаты проверок установщиков и ограничения указаны в [описании предварительного выпуска](https://github.com/AkumaHacai/NoTelegram-file-sync/releases/tag/v0.9.3-pre.1).
 
