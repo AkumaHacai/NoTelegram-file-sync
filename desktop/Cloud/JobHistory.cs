@@ -93,6 +93,8 @@ internal sealed class JobHistory(string directory,string profile)
     internal const string Unavailable="История недоступна. Задания приостановлены. Проверьте доступ к профилю Windows и свободное место.";
     internal const int Limit=150;
     private readonly WorkJournal<JobRun> store=new(directory,profile,"job-history");
+    private readonly WorkJournal<Detail> details=new(directory,profile,"job-history-detail");
+    private Detail? activeDetail;
     private readonly SemaphoreSlim writer=new(1,1);
     private volatile JobRun[] items=[];
     internal IReadOnlyList<JobRun> Items=>items;
@@ -103,7 +105,7 @@ internal sealed class JobHistory(string directory,string profile)
     {
         try
         {
-            var saved=await store.Read();
+            var saved=await Read();
             if(saved.Any(r=>r is not {Valid:true}) || saved.DistinctBy(r=>r.Id).Count()!=saved.Length ||
                 saved.Count(r=>!Held(saved,r))>Room(saved)) throw new InvalidDataException();
             var active=new HashSet<string>();
@@ -128,7 +130,7 @@ internal sealed class JobHistory(string directory,string profile)
     {
         if(Ready) throw new InvalidOperationException();
         // The last readable state can still hold a pause nobody approved.
-        await store.Save(items.Where(r=>Held(items,r)).ToArray());
+        await Write(items.Where(r=>Held(items,r)).ToArray());
         await Load();
     }
 
@@ -158,6 +160,71 @@ internal sealed class JobHistory(string directory,string profile)
         return list;
     }
 
+    // 0.9.2 rejects a scheduled Throttled retry or an extra pause above 150.
+    // It also discards unknown JSON properties on save. Keep only the missing
+    // information in a second user-protected journal, tied to the exact rows
+    // it describes. A different or cleared history must never replay old work.
+    private sealed record Detail(string State,Guid[] Throttled,Dictionary<int,JobRun> Overflow);
+
+    private static string State(JobRun[] rows)
+    {
+        var bytes=JsonSerializer.SerializeToUtf8Bytes(rows);
+        try { return Convert.ToHexString(SHA256.HashData(bytes)); }
+        finally { CryptographicOperations.ZeroMemory(bytes); }
+    }
+
+    private async Task<JobRun[]> Read()
+    {
+        var rows=await store.Read();
+        activeDetail=null;
+        if(rows.Length<Limit && !rows.Any(r=>r is {Reason:JobReason.Offline,RetryAt:not null})) return rows;
+        var saved=await details.Read();
+        if(saved.Length==0) return rows;
+        var state=State(rows);
+        activeDetail=saved.SingleOrDefault(d=>d.State==state);
+        if(activeDetail is not {} detail) return rows;
+        var result=rows.ToList();
+        foreach(var (index,job) in detail.Overflow.OrderBy(p=>p.Key)) result.Insert(index,job);
+        var limited=detail.Throttled.ToHashSet();
+        for(int i=0;i<result.Count;i++)
+        {
+            var job=result[i];
+            if(!limited.Remove(job.Id)) continue;
+            if(job is not {Binding.Kind:JobKind.Sync,Reason:JobReason.Offline,RetryAt:not null})
+                throw new InvalidDataException();
+            result[i]=job with {Reason=JobReason.Throttled};
+        }
+        if(limited.Count!=0) throw new InvalidDataException();
+        return result.ToArray();
+    }
+
+    private async Task Write(JobRun[] list)
+    {
+        // Keep unanswered pauses, active jobs and backup checkpoints visible.
+        int Priority(JobRun r)=>Held(list,r) || r.Status==JobStatus.Running || r.Receipt!=null ? 2 :
+            r.Retryable ? 1 : 0;
+        var limited=list.Where(r=>r is {Binding.Kind:JobKind.Sync,Reason:JobReason.Throttled,RetryAt:not null})
+            .Select(r=>r.Id).ToHashSet();
+        if(list.Length<=Limit && limited.Count==0)
+        {
+            await store.Save(list);
+            if(activeDetail!=null || !Ready) await details.Save([]);
+            activeDetail=null;
+            return;
+        }
+        var saved=list.Select(r=>limited.Contains(r.Id)?r with {Reason=JobReason.Offline}:r).ToArray();
+        var extra=Enumerable.Range(0,list.Length).Reverse().OrderBy(i=>Priority(list[i]))
+            .Take(list.Length-Limit).ToDictionary(i=>i,i=>saved[i]);
+        var rows=saved.Where((_,i)=>!extra.ContainsKey(i)).ToArray();
+        var next=new Detail(State(rows),limited.ToArray(),extra);
+        // Until the main write commits, a crash must still leave the previous
+        // state readable. With identical rows the detail write is the commit.
+        bool unchanged=activeDetail?.State==next.State;
+        await details.Save(activeDetail!=null && !unchanged ? [next,activeDetail] : [next]);
+        if(!unchanged) await store.Save(rows);
+        activeDetail=next;
+    }
+
     private async Task Commit(Func<JobRun[],JobRun[]> update)
     {
         await writer.WaitAsync();
@@ -166,7 +233,7 @@ internal sealed class JobHistory(string directory,string profile)
             if(!Ready) throw new JobHistoryException();
             var next=Bound(update(items));
             if(next.Any(r=>!r.Valid)) throw new InvalidDataException();
-            try { await store.Save(next); }
+            try { await Write(next); }
             catch { Ready=false; throw new JobHistoryException(); }
             items=next;
         }

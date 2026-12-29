@@ -145,6 +145,18 @@ internal static class JobHistoryTest
         await reopened.Load();
         Check(reopened.Last(sync.Key) is {Retryable:true,Reason:JobReason.Throttled,Totals.Sent:9} limit &&
             limit.RetryAt-limit.Finished==TimeSpan.FromMinutes(15),"a limited folder check has one later retry");
+        var legacy=await new WorkJournal<JobRun>(storage,"one","job-history").Read();
+        var compatible=legacy.Single(r=>r.Id==held.Run.Id);
+        Check(compatible is {Reason:JobReason.Offline,Retryable:true,Valid:true} &&
+            compatible.RetryAt==held.Run.RetryAt && compatible.Totals==held.Run.Totals,
+            "0.9.2 must accept the scheduled sync retry without moving it earlier");
+        Check(legacy.Single(r=>r.Id==limited.Run.Id) is {Reason:JobReason.Throttled,RetryAt:null,Receipt:not null},
+            "the compatibility rule never schedules a backup");
+        await reopened.Load();
+        var second=await reopened.Begin(sync,JobStart.Interval,null,true,reopened.Last(sync.Key));
+        Check(second.Run is {Previous:JobReason.Throttled,Retries:1,RetryAt:null},"retry restores the actual reason");
+        await second.Finish(JobStatus.Completed);
+        await history.Load();
         await history.Retire(sync.Key);
         var resumed=await history.Begin(backup,JobStart.Calendar,now,true,deferred);
         Check(resumed.Checkpoint!.State==State,"retry carries confirmed parts");
@@ -159,10 +171,40 @@ internal static class JobHistoryTest
         await Sweeps(storage,backup,sync,now);
         await Limit(storage,backup,now);
         await OldPauses(storage,sync,now);
+        await Rollback(storage,sync);
         await LockedJournal(storage,backup,now);
         await Protocol();
         await Routes(storage);
         Console.WriteLine("Passed: job history, encrypted checkpoints, interrupted runs, bounded retries and proxy recovery.");
+    }
+
+    private static async Task Rollback(string storage,JobBinding binding)
+    {
+        const string profile="rollback";
+        var old=new WorkJournal<JobRun>(storage,profile,"job-history");
+        var history=new JobHistory(storage,profile);
+        await history.Load();
+        var run=await history.Begin(binding,JobStart.Interval,null,true);
+        await run.Finish(JobStatus.Failed,JobReason.Throttled);
+        var legacy=await old.Read();
+        await old.Save(legacy);
+        await history.Load();
+        Check(history.Last(binding.Key) is {Reason:JobReason.Throttled} held && held.RetryAt==run.Run.RetryAt,
+            "an older writer can save the same rows without losing the rate limit");
+
+        var other=binding with {Key=new string('E',64)};
+        using(File.Open(Path.Combine(storage,$"job-history-{profile}.dpapi"),FileMode.Open,FileAccess.Read,FileShare.Read))
+        {
+            try { await history.Begin(other,JobStart.Manual,null,true); throw new Exception("primary write succeeded"); }
+            catch(JobHistoryException) {}
+        }
+        history=new JobHistory(storage,profile);
+        await history.Load();
+        Check(history.Items.Single() is {Reason:JobReason.Throttled} restored && restored.Id==run.Run.Id,
+            "a failed second write leaves the previous retry intact");
+        await old.Save([legacy.Single() with {Id=Guid.NewGuid()}]);
+        await history.Load();
+        Check(history.Items.Single().Reason==JobReason.Offline,"never attach an old rate limit to other work");
     }
 
     private static async Task LockedJournal(string storage,JobBinding binding,DateTimeOffset now)
@@ -328,7 +370,22 @@ internal static class JobHistoryTest
         await Finish(1001);
         await Finish(1002);
         await Kept(JobHistory.Limit+1,"a pause does not block another folder at the limit");
+        async Task CheckDowngrade()
+        {
+            var old=await store.Read();
+            Check(old.Length<=JobHistory.Limit && old.Any(r=>r.Id==pause.Id) &&
+                old.All(r=>r.Valid && !(r.Reason==JobReason.Throttled && r.RetryAt!=null)),
+                "0.9.2 reads a bounded journal and sees the unanswered pause");
+            await store.Save(old);
+            var recovered=new JobHistory(storage,profile);
+            await recovered.Load();
+            Check(recovered.Items.Select(r=>r.Id).SequenceEqual(history.Items.Select(r=>r.Id)),
+                "a full journal preserves order and every deferred job");
+        }
+        await CheckDowngrade();
         await Open(retries);
+        await history.Clear();
+        await CheckDowngrade();
         try { await Finish(1001); throw new Exception("evicted a pending retry"); }
         catch(InvalidOperationException) {}
         await Kept(JobHistory.Limit+1,"a refused run keeps the pause");
