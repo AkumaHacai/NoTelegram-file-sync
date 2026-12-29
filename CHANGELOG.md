@@ -1,15 +1,17 @@
 # NoTFS changes
 
-## Unreleased
+## 0.9.3-pre.1 for Windows 11 (test build)
 
 - Folder sync and cloud mode upload large batches of edits automatically. Each changed document keeps its previous versions in Telegram. A folder paused by a previous release still needs one confirmation. Clearing the job history, a missing chat or a failed save does not remove that pause.
 - The tray and chat list flag unconfirmed cloud edits and new files even while another chat is open. Open the affected chat to check delivery before approving any retry. The mark clears if the file is deleted.
 - A Telegram rate limit no longer disconnects a synced folder. NoTFS keeps the remaining edits and checks the folder again later. Cloud mode stops sending edits and new files at a limit or an outage and waits longer after each failure.
 - If the first copy of an approved resend arrives late, it stays in the version history and does not replace the current version on this computer. Later edits and restores of that file continue.
 - Turning off cloud mode waits for the current file instead of the whole batch. An interrupted version restore finishes at the next check. Frequent autosaves delay a cloud version by up to five minutes.
-- Sync checks the selected chat or topic back to the start of the batch. An interrupted check resumes without uploading confirmed versions again.
+- Sync checks the selected chat or topic back to the start of the batch. An interrupted check resumes without uploading confirmed versions again, even if you used 0.9.2 in between.
 - A locked or damaged retry record affects only the matching document. Both file lists keep its last confirmed version when available.
 - Version 0.9.2 can read scheduled sync retries and a full job history after a downgrade. See the [rollback limits](docs/desktop.md#история-заданий-и-повторы).
+
+Install this preview manually on Windows 11 x64 or ARM64. Start with a test folder and keep an independent copy of the files and recovery keys. A successful tray icon registration on the hosted ARM64 desktop remains unconfirmed. The [release notes](https://github.com/AkumaHacai/NoTelegram-file-sync/releases/tag/v0.9.3-pre.1) include the installer checks and limitations.
 
 ## 0.9.2 for Windows 11
 

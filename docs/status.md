@@ -4,6 +4,12 @@
 
 [Getting started](../README.md) / [Руководство для Windows](desktop.md) / [Проверки на русском](#что-проверяли) / [Release checklist](release.md)
 
+## 0.9.3-pre.1 preview
+
+The [reviewed code](https://github.com/AkumaHacai/NoTelegram-file-sync/commit/f8e818fd5b8fc79afb65ab2514bb042fc7d730b5) passed 396 Rust tests on both [x64](https://github.com/AkumaHacai/NoTelegram-file-sync/actions/runs/52529216984) and [ARM64](https://github.com/AkumaHacai/NoTelegram-file-sync/actions/runs/52529216195). Five opt-in tests were skipped. The x64 SQLite writer test passed on a rerun. The hosted ARM64 desktop rejected even a stock Windows tray icon before installation. The app stayed accessible when registration failed.
+
+On x64, separate processes ran the old and new sync code against the same temporary profile and a simulated Telegram chat. After a confirmed upload and an interrupted history check, 0.9.2 rewrote the index. The next sync in the new version reported the concurrent edit once without uploading or downloading the file again. See the [preview release](https://github.com/AkumaHacai/NoTelegram-file-sync/releases/tag/v0.9.3-pre.1) for the final package checks.
+
 ## 0.9.2 Windows checks
 
 The x64 suite covered 371 Rust tests, 51 adapter checks and 77 background checks. Disposable NTFS roots covered offline renames, old-name collisions, restart, busy files, version restore and eviction. A batch of 20 edits kept the original lengths and timestamps. NoTFS paused it before the first upload. Windows UI Automation invoked both Cancel and Send again in the offline test window.
@@ -239,6 +245,8 @@ dotnet run --project desktop/tests/AdapterSmoke.csproj -c Release -- --database-
 ```
 
 ## Что проверяли
+
+В ветке 0.9.3-pre.1 проверили возврат через 0.9.2 на тестовых данных. После обрыва и перезаписи индекса новая версия один раз показала предупреждение о параллельной правке. Подтверждённый файл повторно не отправлялся. Результаты проверок установщиков и ограничения указаны в [описании предварительного выпуска](https://github.com/AkumaHacai/NoTelegram-file-sync/releases/tag/v0.9.3-pre.1).
 
 **[Версия 0.9.2](#092-windows-checks).** В закрытой группе через TG WS проверены переименование, отмена правки, повтор отправки и восстановление версии. Тестовый клиент прерывал отправку до передачи данных или пропускал ответ после доставки. Все девять тестовых документов сверены и удалены. В Windows проверены обе кнопки повтора и возврат папки по прежнему пути. Физическое отключение диска и питания не проводилось.
 
