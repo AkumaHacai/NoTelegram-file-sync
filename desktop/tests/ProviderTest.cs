@@ -1270,7 +1270,9 @@ internal sealed class ProviderTest(string temp) : ICloudStore
             using(var first=new CloudFolder(root,temp.FullName,"empty",store,1000,Console.WriteLine,true)) { }
             using var folder=new CloudFolder(root,temp.FullName,"empty",store,1000,Console.WriteLine,true,true);
             var busy=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var verified=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             folder.FileBusy+=(name,_,_)=>{ if(name==store.parent+"/"+store.head.Name) busy.TrySetResult(); };
+            folder.VersionVerified+=_=>verified.TrySetResult();
             if(!existing) folder.Start();
             var nest=Directory.CreateDirectory(Path.Combine(root,store.parent)).FullName;
             var path=Path.Combine(nest,store.head.Name);
@@ -1283,9 +1285,10 @@ internal sealed class ProviderTest(string temp) : ICloudStore
                 if(store.imports!=0) throw new Exception("imported a locked file");
             }
             // Without the desktop retry queue, allow one full 60 s sweep.
-            using var timeout=new CancellationTokenSource(TimeSpan.FromSeconds(75));
-            while(!CloudNative.Inspect(path).Offline) await Task.Delay(150,timeout.Token);
-            if(await File.ReadAllTextAsync(path)!="hello" || store.imports!=1)
+            // CfGetPlaceholderInfo can race CfConvertToPlaceholder. Wait for
+            // Attach to finish, then check the Windows state and the actual bytes.
+            await verified.Task.WaitAsync(TimeSpan.FromSeconds(75));
+            if(!CloudNative.Inspect(path).Offline || await File.ReadAllTextAsync(path)!="hello" || store.imports!=1)
                 throw new Exception("watcher import");
             Console.WriteLine($"Passed: one verified import after a locked {(existing?"existing":"new")} file closed.");
         }
@@ -1350,10 +1353,13 @@ internal sealed class ProviderTest(string temp) : ICloudStore
         {
             var transfers=new System.Collections.Concurrent.ConcurrentQueue<(string,bool)>();
             selection.Transferring+=(path,sending)=>transfers.Enqueue((path,sending));
+            var confirmed=new System.Collections.Concurrent.ConcurrentQueue<long>();
+            selection.VersionVerified+=entry=>confirmed.Enqueue(entry.Doc.Id);
             // Recover an untracked file already present at launch.
             selection.Start();
             using var timeout=new CancellationTokenSource(55000);
-            while(!CloudNative.Inspect(original).Offline) await Task.Delay(150,timeout.Token);
+            while(confirmed.IsEmpty) await Task.Delay(150,timeout.Token);
+            if(!CloudNative.Inspect(original).Offline) throw new Exception("import did not evict");
             var reads=fake.downloads;
             foreach(var source in new[]{sub,chosen})
             {
@@ -1376,9 +1382,11 @@ internal sealed class ProviderTest(string temp) : ICloudStore
             var name=fake.parent+"/"+fake.head.Name;
             if(!transfers.Contains((name,true)) || !transfers.Contains((name,false))) throw new Exception("transfer stages");
             File.WriteAllText(original,"nested edit");
-            while(fake.uploads!=1 || !CloudNative.Inspect(original).InSync) await Task.Delay(150,timeout.Token);
+            while(confirmed.Count<2) await Task.Delay(150,timeout.Token);
             await selection.Scan();
-            if(fake.imports!=2 || fake.uploads!=1) throw new Exception("nested writeback");
+            if(fake.imports!=2 || fake.uploads!=1 || !confirmed.SequenceEqual(new long[]{2,3}) ||
+                !CloudNative.Inspect(original).InSync)
+                throw new Exception("nested writeback");
             var candidates=await selection.PreviewEviction();
             if(candidates.Length!=1 || candidates[0].Doc.Size!="nested edit".Length) throw new Exception("eviction estimate");
             await selection.Scan(true,candidates);
@@ -1447,7 +1455,8 @@ internal sealed class ProviderTest(string temp) : ICloudStore
                 folder.RequestScan();
                 using(var timeout=new CancellationTokenSource(55000))
                 {
-                    while(fake.uploads!=4 || !CloudNative.Inspect(path).InSync || verified.Count<4) await Task.Delay(150,timeout.Token);
+                    while(verified.Count<4) await Task.Delay(150,timeout.Token);
+                    if(fake.uploads!=4 || !CloudNative.Inspect(path).InSync) throw new Exception("automatic writeback");
                 }
                 if(!verified.SequenceEqual(new long[]{3,4,5,6})) throw new Exception("version events");
                 if(!fake.content.SequenceEqual("automatic"u8.ToArray())) throw new Exception("watcher mismatch");
