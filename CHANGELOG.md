@@ -7,7 +7,9 @@
 - A Telegram rate limit no longer disconnects a synced folder. NoTFS keeps the remaining edits and checks the folder again later. Cloud mode stops sending edits and new files at a limit or an outage and waits longer after each failure.
 - If the first copy of an approved resend arrives late, it stays in the version history and does not replace the current version on this computer. Later edits and restores of that file continue.
 - Turning off cloud mode waits for the current file instead of the whole batch. An interrupted version restore finishes at the next check. Frequent autosaves delay a cloud version by up to five minutes.
-- Large sync batches report a version from another device even after more than 50 newer messages.
+- Sync checks the selected chat or topic back to the start of the batch. An interrupted check resumes without uploading confirmed versions again.
+- A locked or damaged retry record affects only the matching document. Both file lists keep its last confirmed version when available.
+- Version 0.9.2 can read scheduled sync retries and a full job history after a downgrade. See the [rollback limits](docs/desktop.md#история-заданий-и-повторы).
 
 ## 0.9.2 for Windows 11
 

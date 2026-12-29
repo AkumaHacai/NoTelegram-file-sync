@@ -96,6 +96,12 @@ jobs:
             Sort-Object { [version]$_.Parent.Parent.Name } -Descending | Select-Object -First 1
           if (!$crt) { throw 'MSVC redistributable not found' }
           ./tools/package.ps1 -Arch $env:ARCH -Wix ./target/wix/wix.exe -Crt $crt.FullName -Destination current -StableFixture target/stable-test.msi
+      - name: Run Rust regression tests on native ARM64
+        if: env.TAG == '' && matrix.arch == 'arm64'
+        run: |
+          $env:TFS_TDJSON = (Resolve-Path 'target/tdlib-arm64/tdjson.dll').Path
+          cargo test --locked --workspace --release --target ${{ matrix.rust }}
+          if ($LASTEXITCODE) { throw 'ARM64 regression tests failed' }
       - name: Verify the current package and download the last earlier release
         env:
           GH_TOKEN: ${{ github.token }}
