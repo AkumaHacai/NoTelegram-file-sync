@@ -2,6 +2,7 @@ use super::*;
 use tempfile::TempDir;
 
 mod review;
+mod rollback;
 
 #[derive(Default)]
 struct Fake {
@@ -1686,7 +1687,7 @@ fn legacy_review_does_not_follow_an_explicit_version_restore() -> Result<()> {
 }
 
 #[test]
-fn legacy_review_write_failure_keeps_the_verified_send_receipt() -> Result<()> {
+fn legacy_review_write_failure_before_submission_never_sends() -> Result<()> {
     let (_temp, profile, root) = folder()?;
     let mut drive = Fake::default();
     fs::write(root.join("a"), b"base")?;
@@ -1720,6 +1721,43 @@ fn legacy_review_write_failure_keeps_the_verified_send_receipt() -> Result<()> {
         },
     );
     assert!(result.is_err());
+    assert_eq!(fs::read(&file)?, b"busy");
+    assert_eq!(drive.messages.len(), 1);
+    assert_eq!(Index::load(&path)?.records[&key("a")].id, 1);
+    fs::remove_file(&file)?;
+    let retry = run(&mut drive, &profile, 41, 0, &root, 100)?;
+    assert_eq!(retry["uploaded"], 1);
+    assert_eq!(drive.messages.len(), 2);
+    assert!(!file.exists());
+    Ok(())
+}
+
+#[test]
+fn legacy_review_write_failure_keeps_the_verified_send_receipt() -> Result<()> {
+    let (_temp, profile, root) = folder()?;
+    let mut drive = Fake::default();
+    fs::write(root.join("a"), b"base")?;
+    run(&mut drive, &profile, 41, 0, &root, 100)?;
+    let path = index_path(&profile, 41, 0, &paths::resolve(&root)?)?;
+    let file = path.with_extension("review");
+    let mut index = Index::load(&path)?;
+    let mut journal = Journal::recover(&path, &mut index)?;
+    let mut reviews = reviews::Reviews::recover(&path, &mut index)?;
+    fs::write(root.join("a"), b"own edit")?;
+    drive.add("a", b"own edit");
+    let (doc, _) = &drive.messages[1];
+    let record = index.records.get_mut(&key("a")).unwrap();
+    record.id = doc.id;
+    record.size = doc.size;
+    record.local.clone_from(&doc.unique_id);
+    record.remote.clone_from(&doc.unique_id);
+    record.review_from = Some(1);
+    // The companion fails after Telegram confirmed delivery. A restart
+    // must find the receipt in the main send log despite that error.
+    fs::write(&file, b"busy")?;
+    assert!(journal.verified(&mut reviews, &key("a"), record).is_err());
+    drop(journal);
+    drop(reviews);
     assert_eq!(fs::read(&file)?, b"busy");
     fs::remove_file(&file)?;
     let mut index = Index::load(&path)?;
@@ -1811,8 +1849,10 @@ fn legacy_review_survives_torn_tail_and_damaged_neighbor() -> Result<()> {
     let (_temp, profile, root, mut drive, path) = interrupted_review(0)?;
     rewrite_as_092(&path)?;
     let file = path.with_extension("review");
-    let line = fs::read(&file)?;
+    let checks = fs::read_to_string(&file)?;
+    let line = format!("{}\n", checks.lines().last().unwrap()).into_bytes();
     let mut broken: Value = serde_json::from_slice(&line)?;
+    assert_eq!(broken["from"], 3);
     broken["base"] = json!(2);
     // A corrupted boundary would mask the concurrent edit if trusted.
     let mut data = serde_json::to_vec(&broken)?;
@@ -1860,7 +1900,21 @@ fn legacy_review_covers_partial_batch_without_claiming_unconfirmed_send() -> Res
             drive.throttle_at = Some(6); // explicit rejection
             assert!(run(&mut drive, &profile, 41, -7, &root, 100).is_err());
         }
-        assert_eq!(fs::read_to_string(&review)?.lines().count(), 2);
+        let rows: Vec<Value> = fs::read_to_string(&review)?
+            .lines()
+            .map(serde_json::from_str)
+            .collect::<Result<_, _>>()?;
+        assert_eq!(rows.iter().filter(|row| row["from"] != 0).count(), 2);
+        // A timeout compacts the batch to two receipts and one unresolved
+        // attempt. An explicit rejection rolls back only the third intent.
+        let intents: Vec<_> = rows.iter().filter(|row| row["from"] == 0).collect();
+        assert_eq!(intents.len(), if lost_reply { 1 } else { 2 });
+        for intent in intents {
+            let confirmed = rows
+                .iter()
+                .any(|r| r["from"] != 0 && r["key"] == intent["key"]);
+            assert_ne!(confirmed, lost_reply);
+        }
         rewrite_as_092(&path)?;
         let retained = drive.messages.clone();
         let result = run(&mut drive, &profile, 41, -7, &root, 100)?;

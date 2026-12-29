@@ -310,7 +310,8 @@ struct Record {
     review_from: Option<i64>,
     // Older indexes only know the chat boundary. The original document can
     // predate it when the first history page was short and search lagged.
-    // An unconfirmed send keeps only this field until its receipt is found.
+    // A lost reply keeps only this field until the check has finished,
+    // including when 0.9.2 already found the receipt.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     review_base: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -457,13 +458,16 @@ impl Journal {
         Ok(start)
     }
 
-    // Nothing else is appended during sendMessage. Truncate only the last
-    // intent, retaining earlier successful records even after a crash.
-    fn rollback(&mut self, start: u64) -> Result<()> {
-        let file = self.file.as_mut().context("Нет журнала синхронизации")?;
-        file.set_len(start)?;
-        file.seek(std::io::SeekFrom::Start(start))?;
-        file.sync_all()?;
+    fn verified(
+        &mut self,
+        reviews: &mut reviews::Reviews<'_>,
+        id: &str,
+        record: &Record,
+    ) -> Result<()> {
+        // Even a failed companion write must not lose a verified receipt.
+        let review = reviews.remember(id, record);
+        self.save(id, record)?;
+        review?;
         Ok(())
     }
 
@@ -474,6 +478,16 @@ impl Journal {
         }
         Ok(())
     }
+}
+
+// Nothing else is appended during sendMessage. Remove only the last intent
+// on an explicit rejection, retaining all earlier successful records.
+fn rollback_line(file: Option<&mut File>, start: u64) -> Result<()> {
+    let file = file.context("Нет журнала синхронизации")?;
+    file.set_len(start)?;
+    file.seek(std::io::SeekFrom::Start(start))?;
+    file.sync_all()?;
+    Ok(())
 }
 
 pub(super) fn unsafe_meta(meta: &Metadata) -> bool {
@@ -2360,6 +2374,19 @@ fn run_progress(
             rivals.since = rivals.since.min(from);
             rivals.track(id, base, record.id);
             dirty = true;
+        } else if record.id > 0
+            && let Some(base) = record.review_base.take()
+        {
+            // An older version verified a send after the reply was lost.
+            // Do not advance the chat cursor or use this as upload approval.
+            ensure!(
+                base > 0 && base < record.id && !record.conflict(),
+                "Недопустимый индекс синхронизации"
+            );
+            if hidden_rival(drive, (label, chat), id, base, record.id)? {
+                stats.conflict(id);
+            }
+            dirty = true;
         }
     }
     if !rivals.published.is_empty() {
@@ -2413,7 +2440,13 @@ fn run_progress(
         });
         let pending = old.filter(|r| r.id == 0);
         ensure!(resend.is_none() || pending.is_some(), "{STALE_RESEND}");
-        let missing = pending.filter(|r| newer.as_ref().is_none_or(|n| n.hash != r.local));
+        // A → B → A can leave the first A as the only searchable match.
+        // Matching bytes from before B cannot acknowledge the last send.
+        let missing = pending.filter(|r| {
+            newer.as_ref().is_none_or(|n| {
+                n.hash != r.local || r.review_base.is_some_and(|base| n.file.id <= base)
+            })
+        });
         if let Some(r) = missing
             && (!repair
                 || approval.is_some()
@@ -2666,7 +2699,7 @@ fn run_progress(
             // if the process dies after Telegram accepted them but before the reply.
             let base_id = record.id;
             record.id = 0;
-            record.review_base = (base_id > 0).then_some(base_id);
+            record.review_base = (base_id > 0 && missing.is_none()).then_some(base_id);
             report(json!({"event":"sync","relative":relative,"stage":"sending"}))?;
             // A part is not a committed file. If staging or chunk transport
             // fails, allow a retry until the logical document is about to send.
@@ -2675,15 +2708,25 @@ fn run_progress(
             let tag = caption(label, &relative, &record.local);
             let sent = drive.send(&staged.path, &tag, &mut || {
                 journal_failed = true;
-                intent = Some(journal.save(&id, &record)?);
+                // Save the independent boundary first. Without a matching
+                // intent in the main log this row cannot prove a delivery.
+                let review = if missing.is_some_and(|r| r.review_base.is_some()) {
+                    // This is a new, explicitly approved attempt. A delayed
+                    // first send must not be reported as a competing edit.
+                    Some(reviews.supersede(&id, &record)?)
+                } else {
+                    reviews.remember(&id, &record)?
+                };
+                intent = Some((journal.save(&id, &record)?, review));
                 journal_failed = false;
                 Ok(())
             });
-            if let Some(start) = intent
+            if let Some((start, review)) = intent
                 && let Err(error) = &sent
                 && tfs_telegram::SyncStop::refused_submission(error)
             {
-                journal.rollback(start)?;
+                rollback_line(journal.file.as_mut(), start)?;
+                reviews.rollback(review)?;
                 intent = None;
             }
             let pending = intent.is_some();
@@ -2758,11 +2801,7 @@ fn run_progress(
             // Until this final checkpoint the pending entry still prevents
             // resends. Preserve verified timestamps to avoid reprocessing
             // acknowledged versions on the next pass.
-            // Write the independent check first. Even if it fails, keep the
-            // verified receipt in the main log before returning the error.
-            let review = reviews.remember(&id, &record);
-            journal.save(&id, &record)?;
-            review?;
+            journal.verified(&mut reviews, &id, &record)?;
             stats.uploaded += 1;
             unchecked += 1;
             report(json!({"event":"sync","relative":relative,"stage":"sent"}))?;
