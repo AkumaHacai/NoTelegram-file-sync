@@ -996,6 +996,7 @@ public sealed partial class MainWindow
                 sent.GetProperty("rules").GetProperty("Exclude")[0].GetString()!="*.bak")
                 throw new InvalidDataException("Save changed chat, file rules or transfer scope");
             await CheckInterruptedSaves(target,watch);
+            await CheckScheduledLimit(target,path);
             await CheckOldPauses(target,path);
             DisconnectSync(id);
             if(watch.Listening || _watches.Count!=0) throw new InvalidDataException("Disconnect retained a file watcher");
@@ -1017,6 +1018,68 @@ public sealed partial class MainWindow
             root.Delete(true);
         }
         App.Record("Offline save dispatch, pinned selection, removal guard, transfer contention and stop ready");
+    }
+
+    private async Task CheckScheduledLimit(Target target,string path)
+    {
+        var storage=Directory.CreateTempSubdirectory("NoTFS-timed-limit-");
+        long id=target.Id;
+        var live=_syncRules[id];
+        var rule=live with {OnChange=false,Calendar=new(540,127),Due=DateTimeOffset.Now.AddDays(-1)};
+        const string limit="""{"ok":false,"stop":"throttled","error":"limit"}""";
+        const string known="""{"ok":true,"state":"known"}""";
+        const string success="""{"ok":true,"uploaded":1,"downloaded":0,"conflicts":0,"skipped":0}""";
+        using var wire=new StringWriter();
+        using var timeout=new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        async Task Drain()
+        {
+            while(_transfers.Active) await Task.Delay(10,timeout.Token);
+        }
+        try
+        {
+            _client?.Dispose();
+            var access=System.Text.Json.JsonSerializer.Serialize(new{ok=true,id,kind="group",title=target.Title});
+            _client=new DriveClient(new StringReader(string.Join('\n',limit,access,known,success)),wire);
+            _syncRules[id]=rule;
+            _syncStore=new SyncRuleStore(storage.FullName,"offline");
+            _history=new JobHistory(storage.FullName,"offline");
+            await _history.Load();
+            CheckSchedules(DispatcherQueue.CreateTimer(),this);
+            await Drain();
+            var failed=_history.Items.Single();
+            if(failed.Reason!=JobReason.Throttled || failed.RetryAt-failed.Finished!=TimeSpan.FromMinutes(15))
+                throw new InvalidDataException("A limited access check lost its retry time");
+            await Recheck();
+            await Drain();
+            _history=new JobHistory(storage.FullName,"offline");
+            await _history.Load();
+            await Recheck();
+            await Drain();
+            int Checks()=>wire.ToString().Split("\"op\":\"checktarget\"").Length-1;
+            if(Checks()!=1 || _syncRules[id]!=rule || _history.Items.Count!=1)
+                throw new InvalidDataException($"Scheduled access before the retry deadline: {Checks()} checks");
+            // Age the stored deadline instead of waiting fifteen minutes.
+            await new WorkJournal<JobRun>(storage.FullName,"offline","job-history")
+                .Save([failed with {Reason=JobReason.Offline,RetryAt=DateTimeOffset.UtcNow.AddSeconds(-1)}]);
+            await _history.Load();
+            await Recheck();
+            await Drain();
+            await Recheck();
+            await Drain();
+            if(Checks()!=2 || _history.Items[0].Status!=JobStatus.Completed || _syncRules[id].DueAt<=DateTimeOffset.UtcNow)
+                throw new InvalidDataException("The deferred slot must run exactly once after the deadline");
+            App.Record("Offline scheduled sync honors the rate limit through wake and restart");
+        }
+        finally
+        {
+            _syncRules[id]=live;
+            _waitingForAccess.Remove(id);
+            PlanRecovery();
+            _scheduleClock?.Stop();
+            _history=null;
+            _syncStore=null;
+            storage.Delete(true);
+        }
     }
 
     // An older build could leave a pause only in the history. Losing that entry

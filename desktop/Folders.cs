@@ -730,9 +730,6 @@ public sealed partial class MainWindow
                 bool throttled=ex is RejectedDriveException;
                 KeepInterruptedBatch();
                 trace?.InterruptedSync(sent,JobFailure(ex));
-                // An unclaimed slot stays due. Wait for the recovery timer
-                // instead of asking a throttled chat again on the next tick.
-                if(scheduled!=null && _syncRules.GetValueOrDefault(id)==scheduled && _waitingForAccess.Add(id)) PlanRecovery();
                 if(_folders.GetValueOrDefault(id)!=path || !_connections.TryGetValue(id,out var connection)) return;
                 // Resume by reconciling the journal, never by repeating a raw send.
                 var now=DateTimeOffset.UtcNow;
