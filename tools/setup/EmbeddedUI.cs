@@ -33,6 +33,10 @@ namespace NoTFS.Setup
                 session.EvaluateCondition("REMOVE OR UPGRADINGPRODUCTCODE OR ACTION = \"ADMIN\""))
                 return false;
 
+            // The CLR is hosted by msiexec. Opt this UI domain into live regions
+            // before WPF caches legacy accessibility settings on its first window.
+            AppContext.SetSwitch("Switch.UseLegacyAccessibilityFeatures", false);
+
             // The session belongs to this thread and expires when Initialize returns.
             productCode = session["ProductCode"];
             bool repair = session.EvaluateCondition("Installed");

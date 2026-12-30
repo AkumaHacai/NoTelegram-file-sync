@@ -62,7 +62,8 @@ function Invoke-NoTFSButton($button) {
 }
 function Confirm-NoTFSHeading([string]$key) {
     $name=(Get-NoTFSControl 'Heading' $key).Current.Name
-    $null=Wait-NoTFSControl { $announcer.Last -ceq $name } "LiveRegionChanged ($key)" 6
+    try { $null=Wait-NoTFSControl { $announcer.Last -ceq $name } "LiveRegionChanged ($key)" 6 }
+    catch { Write-Host "Expected heading [$name], last announcement [$($announcer.Last)]"; throw }
     Write-Host "PASS LiveRegionChanged $Scenario $key"
 }
 function Wait-NoTFSApp {
@@ -104,7 +105,12 @@ function Invoke-NoTFSExplorerClick($item,[bool]$right) {
     $hit=[AutomationElement]::FromPoint($point)
     for ($i=0; $hit -and $i -lt 4; $i++) {
         if ($hit.Current.ProcessId -ne $item.Current.ProcessId) { return $false }
-        if ([Automation]::Compare($item,$hit)) {
+        # A XAML overflow window sometimes answers the hit test for its children.
+        # Require the exact rectangle registered for this client's HWND and ID,
+        # in addition to the name and the Explorer owner checked by the caller.
+        if ([Automation]::Compare($item,$hit) -or ($right -and
+            $hit.Current.ClassName -in 'TopLevelWindowForOverflowXamlIsland','NotifyIconOverflowWindow' -and
+            [NoTFSFixture.Tray]::Matches($handle,$bounds.Left,$bounds.Top,$bounds.Right,$bounds.Bottom))) {
             $down=if ($right) { 8 } else { 2 }
             [NoTFSFixture.Tray]::mouse_event($down,0,0,0,0)
             [NoTFSFixture.Tray]::mouse_event($down*2,0,0,0,0)
@@ -144,8 +150,9 @@ function Open-NoTFSNotification {
                         $chevron=$item
                     }
                     # Do not mistake the setup button on the taskbar for the tray icon.
-                    if ($item.Current.ClassName -like '*TaskListButton*' -or
-                        $name -notmatch '^NoTFS(?:$|[\r\n]|[ ,]+(?:In queue|Queued|В очереди)\b)') { continue }
+                    if ($item.Current.ClassName -like '*TaskListButton*' -or $name -notmatch 'NoTFS') { continue }
+                    $bounds=$item.Current.BoundingRectangle
+                    if ($bounds.IsEmpty -or ![NoTFSFixture.Tray]::Matches($handle,$bounds.Left,$bounds.Top,$bounds.Right,$bounds.Bottom)) { continue }
                     $sawItem=$true
                     if (Invoke-NoTFSExplorerClick $item $true) {
                         Write-Host "Right-click on NoTFS in $class"
@@ -181,6 +188,17 @@ function Stop-NoTFSFixture {
         # Some hosted shells accept NIM_ADD without exposing an interactive
         # taskbar. Distinguish an Explorer click from a callback-only check.
         Add-Type -Namespace NoTFSFixture -Name Tray -MemberDefinition @'
+[System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
+private struct IconId { public uint Size; public System.IntPtr Window; public uint Id; public System.Guid Guid; }
+[System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
+private struct IconRect { public int Left,Top,Right,Bottom; }
+[System.Runtime.InteropServices.DllImport("shell32.dll")]
+private static extern int Shell_NotifyIconGetRect(ref IconId id,out IconRect rect);
+public static bool Matches(System.IntPtr hwnd,int x,int y,int right,int bottom) {
+    var id=new IconId { Size=(uint)System.Runtime.InteropServices.Marshal.SizeOf<IconId>(),Window=hwnd,Id=1 };
+    return Shell_NotifyIconGetRect(ref id,out var rect)==0 && x==rect.Left && y==rect.Top &&
+        right==rect.Right && bottom==rect.Bottom;
+}
 [System.Runtime.InteropServices.DllImport("user32.dll")]
 public static extern bool SetCursorPos(int x, int y);
 [System.Runtime.InteropServices.DllImport("user32.dll",CharSet=System.Runtime.InteropServices.CharSet.Unicode,ExactSpelling=true)]
