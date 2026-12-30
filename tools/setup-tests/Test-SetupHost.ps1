@@ -101,6 +101,12 @@ $xml.Replace('<File Id="F1"', $cost+'<File Id="F1"') | Set-Content shortage.wxs 
 ./target/wix/wix.exe build shortage.wxs -arch $arch -o shortage.msi
 if ($LASTEXITCODE) {throw 'Cannot build the ReserveCost fixture'}
 $short=(Get-Item shortage.msi).FullName
+Add-Type -Namespace TestSetup -Name Confirm -MemberDefinition @'
+[System.Runtime.InteropServices.DllImport("user32.dll")]
+public static extern System.IntPtr GetDlgItem(System.IntPtr dlg,int id);
+[System.Runtime.InteropServices.DllImport("user32.dll")]
+public static extern bool PostMessageW(System.IntPtr window,uint msg,System.IntPtr w,System.IntPtr l);
+'@
 $app=Start-Process msiexec.exe -PassThru -WindowStyle Hidden -ArgumentList "/i `"$short`" /norestart /l*v shortage.log"
 $root=[Windows.Automation.AutomationElement]::RootElement
 function Find-UIItem($scope,$id) {
@@ -131,11 +137,22 @@ while (!$app.HasExited -and $clock.Elapsed.TotalSeconds -lt 50) {
             if ($dlg.Current.ProcessId -ne $wizard.Current.ProcessId) {continue}
             foreach ($id in '2','1') {
                 $button=Find-UIItem $dlg $id
-                if ($button -and $button.Current.Name -in 'Cancel','OK') { Write-Host "DISK dialog $($button.Current.Name)"; Click-UIItem $button;break}
+                if (!$button -or !$button.Current.IsEnabled -or $button.Current.Name -notin 'Cancel','OK') {continue}
+                Write-Host "DISK dialog $($button.Current.Name) class=$($button.Current.ClassName)"
+                $pattern=$null
+                if ($button.TryGetCurrentPattern([Windows.Automation.InvokePattern]::Pattern,[ref]$pattern)) {
+                    $pattern.Invoke()
+                } else {
+                    # Classic Windows Installer buttons may lack UIA Invoke.
+                    $child=[TestSetup.Confirm]::GetDlgItem($dlg.Current.NativeWindowHandle,[int]$id)
+                    if (!$child -or $child.ToInt64() -ne $button.Current.NativeWindowHandle -or $button.Current.ClassName -ne 'Button' -or
+                        ![TestSetup.Confirm]::PostMessageW($child,0xf5,0,0)) {throw 'Could not address the test message button'}
+                }
+                break
             }
         }
         $second=Find-UIItem $wizard 'Secondary'
-        if ($second.Current.Name -eq 'Close') {
+        if ($second.Current.Name -eq 'Close' -and $second.Current.IsEnabled) {
             $heading=(Find-UIItem $wizard 'Heading').Current.Name
             Click-UIItem $second
             break
