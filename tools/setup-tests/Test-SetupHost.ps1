@@ -13,6 +13,9 @@ if ($LASTEXITCODE) {throw 'Cannot acquire WiX'}
 dotnet build tools/setup/Setup.csproj -c Release -p:Platform=$arch -p:RestoreLockedMode=true
 if ($LASTEXITCODE) {throw 'UI build failed'}
 $ui=(Get-Item "tools/setup/bin/$arch/Release/net48/Setup.CA.dll").FullName
+dotnet build tools/setup-guard/UpgradeGuard.csproj -c Release -p:Platform=$arch -p:RestoreLockedMode=true
+if ($LASTEXITCODE) {throw 'Guard build failed'}
+$guard=(Get-Item "tools/setup-guard/bin/$arch/Release/net48/UpgradeGuard.CA.dll").FullName
 # A private upgrade code keeps these two fixture MSIs unrelated to any real release.
 $xml=@"
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
@@ -24,6 +27,11 @@ $xml=@"
     <Property Id="REBOOT" Value="ReallySuppress" />
     <Property Id="MSIRESTARTMANAGERCONTROL" Value="DisableShutdown" />
     <Property Id="REINSTALLMODE" Value="amus" />
+    <Binary Id="UpgradeGuard" SourceFile="$guard" />
+    <CustomAction Id="NoTFSCheckOwners" BinaryRef="UpgradeGuard" DllEntry="NoTFSCheckOwners" Execute="immediate" Return="check" />
+    <InstallExecuteSequence>
+      <Custom Action="NoTFSCheckOwners" After="InstallValidate" Condition="WIX_UPGRADE_DETECTED AND NOT Installed" />
+    </InstallExecuteSequence>
     <MajorUpgrade Schedule="afterInstallInitialize" AllowSameVersionUpgrades="yes"
                   DowngradeErrorMessage="A newer version of NoTFS is already installed." />
     <MediaTemplate EmbedCab="yes" />
@@ -41,7 +49,9 @@ $xml=@"
 "@
 foreach ($v in 'old','new') {
     # Same product version and same DLL version, but the prior MSI lacks both safety defaults.
-    $source=if ($v -eq 'old') { $xml -replace '(?m)^\s*<Property Id="(MSIRESTARTMANAGERCONTROL|REINSTALLMODE)" [^>]+/>','' } else { $xml }
+    $source=if ($v -eq 'old') {
+        $xml -replace '(?m)^\s*<Property Id="(MSIRESTARTMANAGERCONTROL|REINSTALLMODE)" [^>]+/>','' -replace '(?s)<Binary .+?</InstallExecuteSequence>',''
+    } else { $xml }
     Set-Content "$v.wxs" $source -Encoding utf8NoBOM
     ./target/wix/wix.exe build "$v.wxs" -arch $arch -o "$v.msi"
     if ($LASTEXITCODE) {throw 'Cannot create sample'}
@@ -88,6 +98,15 @@ function Test-LockedInstaller([string]$name,[string]$flags) {
         $suppressed=Select-String -Quiet -SimpleMatch 'Property(S): REBOOT = ReallySuppress' "$name.log"
         Write-Host "$name code=$($p.ExitCode) ownerExited=$held suppressed=$suppressed pending=$([bool]$pending)"
         Get-Content "$name.log" | Where-Object {$_ -match 'MainEngineThread is returning|RESTART MANAGER.*shut|^Property\(S\): (REBOOT |ReplacedInUseFiles|REINSTALLMODE|MSIRESTARTMANAGERCONTROL)|File in Use:|Scheduling reboot|Doing action: RemoveExistingProducts'} | Select-Object -Last 20
+        if ($name -eq 'PASSIVE_UPGRADE') {
+            Get-Content "$name.log" | Where-Object {$_ -match 'NoTFS guard|SFXCA|NoTFSCheckOwners|Exception|Return value 3'} | Select-Object -Last 18
+            if ($held -or !$suppressed -or $p.ExitCode -ne 1602 -or $pending -or
+                !(Select-String -Quiet -SimpleMatch 'NoTFS guard: file in use' "$name.log") -or
+                (Select-String -Quiet -SimpleMatch 'Doing action: RemoveExistingProducts' "$name.log")) {
+                throw 'Expected to stop safely without starting removal'
+            }
+            return
+        }
         if (!$suppressed -or $held -or $p.ExitCode -notin 0,3010) {throw "Unexpected shutdown or exit in $name"}
         if ($name -eq 'QUIET_REPAIR' -and ($p.ExitCode -ne 3010 -or !$pending)) {throw 'Expected delayed replacement'}
     } finally {
@@ -97,6 +116,14 @@ function Test-LockedInstaller([string]$name,[string]$flags) {
 }
 Test-LockedInstaller QUIET_REPAIR '/qn REINSTALL=ALL'
 Invoke-TestMSI x new
+Invoke-TestMSI i old
+Test-LockedInstaller PASSIVE_UPGRADE '/passive /norestart'
+if ((Get-FileHash "$install/TfsDesktop.dll").Hash -ne $hash) {throw 'Passive update changed the original file'}
+$retry=Start-Process msiexec.exe -PassThru -WindowStyle Hidden -ArgumentList "/i `"$package`" /passive /norestart /l*v retry.log"
+if (!$retry.WaitForExit(70000) -or $retry.ExitCode) {throw 'Passive update failed after release'}
+Invoke-TestMSI x new
+if (Test-Path "$install/TfsDesktop.dll") {throw 'Unexpected files after removing the upgraded product'}
+Write-Host "PASS passive retry after lock on $arch"
 Write-Host "PASS fixture install, repair, owner cancel and retry, uninstall on $arch"
 
 # Ask the real cost engine for more space than available. No volume is
@@ -187,9 +214,3 @@ Write-Host "DISK requestedGiB=$units free=$free code=$($app.ExitCode) heading=[$
 if ($written -or !$app.HasExited -or $app.ExitCode -ne 1602 -or $heading -cne 'Installation canceled' -or
     !(Select-String -LiteralPath 'shortage.log' -Pattern 'Out of disk space|OutOfDiskSpace.+1|error 1307|[Nn]ot enough.*space|[Ii]nsufficient disk' -Quiet)) {throw 'Unexpected disk shortage result'}
 Write-Host "PASS real Windows Installer cost rejection on $arch"
-
-# Same switches as the stable-channel updater. This remains an isolated product.
-Invoke-TestMSI i old
-Test-LockedInstaller PASSIVE_UPGRADE '/passive /norestart'
-Invoke-TestMSI x new
-Write-Host "PASS updater switch combination did not close the file owner on $arch"
