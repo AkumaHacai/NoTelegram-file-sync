@@ -265,13 +265,25 @@ function Test-PreviewUpgrade {
         if (!$editor.WaitForExit(7000)) {throw 'Cannot release file'}
     }
     Click-Control $wizard 'Primary'
-    $null=Wait-For { (Get-Child $wizard 'Heading').Current.Name -eq 'NoTFS is installed' } 'same-version replacement' 120
+    $null=Wait-For { (Get-Child $wizard 'Heading').Current.Name -eq 'NoTFS is installed' } 'upgrade from the published preview' 120
     Save-Window $wizard 'upgraded' $wizard.Current.ProcessId
     Click-Control $wizard 'Secondary'
     if (!$client.WaitForExit(45000) -or $client.ExitCode) {throw 'Upgrade failed'}
     $new=[Diagnostics.FileVersionInfo]::GetVersionInfo($dll).ProductVersion
-    if ($new -cne "0.9.5-pre.1+$env:CHECK_SHA") {throw "Installed version $new"}
+    if ($new -cne "0.9.5+$env:CHECK_SHA") {throw "Installed version $new"}
     Write-Host "PASS published $old replaced by $new"
+
+    # Check the real public preview against the final product, without a fixture.
+    $before=(Get-FileHash -LiteralPath $dll).Hash
+    $preview=(Get-Item preview/*.msi).FullName
+    $log=Join-Path $env:RUNNER_TEMP 'preview-downgrade.log'
+    $attempt=Start-Process msiexec.exe -PassThru -WindowStyle Hidden -ArgumentList "/i `"$preview`" /qn /norestart /l*v `"$log`""
+    if (!$attempt.WaitForExit(90000) -or $attempt.ExitCode -ne 1603 -or
+        !(Select-String -Quiet -SimpleMatch 'A newer version of NoTFS is already installed.' -LiteralPath $log) -or
+        (Get-FileHash -LiteralPath $dll).Hash -cne $before) {
+        throw 'Preview downgrade was not blocked cleanly'
+    }
+    Write-Host 'PASS 0.9.5-pre.1 downgrade refused with the stable client intact'
 }
 $contrast=$null
 $settings=$null

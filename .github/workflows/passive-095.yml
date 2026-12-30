@@ -23,8 +23,8 @@ jobs:
     env:
       ARCH: ${{ matrix.arch }}
       PRIOR: ${{ matrix.prior }}
-      CHECK_RUN: '52738451848'
-      CHECK_SHA: '85b2d6be045a1726884e766f0f5ba8d4cd3148f8'
+      CHECK_RUN: '52775511073'
+      CHECK_SHA: 'ac8cab09d17289e07fd287749193bc0f713c7725'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:

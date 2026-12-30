@@ -23,8 +23,8 @@ jobs:
     timeout-minutes: 12
     env:
       ARCH: ${{ matrix.arch }}
-      CHECK_RUN: '52738451848'
-      CHECK_SHA: '85b2d6be045a1726884e766f0f5ba8d4cd3148f8'
+      CHECK_RUN: '52775511073'
+      CHECK_SHA: 'ac8cab09d17289e07fd287749193bc0f713c7725'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -101,7 +101,7 @@ jobs:
             if ((Get-FileHash $exe).Hash -cne $original) {throw 'Failed to restore preview'}
             & $window -Package $new -Scenario Install
             $current=$new
-            if ((Get-Item $exe).VersionInfo.ProductVersion -cne "0.9.5-pre.1+$env:CHECK_SHA") {throw 'Wrong build after retry'}
+            if ((Get-Item $exe).VersionInfo.ProductVersion -cne "0.9.5+$env:CHECK_SHA") {throw 'Wrong build after retry'}
             $target=(Get-FileHash $exe).Hash
             $second=(Get-FileHash $notice).Hash
             $version=(Get-Item $exe).VersionInfo.FileVersion

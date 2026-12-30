@@ -88,7 +88,7 @@ if ($env:PRIOR -ne $env:ARCH) {
 }
 if ((Invoke-Package i $new '/passive /norestart /l*v retry.log') -ne 0) {throw 'Retry after release failed'}
 $version=(Get-Item $dll).VersionInfo.ProductVersion
-if ($version -cne "0.9.5-pre.1+$env:CHECK_SHA") {throw 'Wrong build after retry'}
+if ($version -cne "0.9.5+$env:CHECK_SHA") {throw 'Wrong build after retry'}
 if (!(Test-Path "$install\tdlib\libssl-3-$env:ARCH.dll")) {throw 'Wrong native library'}
 if ($env:PRIOR -ne $env:ARCH -and (Test-Path "$install\tdlib\libssl-3-$env:PRIOR.dll")) {throw 'Retired DLL left behind'}
 Write-Host "PASS unlocked /passive retry from 0.9.4 to $version"
