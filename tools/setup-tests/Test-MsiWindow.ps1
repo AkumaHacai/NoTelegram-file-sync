@@ -71,39 +71,69 @@ function Wait-NoTFSFileCopy {
         throw 'Install did not reach actual file copying'
     } finally { $reader.Dispose() }
 }
+function Invoke-NoTFSExplorerClick($item,[bool]$right) {
+    $bounds=$item.Current.BoundingRectangle
+    if ($bounds.IsEmpty -or $bounds.Width -lt 2 -or $bounds.Height -lt 2) { return $false }
+    $point=[Windows.Point]::new([int]($bounds.Left+$bounds.Width/2),[int]($bounds.Top+$bounds.Height/2))
+    if (![NoTFSFixture.Tray]::SetCursorPos($point.X,$point.Y)) { return $false }
+    # Recheck after moving. An animation, tooltip or another window may
+    # cover the element. Do not send mouse input to anything else.
+    $hit=[AutomationElement]::FromPoint($point)
+    for ($i=0; $hit -and $i -lt 4; $i++) {
+        if ($hit.Current.ProcessId -ne $item.Current.ProcessId) { return $false }
+        if ([Automation]::Compare($item,$hit)) {
+            $down=if ($right) { 8 } else { 2 }
+            [NoTFSFixture.Tray]::mouse_event($down,0,0,0,0)
+            [NoTFSFixture.Tray]::mouse_event($down*2,0,0,0,0)
+            return $true
+        }
+        $hit=[TreeWalker]::ControlViewWalker.GetParent($hit)
+    }
+    return $false
+}
 function Open-NoTFSNotification {
-    # Only use pointer input over the installed test icon in Explorer's own
-    # notification area on this disposable VM. Never click arbitrary coordinates.
+    # Restrict pointer input to the installed test icon or the taskbar
+    # chevron in the same Explorer process on the hosted VM.
     $shell=$root.FindFirst([TreeScope]::Children,[PropertyCondition]::new(
         [AutomationElement]::ClassNameProperty,'Shell_TrayWnd'))
     if (!$shell -or (Get-Process -Id $shell.Current.ProcessId).Name -ne 'explorer') { return $false }
-    $ownerId=$shell.Current.ProcessId
-    $buttons=[PropertyCondition]::new([AutomationElement]::ControlTypeProperty,[ControlType]::Button)
-    foreach ($container in 'Shell_TrayWnd','NotifyIconOverflowWindow') {
-        $chevron=$null
-        foreach ($item in $shell.FindAll([TreeScope]::Descendants,$buttons)) {
-            if ($item.Current.ProcessId -ne $ownerId -or $item.Current.IsOffscreen) { continue }
-            if ($item.Current.Name -eq 'Show hidden icons') { $chevron=$item; continue }
-            if ($item.Current.Name -notmatch '^NoTFS(?:\s|$)') { continue }
-            $point=[Windows.Point]::new(0,0)
-            if (!$item.TryGetClickablePoint([ref]$point) -or
-                ![NoTFSFixture.Tray]::SetCursorPos([int]$point.X,[int]$point.Y)) { continue }
-            $target=[AutomationElement]::FromPoint($point)
-            if ($target.Current.ProcessId -ne $ownerId -or $target.Current.Name -notmatch '^NoTFS(?:\s|$)') { continue }
-            [NoTFSFixture.Tray]::mouse_event(8,0,0,0,0)
-            [NoTFSFixture.Tray]::mouse_event(16,0,0,0,0)
-            Write-Host "Right-click on NoTFS in $container"
-            return $true
-        }
-        if (!$chevron -or $container -ne 'Shell_TrayWnd') { break }
-        $invoke=$null
-        if (!$chevron.TryGetCurrentPattern([InvokePattern]::Pattern,[ref]$invoke)) { break }
-        $invoke.Invoke()
-        Start-Sleep -Milliseconds 500
-        $shell=$root.FindFirst([TreeScope]::Children,[PropertyCondition]::new(
-            [AutomationElement]::ClassNameProperty,'NotifyIconOverflowWindow'))
-        if (!$shell -or $shell.Current.ProcessId -ne $ownerId) { break }
-    }
+    $owner=[PropertyCondition]::new([AutomationElement]::ProcessIdProperty,$shell.Current.ProcessId)
+    $clock=[Diagnostics.Stopwatch]::StartNew()
+    $lastClick=-3000
+    $sawItem=$sawChevron=$sawOverflow=$false
+    do {
+        try {
+            $open=$false
+            $chevron=$null
+            foreach ($bar in $root.FindAll([TreeScope]::Children,$owner)) {
+                $class=$bar.Current.ClassName
+                if ($class -notin 'Shell_TrayWnd','NotifyIconOverflowWindow','TopLevelWindowForOverflowXamlIsland' -or
+                    $bar.Current.IsOffscreen) { continue }
+                if ($class -ne 'Shell_TrayWnd' -and !$bar.Current.BoundingRectangle.IsEmpty) { $open=$sawOverflow=$true }
+                foreach ($item in $bar.FindAll([TreeScope]::Descendants,[Condition]::TrueCondition)) {
+                    if ($item.Current.ProcessId -ne $shell.Current.ProcessId -or $item.Current.IsOffscreen) { continue }
+                    $name=$item.Current.Name
+                    if ($class -eq 'Shell_TrayWnd' -and $name -match '^(Show hidden icons|Notification ?Chevron)$') {
+                        $sawChevron=$true
+                        $chevron=$item
+                    }
+                    # Do not mistake the setup button on the taskbar for the tray icon.
+                    if ($item.Current.ClassName -like '*TaskListButton*' -or
+                        $name -notmatch '^NoTFS(?:$|[\r\n]|[ ,]+(?:In queue|Queued|В очереди)\b)') { continue }
+                    $sawItem=$true
+                    if (Invoke-NoTFSExplorerClick $item $true) {
+                        Write-Host "Right-click on NoTFS in $class"
+                        return $true
+                    }
+                }
+            }
+            if ($chevron -and !$open -and $clock.ElapsedMilliseconds-$lastClick -ge 3000) {
+                if (Invoke-NoTFSExplorerClick $chevron $false) { $lastClick=$clock.ElapsedMilliseconds }
+            }
+        } catch [ElementNotAvailableException] { }
+        Start-Sleep -Milliseconds 250
+    } while ($clock.ElapsedMilliseconds -lt 6500)
+    Write-Host "Explorer tray availability: chevron=$sawChevron overflow=$sawOverflow icon=$sawItem"
     return $false
 }
 function Stop-NoTFSFixture {
