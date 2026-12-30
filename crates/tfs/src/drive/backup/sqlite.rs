@@ -7,6 +7,21 @@ use rusqlite::{
 const FAILED: &str = "Не удалось создать снимок SQLite. Закройте программу или экспортируйте базу.";
 
 pub(super) fn snapshot(root: &Path, relative: &str, tmp: &Path) -> Result<Option<File>> {
+    // A COMMIT can briefly lock the database or its journal even before
+    // SQLite's busy handler runs. Drop every handle and revalidate the paths
+    // on retry. Never retry a changed file or a non-lock error.
+    let start = std::time::Instant::now();
+    loop {
+        let result = try_snapshot(root, relative, tmp)?;
+        if result.is_some() || start.elapsed() >= std::time::Duration::from_secs(1) {
+            return Ok(result);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(25));
+        checkpoint()?;
+    }
+}
+
+fn try_snapshot(root: &Path, relative: &str, tmp: &Path) -> Result<Option<File>> {
     let result = copy(root, relative, tmp);
     if let Err(e) = &result
         && (e

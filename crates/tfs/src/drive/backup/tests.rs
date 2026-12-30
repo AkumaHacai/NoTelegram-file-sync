@@ -1437,6 +1437,36 @@ fn backup_surfaces_server_database_and_respects_the_database_switch() -> Result<
 }
 
 #[test]
+fn sqlite_snapshot_waits_for_a_short_exclusive_commit() -> Result<()> {
+    use std::{thread, time::Duration};
+
+    let dir = tempdir()?;
+    let root = dir.path().canonicalize()?;
+    let path = root.join("ledger.db");
+    let writer = rusqlite::Connection::open(&path)?;
+    writer.execute_batch(
+        "PRAGMA journal_mode=DELETE; CREATE TABLE ledger(n);
+         BEGIN EXCLUSIVE; INSERT INTO ledger VALUES(42);",
+    )?;
+    let commit = thread::spawn(move || {
+        thread::sleep(Duration::from_millis(720));
+        writer.execute_batch("COMMIT;")
+    });
+    let tmp = tempdir()?;
+    let snapshot = sqlite::snapshot(&root, "ledger.db", tmp.path());
+    commit.join().unwrap()?;
+    let mut file = snapshot?.expect("a short commit must not skip the database");
+    let restored = tmp.path().join("restored.db");
+    std::io::copy(&mut file, &mut File::create(&restored)?)?;
+    let copy = rusqlite::Connection::open(restored)?;
+    assert_eq!(
+        copy.query_row("SELECT n FROM ledger", [], |row| row.get::<_, i64>(0))?,
+        42
+    );
+    Ok(())
+}
+
+#[test]
 fn sqlite_exclusive_transaction_skips_one_file_then_restores_after_unlock() -> Result<()> {
     let dir = tempdir()?;
     let profile = dir.path().join("profile");
