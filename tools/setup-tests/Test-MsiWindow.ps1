@@ -4,7 +4,7 @@ using namespace System.Windows.Automation
 param(
     [Parameter(Mandatory)][string]$Package,
     [Parameter(Mandatory)][ValidateSet('WelcomeCancel','CopyCancel','Install','BusyCancel','InUse','Repair','Newer','Open',
-        'OwnerCancel','OwnerRetry','SameOwnerCancel','PassiveBusy','PassiveRetired','Update')][string]$Scenario,
+        'OwnerCancel','OwnerRetry','SameOwnerCancel','PassiveBusy','PassiveRetired','Update','UpdateFresh')][string]$Scenario,
     [ValidateRange(1,100000)][int]$AfterCopies=1
 )
 $ErrorActionPreference='Stop'
@@ -241,12 +241,14 @@ $tray=$Scenario -eq 'InUse' -and $env:INITIAL_TRAY -eq '0'
 $log=Join-Path $env:NOTFS_QA "full-$Scenario.log"
 $expected=switch -Wildcard ($Scenario) { '*Cancel' {1602} 'Newer' {1603} default {0} }
 try {
-    if ($Scenario -eq 'Update') {
+    if ($Scenario -in 'Update','UpdateFresh') {
         # The installed client already accepted this update. Do not send clicks or keystrokes.
         $client=Start-Process msiexec.exe -PassThru -ArgumentList "/i `"$Package`" /passive /norestart /l*v `"$log`""
         $wizard=Wait-NoTFSControl { Find-NoTFSItem $root 'NoTFSSetup' ([TreeScope]::Children) } 'passive setup'
         $owner=Get-Process -Id $wizard.Current.ProcessId
         if ($owner.Name -ne 'msiexec' -or $owner.SessionId -ne $client.SessionId) { throw 'Unexpected installer process' }
+        $preparing=[Collections.Generic.HashSet[int]]::new()
+        $copying=[Collections.Generic.HashSet[int]]::new()
         $buttons=[PropertyCondition]::new([AutomationElement]::ControlTypeProperty,[ControlType]::Button)
         $clock=[Diagnostics.Stopwatch]::StartNew()
         do {
@@ -263,6 +265,9 @@ try {
                         throw "Update progress moved backwards: $($meter -join ',') to $number"
                     }
                     if (!$meter.Count -or $meter[-1] -ne $Matches[1]) { $meter.Add($Matches[1]) }
+                    $stage=(Find-NoTFSItem $wizard 'ActionText').Current.Name
+                    if ($stage -in $labels.Prepare -and $number -gt 0 -and $number -lt 50) { [void]$preparing.Add($number) }
+                    if ($stage -in $labels.Copy -and $number -gt 0 -and $number -lt 99) { [void]$copying.Add($number) }
                 }
             } catch [ElementNotAvailableException] { break }
             if ($clock.Elapsed.TotalSeconds -gt 90) { throw 'Update did not close automatically' }
@@ -271,7 +276,18 @@ try {
             (Select-String -Quiet -SimpleMatch 'InitializeEmbeddedUI requested an invalid value' -LiteralPath $log)) {
             throw "No visible update progress or MSI failed with code $($client.ExitCode)"
         }
-        Write-Host "PASS animated passive update without buttons or input on $env:ARCH ($($meter -join ','))"
+        Write-Host "MSI progress $Scenario prepare=$($preparing -join ',') copy=$($copying -join ',')"
+        # A monotonic bar can still freeze at 99% as soon as the old product is removed.
+        if ($copying.Count -lt 2 -or ($Scenario -eq 'Update' -and ($preparing.Count -lt 2 -or
+            !($copying | Where-Object { $_ -gt 50 }))) -or
+            ($Scenario -eq 'UpdateFresh' -and !($copying | Where-Object { $_ -lt 50 }))) {
+            throw "No live progress during ${Scenario}: $($meter -join ',')"
+        }
+        if ($Scenario -eq 'Update') {
+            Write-Host "PASS animated passive update without buttons or input on $env:ARCH ($($meter -join ','))"
+        } else {
+            Write-Host "PASS first install from a portable client on $env:ARCH ($($meter -join ','))"
+        }
         return
     }
     $passive=$Scenario -in 'PassiveBusy','PassiveRetired'

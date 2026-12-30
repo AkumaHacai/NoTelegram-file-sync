@@ -184,7 +184,11 @@ public static class SetupMessages
         bool upgrade = result == 1;
         if (upgrade)
         {
+            var phase = typeof(EmbeddedUI).GetField("updatePhase", Hidden);
+            phase.SetValue(ui, Enum.Parse(phase.FieldType, "Preparing"));
             Send(ui, InstallMessage.ActionStart, "RemoveExistingProducts");
+            Send(ui, InstallMessage.ActionStart, "RegisterProduct");
+            Send(ui, InstallMessage.Progress, 0, 100, 0, 0);
             Send(ui, InstallMessage.Progress, 0, 100, 0, 0);
             Send(ui, InstallMessage.Progress, 2, 50);
             Drain();

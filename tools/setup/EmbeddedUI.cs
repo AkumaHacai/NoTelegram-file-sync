@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.ComponentModel;
 using System.Diagnostics;
 using System.IO;
+using System.Linq;
 using System.Runtime.InteropServices;
 using System.Threading;
 using System.Threading.Tasks;
@@ -52,6 +53,21 @@ namespace NoTFS.Setup
             productCode = session["ProductCode"];
             bool repair = session.EvaluateCondition("Installed");
             if (update && repair) return false;
+            if (update)
+            {
+                // A portable client can start a first install. For an upgrade,
+                // both packages can report actions. Identify the previous
+                // installation independently of which label arrives first.
+                try
+                {
+                    if (ProductInstallation.GetRelatedProducts(session["UpgradeCode"]).Any())
+                        updatePhase = UpdatePhase.Preparing;
+                }
+                catch (InstallerException)
+                {
+                    session.Log("NoTFS setup UI: could not determine the number of passes.");
+                }
+            }
             string version = session["NoTFSVersion"];
             string arch = session["NoTFSArch"];
             Exception failure = null;
@@ -262,8 +278,8 @@ namespace NoTFS.Setup
                             // progress within a phase, not across remove and install.
                             if (!estimating && !backwards)
                             {
+                                if (updatePhase == UpdatePhase.Preparing && percent > 0) updatePhase = UpdatePhase.Installing;
                                 percent = -1;
-                                if (updatePhase == UpdatePhase.Preparing) updatePhase = UpdatePhase.Installing;
                             }
                             break;
                         case 1:
@@ -293,11 +309,7 @@ namespace NoTFS.Setup
             string label = action;
             if (window.ProgressOnly)
             {
-                // A major upgrade runs two separate forward passes. Split the bar
-                // only when MSI reports work before the new files are installed.
-                // A portable client may go straight to the single install pass.
-                if (updatePhase == UpdatePhase.Single && action == "Prepare" && value > 0)
-                    updatePhase = UpdatePhase.Preparing;
+                // Give each execution pass half of the bar only on upgrades.
                 if (updatePhase == UpdatePhase.Preparing)
                 {
                     value /= 2;

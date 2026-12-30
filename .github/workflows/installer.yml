@@ -345,6 +345,8 @@ jobs:
             Invoke-NoTFSInstaller i (Get-Item previous/*.msi).FullName
             ./tools/setup-tests/Test-MsiWindow.ps1 -Package $msi -Scenario Update
             try { Confirm-NoTFSPayload $app $payload } finally { Invoke-NoTFSInstaller x }
+            ./tools/setup-tests/Test-MsiWindow.ps1 -Package $msi -Scenario UpdateFresh
+            try { Confirm-NoTFSPayload $app $payload } finally { Invoke-NoTFSInstaller x }
             Invoke-NoTFSInstaller i
             try {
               Confirm-NoTFSApp $app
