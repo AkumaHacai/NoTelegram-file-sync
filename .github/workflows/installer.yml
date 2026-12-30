@@ -34,7 +34,7 @@ jobs:
           - { os: windows-2025, arch: x64, rust: x86_64-pc-windows-msvc }
           - { os: windows-11-arm, arch: arm64, rust: aarch64-pc-windows-msvc }
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 35
+    timeout-minutes: 45
     env:
       RESTORE_PREVIEW: ${{ inputs.restore_preview }}
       ARCH: ${{ matrix.arch }}
@@ -94,7 +94,7 @@ jobs:
           $crt = Get-ChildItem "$vs\VC\Redist\MSVC\*\$env:ARCH\Microsoft.VC14*.CRT" -Directory |
             Sort-Object { [version]$_.Parent.Parent.Name } -Descending | Select-Object -First 1
           if (!$crt) { throw 'MSVC redistributable not found' }
-          ./tools/package.ps1 -Arch $env:ARCH -Wix ./target/wix/wix.exe -Crt $crt.FullName -Destination current -StableFixture target/stable-test.msi
+          ./tools/package.ps1 -Arch $env:ARCH -Wix ./target/wix/wix.exe -Crt $crt.FullName -Destination current -StableFixture target/stable-test.msi -SameVersionFixture target/same-test.msi
       - name: Check embedded setup screens in both themes
         if: env.TAG == ''
         shell: powershell
@@ -195,6 +195,14 @@ jobs:
             if ($count -ne 1) { throw "Expected a single NoTFS installation, found $count" }
             $products.GetType().InvokeMember('Item', $get, $null, $products, @(0))
           }
+          function Get-NoTFSChecksums([string]$folder) {
+            $files = @{}
+            foreach ($file in Get-ChildItem -LiteralPath $folder -Recurse -File -Force) {
+              $path = [IO.Path]::GetRelativePath($folder, $file.FullName)
+              $files.Add($path, (Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash)
+            }
+            $files
+          }
           function Confirm-NoTFSPayload([string]$folder, [hashtable]$expected) {
             if (!$expected.Count) { throw 'Empty portable package' }
             foreach ($path in $expected.Keys) {
@@ -204,7 +212,7 @@ jobs:
                 throw "Installed file differs from ZIP: $path"
               }
             }
-            Write-Host "PASS all $($expected.Count) ZIP files match installed SHA256 on $env:ARCH"
+            Write-Host "PASS all $($expected.Count) expected files match SHA256 on $env:ARCH"
           }
           function Confirm-NoTFSApp([string]$folder) {
             if (!$env:TAG -and $folder -eq $app) {
@@ -230,10 +238,9 @@ jobs:
             $portable = Join-Path $env:NOTFS_QA portable
             Expand-Archive -LiteralPath (Get-Item current/*.zip).FullName -DestinationPath $portable
             # Capture only distributed files, before the startup test writes its log.
-            $payload = @{}
-            foreach ($file in Get-ChildItem -LiteralPath $portable -Recurse -File -Force) {
-              $path = [IO.Path]::GetRelativePath($portable, $file.FullName)
-              $payload.Add($path, (Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash)
+            $payload = Get-NoTFSChecksums $portable
+            if (!(Select-String -Quiet -SimpleMatch 'WiX Toolset DTF 4.0.6' "$portable/THIRD-PARTY-NOTICES.txt")) {
+              throw 'DTF notice missing from distribution'
             }
             Confirm-NoTFSApp $portable
             Test-NoTFSStartup $portable -PaneStress
@@ -249,7 +256,23 @@ jobs:
               dotnet run --project desktop/tests/AdapterSmoke.csproj -c Release --no-build -- --explorer-installed upgrade-start
               if ($LASTEXITCODE) { throw 'Could not prepare the pre-upgrade Explorer fixture' }
             }
-            Invoke-NoTFSInstaller i $msi '/passive'
+            if ($testUpgrade) {
+              $original = Get-NoTFSProductCode
+              $prior = Get-NoTFSChecksums $app
+              $profile = Get-NoTFSChecksums $store
+              ./tools/setup-tests/Test-MsiWindow.ps1 -Package $msi -Scenario WelcomeCancel
+              if ((Get-NoTFSProductCode) -ne $original) { throw 'Welcome cancel changed registration' }
+              ./tools/setup-tests/Test-MsiWindow.ps1 -Package $msi -Scenario CopyCancel
+              if ((Get-NoTFSProductCode) -ne $original -or !(Test-Path "$([Environment]::GetFolderPath('Programs'))\NoTFS.lnk")) {
+                throw 'Rollback did not restore the registration and shortcut'
+              }
+              Confirm-NoTFSPayload $app $prior
+              Confirm-NoTFSPayload $store $profile
+              Test-NoTFSStartup $app
+              Write-Host "PASS rollback to working $oldVersion, one registration, profile intact"
+              ./tools/setup-tests/Test-MsiWindow.ps1 -Package $msi -Scenario Install
+              if ((Get-NoTFSProductCode) -eq $original) { throw 'Full UI did not replace previous product' }
+            } else { Invoke-NoTFSInstaller i $msi '/passive' }
             if ($testUpgrade) {
               $newVersion = ([xml](Get-Content desktop/TfsDesktop.csproj -Raw)).Project.PropertyGroup.Version
               dotnet run --project tools/upgrade/Upgrade.csproj -c Release --no-build -- check $app $store $newVersion $oldVersion
@@ -264,6 +287,9 @@ jobs:
           } finally { Invoke-NoTFSInstaller x }
           if (Test-Path "$app\TfsDesktop.exe") { throw 'Uninstall failed' }
           if (!$env:TAG) {
+            Invoke-NoTFSInstaller i (Get-Item previous/*.msi).FullName
+            Invoke-NoTFSInstaller i $msi '/passive'
+            try { Confirm-NoTFSPayload $app $payload } finally { Invoke-NoTFSInstaller x }
             Invoke-NoTFSInstaller i
             try {
               Confirm-NoTFSApp $app
@@ -301,6 +327,25 @@ jobs:
             } finally { Invoke-NoTFSInstaller x }
             if (Test-Path "$app\TfsDesktop.exe") { throw 'Preview upgrade uninstall failed' }
           }
+          if (!$env:TAG) {
+            ./tools/setup-tests/Test-MsiWindow.ps1 -Package $msi -Scenario Open
+            try {
+              Confirm-NoTFSPayload $app $payload
+              ./tools/setup-tests/Test-MsiWindow.ps1 -Package $msi -Scenario Repair
+              Confirm-NoTFSPayload $app $payload
+            } finally { Invoke-NoTFSInstaller x }
+            Invoke-NoTFSInstaller i (Get-Item target/same-test.msi).FullName
+            $same = Get-NoTFSProductCode
+            if ((Get-FileHash "$app/THIRD_PARTY_NOTICES.md").Hash -eq $payload['THIRD_PARTY_NOTICES.md']) {
+              throw 'Same-version fixture did not contain alternate payload'
+            }
+            ./tools/setup-tests/Test-MsiWindow.ps1 -Package $msi -Scenario InUse
+            try {
+              if ((Get-NoTFSProductCode) -eq $same) { throw 'Same-version product was not replaced' }
+              Confirm-NoTFSApp $app
+              Write-Host 'PASS same-version replacement after retrying in-use files'
+            } finally { Invoke-NoTFSInstaller x }
+          }
           if (Test-Path -LiteralPath target/stable-test.msi) {
             $final = (Get-Item target/stable-test.msi).FullName
             Invoke-NoTFSInstaller i
@@ -313,6 +358,7 @@ jobs:
               if ($attempt.ExitCode -ne 1603 -or !(Select-String -Quiet -SimpleMatch 'A newer version of NoTFS is already installed.' downgrade.log)) {
                 throw 'Expected an explicit downgrade rejection'
               }
+              ./tools/setup-tests/Test-MsiWindow.ps1 -Package $msi -Scenario Newer
               if ((Get-NoTFSProductCode) -ne $installed) { throw 'Downgrade changed registration' }
               Invoke-NoTFSInstaller fa $final
               Confirm-NoTFSPayload $app $payload
@@ -385,3 +431,40 @@ jobs:
           }
           if ($shellResult) { throw 'Windows SDK tray probe did not register both icons' }
           ./tools/check-lifetime.ps1 -OutputPath $portable
+
+  x64-on-arm64:
+    name: Open the x64 MSI on Windows ARM64
+    needs: install
+    if: ${{ !cancelled() && inputs.keep_packages && !inputs.tag }}
+    runs-on: windows-11-arm
+    timeout-minutes: 12
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Fetch the exact tested x64 package
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if ([Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString() -ne 'Arm64') { throw 'Wrong runner CPU' }
+          gh run download $env:GITHUB_RUN_ID -R $env:GITHUB_REPOSITORY -n "NoTFS-x64-$env:GITHUB_SHA" -D current
+          if ($LASTEXITCODE) { throw 'No tested x64 artifact available' }
+          $file=Get-Item current/*-win-x64.msi
+          $sha=(Get-FileHash $file.FullName).Hash
+          if ((Get-Content current/SHA256SUMS.txt) -notcontains "$sha  $($file.Name)") { throw 'MSI digest mismatch' }
+      - name: Verify the embedded x64 UI under emulation
+        run: |
+          $env:NOTFS_QA=$env:RUNNER_TEMP
+          $env:ARCH='x64 on arm64'
+          $msi=(Get-Item current/*-win-x64.msi).FullName
+          ./tools/setup-tests/Test-MsiWindow.ps1 -Package $msi -Scenario Install
+          try {
+            . ./tools/check-startup.ps1
+            Test-NoTFSStartup "$env:LOCALAPPDATA\Programs\NoTFS"
+          } finally {
+            $remove=Start-Process msiexec.exe -ArgumentList "/x `"$msi`" /qn /norestart" -PassThru -Wait -WindowStyle Hidden
+            if ($remove.ExitCode) { throw "Uninstall failed: $($remove.ExitCode)" }
+          }
