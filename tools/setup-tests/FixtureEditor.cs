@@ -12,8 +12,10 @@ class FixtureEditor
     {
         if (Environment.GetEnvironmentVariable("RUNNER_ENVIRONMENT") != "github-hosted" ||
             Environment.GetEnvironmentVariable("GITHUB_ACTIONS") != "true" || args.Length != 1) return;
+        var target = Environment.GetEnvironmentVariable("QA_PREVIOUS") == "1"
+            ? Path.Combine("tdlib", "libssl-3-x64.dll") : "TfsDesktop.dll";
         var file = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-            "Programs", "NoTFS", "TfsDesktop.dll");
+            "Programs", "NoTFS", target);
         using (var stream = File.Open(file, FileMode.Open, FileAccess.Read, FileShare.Read))
         using (var form = new Form { Text = "QA File Owner" })
         using (var timer = new Timer { Interval = 150 })

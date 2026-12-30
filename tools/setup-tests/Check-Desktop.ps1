@@ -194,7 +194,6 @@ function Show-Wizard([string]$logPath) {
     $argsMSI="/i `"$Package`" /norestart"
     if ($logPath) {
         $argsMSI+=" /l*v `"$logPath`""
-        if ($env:COMPARE_REPLACE -eq '1') { $argsMSI+=' REINSTALLMODE=amus' }
     }
     $script:client=Start-Process msiexec.exe -PassThru -WindowStyle Hidden -ArgumentList $argsMSI
     $win=Wait-For {Get-Child $root 'NoTFSSetup' ([TreeScope]::Children)} 'embedded installer'

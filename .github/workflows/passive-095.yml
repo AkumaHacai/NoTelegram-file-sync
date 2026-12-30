@@ -10,19 +10,21 @@ permissions:
   actions: read
 jobs:
   passive:
-    name: Passive update (${{ matrix.arch }})
+    name: Passive update (${{ matrix.prior }} to ${{ matrix.arch }})
     strategy:
       fail-fast: false
       matrix:
         include:
-          - { os: windows-2025, arch: x64, host: x64 }
-          - { os: windows-11-arm, arch: arm64, host: arm64 }
+          - { os: windows-2025, arch: x64, prior: x64 }
+          - { os: windows-11-arm, arch: arm64, prior: arm64 }
+          - { os: windows-11-arm, arch: arm64, prior: x64 }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 12
     env:
       ARCH: ${{ matrix.arch }}
-      CHECK_RUN: '52729121066'
-      CHECK_SHA: '8fc001baeaa9935f52146de7f2065d25d672d1d6'
+      PRIOR: ${{ matrix.prior }}
+      CHECK_RUN: '52738451848'
+      CHECK_SHA: '85b2d6be045a1726884e766f0f5ba8d4cd3148f8'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -31,14 +33,19 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          if ([Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString() -ne '${{ matrix.host }}') {throw 'Wrong runner CPU'}
+          if ([Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString() -ne $env:ARCH) {throw 'Wrong runner CPU'}
           $name="NoTFS-0.9.5-win-$env:ARCH.msi"
-          $prior="NoTFS-0.9.4-win-$env:ARCH.msi"
+          $prior="NoTFS-0.9.4-win-$env:PRIOR.msi"
           gh release download v0.9.4 -R $env:GITHUB_REPOSITORY -D stable -p $prior -p SHA256SUMS.txt
           if ($LASTEXITCODE) {throw 'No original release'}
           $sum=(Get-FileHash "stable/$prior").Hash
           if ((Get-Content 'stable/SHA256SUMS.txt') -cnotcontains "$sum  $prior") {throw 'Broken release digest'}
           Write-Host "Original stable $prior $sum"
+          gh release download v0.9.5-pre.1 -R $env:GITHUB_REPOSITORY -D preview -p $name -p SHA256SUMS.txt
+          if ($LASTEXITCODE) {throw 'No original preview'}
+          $sum=(Get-FileHash "preview/$name").Hash
+          if ((Get-Content 'preview/SHA256SUMS.txt') -cnotcontains "$sum  $name") {throw 'Broken preview digest'}
+          Write-Host "Original preview $name $sum"
           $info=gh api "repos/$env:GITHUB_REPOSITORY/actions/runs/$env:CHECK_RUN" | ConvertFrom-Json
           if ($info.head_branch -ne 'codex/tray-setup-095' -or $info.head_sha -cne $env:CHECK_SHA -or
               $info.event -ne 'workflow_dispatch' -or $info.path -ne '.github/workflows/installer.yml') {throw 'Wrong source run'}

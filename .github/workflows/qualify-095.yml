@@ -19,14 +19,12 @@ jobs:
           - { os: windows-2025, arch: x64, host: x64 }
           - { os: windows-11-arm, arch: arm64, host: arm64 }
           - { os: windows-11-arm, arch: x64, host: arm64, suffix: ' on arm64' }
-          - { os: windows-2025, arch: x64, host: x64, suffix: ' cost control', compare: '1' }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 12
     env:
       ARCH: ${{ matrix.arch }}
-      COMPARE_REPLACE: ${{ matrix.compare }}
-      CHECK_RUN: '52729121066'
-      CHECK_SHA: '8fc001baeaa9935f52146de7f2065d25d672d1d6'
+      CHECK_RUN: '52738451848'
+      CHECK_SHA: '85b2d6be045a1726884e766f0f5ba8d4cd3148f8'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -67,7 +65,7 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always() && matrix.arch == matrix.host
         with:
-          name: desktop-${{ matrix.arch }}-${{ matrix.compare }}-${{ github.sha }}
+          name: desktop-${{ matrix.arch }}-${{ github.sha }}
           path: proof/*.png
           retention-days: 1
           if-no-files-found: warn
