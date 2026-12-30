@@ -143,9 +143,13 @@ while (!$app.HasExited -and $clock.Elapsed.TotalSeconds -lt 50) {
             $controls=$dlg.FindAll([Windows.Automation.TreeScope]::Descendants,[Windows.Automation.Condition]::TrueCondition)
             $summary=($controls|ForEach-Object {"$($_.Current.AutomationId)=$($_.Current.Name)"}) -join ','
             if (!$seen[$summary]){Write-Host "HOST modal $summary";$seen[$summary]=$true}
-            foreach ($id in '2','1','3','7') {
+            # Only cancel this fixture. Windows asks for one more confirmation.
+            if ($summary.Contains('Out of disk space')) { $id='2';$expected='Cancel' }
+            elseif ($summary.Contains('Are you sure you want to cancel?')) { $id='6';$expected='Yes' }
+            else {throw 'Unexpected prompt for the test package'}
+            if ($id) {
                 $button=Find-UIItem $dlg $id
-                if (!$button -or !$button.Current.IsEnabled -or $button.Current.Name -notin 'Cancel','OK','Abort','No') {continue}
+                if (!$button -or !$button.Current.IsEnabled -or $button.Current.Name -cne $expected) {continue}
                 Write-Host "DISK dialog $($button.Current.Name) class=$($button.Current.ClassName)"
                 $pattern=$null
                 if ($button.TryGetCurrentPattern([Windows.Automation.InvokePattern]::Pattern,[ref]$pattern)) {
@@ -173,5 +177,5 @@ Get-Content shortage.log | Where-Object {$_ -match '^Property\(S\): (OutOfDiskSp
 $written=Test-Path "$install/TfsDesktop.dll"
 Write-Host "DISK requestedGiB=$units free=$free code=$($app.ExitCode) heading=[$heading] wroteFiles=$written"
 if ($written -or !$app.HasExited -or $app.ExitCode -notin 1602,1603 -or !$heading -or
-    !(Select-String -LiteralPath 'shortage.log' -Pattern 'OutOfDiskSpace.+1|error 1307|[Nn]ot enough.*space|[Ii]nsufficient disk' -Quiet)) {throw 'Unexpected disk shortage result'}
+    !(Select-String -LiteralPath 'shortage.log' -Pattern 'Out of disk space|OutOfDiskSpace.+1|error 1307|[Nn]ot enough.*space|[Ii]nsufficient disk' -Quiet)) {throw 'Unexpected disk shortage result'}
 Write-Host "PASS real Windows Installer cost rejection on $arch"
