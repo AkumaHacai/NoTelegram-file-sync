@@ -1,0 +1,42 @@
+name: Check published NoTFS 0.9.5-pre.1
+on:
+  push:
+    branches: [codex/diagnose-095-pre1]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  check:
+    name: Published MSI (${{ matrix.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: windows-2025, arch: x64 }
+          - { os: windows-11-arm, arch: arm64 }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 12
+    env:
+      ARCH: ${{ matrix.arch }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Fetch and verify the published installers
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if ([Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString() -ne $env:ARCH) { throw 'Wrong runner CPU' }
+          foreach ($tag in 'v0.9.4','v0.9.5-pre.1') {
+            $name = 'NoTFS-' + $tag.Substring(1).Split('-')[0] + '-win-' + $env:ARCH + '.msi'
+            gh release download $tag --repo "$env:GITHUB_REPOSITORY" -D $tag -p $name -p SHA256SUMS.txt
+            if ($LASTEXITCODE) { throw 'Missing release' }
+            $hash = (Get-FileHash "$tag/$name").Hash
+            if ((Get-Content "$tag/SHA256SUMS.txt") -cnotcontains "$hash  $name") { throw 'MSI mismatch' }
+            Write-Host "Verified $tag $name $hash"
+          }
+      - name: Check repair, restart policy and UI Automation on the real wizard
+        run: ./tools/setup-tests/Inspect-Release.ps1
+      - name: Check an unrelated owner during upgrade
+        if: success() || failure()
+        run: ./tools/setup-tests/Inspect-Release.ps1 -OtherOwner
