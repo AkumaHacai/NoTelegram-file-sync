@@ -1,0 +1,36 @@
+name: Test the NoTFS setup host
+on:
+  push:
+    branches: [codex/diagnose-095-pre1]
+    paths:
+      - '.github/workflows/host-095.yml'
+      - 'tools/setup-tests/Test-SetupHost.ps1'
+permissions:
+  contents: read
+jobs:
+  setup:
+    name: DTF host (${{ matrix.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: windows-2025, arch: x64 }
+          - { os: windows-11-arm, arch: arm64 }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    env:
+      ARCH: ${{ matrix.arch }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          path: candidate
+          ref: 8aa963b7dc516383f5a23d86775f40b7bac67679
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73
+        with:
+          dotnet-version: '10.0.x'
+      - name: Load the candidate UI in a real installer with a small synthetic payload
+        run: ./tools/setup-tests/Test-SetupHost.ps1
