@@ -271,9 +271,11 @@ try {
                 }
             } catch [ElementNotAvailableException] { break }
             catch {
-                # MSI can unload the embedded UI's AppDomain between two UIA
-                # reads. The exit code, visible stages and samples below still apply.
-                if ($_.Exception.GetBaseException().HResult -ne 0x80131014) { throw }
+                # A final UIA read can cross AppDomain teardown on ARM64.
+                # Accept AppDomainUnloaded or E_UNEXPECTED only on successful exit
+                # after observing file copies. All stage assertions still apply.
+                if ($_.Exception.GetBaseException().HResult -notin 0x80131014,0x8000ffff -or
+                    $copying.Count -lt 2 -or !$client.WaitForExit(3000) -or $client.ExitCode -ne 0) { throw }
                 break
             }
             if ($clock.Elapsed.TotalSeconds -gt 90) { throw 'Update did not close automatically' }
