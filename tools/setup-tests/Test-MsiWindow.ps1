@@ -4,7 +4,7 @@ using namespace System.Windows.Automation
 param(
     [Parameter(Mandatory)][string]$Package,
     [Parameter(Mandatory)][ValidateSet('WelcomeCancel','CopyCancel','Install','BusyCancel','InUse','Repair','Newer','Open',
-        'OwnerCancel','OwnerRetry','SameOwnerCancel','PassiveBusy')][string]$Scenario,
+        'OwnerCancel','OwnerRetry','SameOwnerCancel','PassiveBusy','PassiveRetired')][string]$Scenario,
     [ValidateRange(1,100000)][int]$AfterCopies=1
 )
 $ErrorActionPreference='Stop'
@@ -241,16 +241,18 @@ $tray=$Scenario -eq 'InUse' -and $env:INITIAL_TRAY -eq '0'
 $log=Join-Path $env:NOTFS_QA "full-$Scenario.log"
 $expected=switch -Wildcard ($Scenario) { '*Cancel' {1602} 'Newer' {1603} default {0} }
 try {
-    if ($Scenario -in 'OwnerCancel','OwnerRetry','SameOwnerCancel','PassiveBusy') {
+    $passive=$Scenario -in 'PassiveBusy','PassiveRetired'
+    if ($passive -or $Scenario -in 'OwnerCancel','OwnerRetry','SameOwnerCancel') {
         $exe=Join-Path $env:NOTFS_QA 'FixtureEditor.exe'
         $ready=Join-Path $env:NOTFS_QA "$Scenario.ready"
         $compiler="$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
         & $compiler /nologo /target:winexe "/out:$exe" /reference:System.Windows.Forms.dll (Join-Path $PSScriptRoot 'FixtureEditor.cs')
         if ($LASTEXITCODE) { throw 'Test editor build failed' }
-        $hiddenOwner=$Scenario -in 'SameOwnerCancel','PassiveBusy'
+        $hiddenOwner=$passive -or $Scenario -eq 'SameOwnerCancel'
         $style=if ($hiddenOwner) { 'Hidden' } else { 'Normal' }
         $arguments="`"$ready`""
-        if ($hiddenOwner) { $arguments+=' --hidden' }
+        if ($Scenario -eq 'PassiveRetired') { $arguments+=' --retired' }
+        elseif ($hiddenOwner) { $arguments+=' --hidden' }
         $editor=Start-Process $exe -ArgumentList $arguments -WindowStyle $style -PassThru
         $null=Wait-NoTFSControl {
             $editor.Refresh()
@@ -259,15 +261,15 @@ try {
             if ($hiddenOwner) {return $editor.MainWindowHandle -eq 0}
             $editor.MainWindowTitle -eq 'QA File Owner'
         } 'test editor locking the installed DLL' 15
-        if ($Scenario -eq 'PassiveBusy') {
+        if ($passive) {
             # Use the exact switch set shipped in the 0.9.4 updater.
             $client=Start-Process msiexec.exe -PassThru -WindowStyle Hidden -ArgumentList "/i `"$Package`" /passive /norestart /l*v `"$log`""
-            if (!$client.WaitForExit(90000) -or $client.ExitCode -ne 1602 -or $editor.HasExited -or
+            if (!$client.WaitForExit(90000) -or $client.ExitCode -ne 1603 -or $editor.HasExited -or
                 !(Select-String -Quiet -SimpleMatch 'NoTFS guard: file in use' $log) -or
                 (Select-String -Quiet -SimpleMatch 'Doing action: RemoveExistingProducts' $log)) {
                 throw "Passive upgrade did not stop safely before removal. Exit $($client.ExitCode)"
             }
-            Write-Host 'PASS passive update kept the editor open and stopped before removing the old product'
+            Write-Host "PASS passive update kept the editor open and stopped before removing the old product ($Scenario)"
             return
         }
     }

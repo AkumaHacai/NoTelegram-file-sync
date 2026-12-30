@@ -434,6 +434,10 @@ jobs:
             }
             # A matching DLL version can hide its lock until the old MSI's nested uninstall.
             $sameFiles = Get-NoTFSChecksums $app
+            if ($sameFiles['Previous.dll'] -ne $payload['TfsDesktop.dll']) { throw 'Missing old-only DLL' }
+            ./tools/setup-tests/Test-MsiWindow.ps1 -Package $msi -Scenario PassiveRetired
+            if ((Get-NoTFSProductCode) -ne $same) { throw 'Busy retired DLL changed registration' }
+            Confirm-NoTFSPayload $app $sameFiles
             ./tools/setup-tests/Test-MsiWindow.ps1 -Package $msi -Scenario SameOwnerCancel
             if ((Get-NoTFSProductCode) -ne $same) { throw 'Cancel with a hidden owner changed the registration' }
             Confirm-NoTFSPayload $app $sameFiles
@@ -443,6 +447,7 @@ jobs:
             ./tools/setup-tests/Test-MsiWindow.ps1 -Package $msi -Scenario InUse
             try {
               if ((Get-NoTFSProductCode) -eq $same) { throw 'Same-version product was not replaced' }
+              if (Test-Path "$app/Previous.dll") { throw 'Old-only DLL left behind after retry' }
               Confirm-NoTFSApp $app
               Write-Host 'PASS same-version replacement after retrying in-use files'
             } finally { Invoke-NoTFSInstaller x }

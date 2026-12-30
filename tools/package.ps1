@@ -139,7 +139,7 @@ foreach ($entry in ([xml]$xml).SelectNodes("//*[local-name()='File']")) {
         throw "Installer payload mismatch: $($entry.Id)"
     }
 }
-# A second build with a different ProductCode and one different text file.
+# A second build with a different ProductCode, changed text and a retired DLL.
 # Keep test fixtures out of the release directory.
 if ($SameVersionFixture) {
     $old=New-Item -ItemType Directory -Path "$work/previous"
@@ -147,7 +147,9 @@ if ($SameVersionFixture) {
     Copy-Item -LiteralPath "$stage/$notice" -Destination $old
     Add-Content -LiteralPath "$old/$notice" -Value 'Same-version test fixture'
     $source=[Security.SecurityElement]::Escape((Get-Item "$stage/$notice").FullName)
-    $fixture=$xml.Replace($source,[Security.SecurityElement]::Escape((Get-Item "$old/$notice").FullName))
+    $prior=[Security.SecurityElement]::Escape((Get-Item "$old/$notice").FullName)
+    $dll=[Security.SecurityElement]::Escape((Get-Item "$stage/TfsDesktop.dll").FullName)
+    $fixture=$xml.Replace("Source='$source' />","Source='$prior' /><File Id='Retired' Name='Previous.dll' Source='$dll' />")
     if ($fixture -ceq $xml) { throw 'No alternate payload for the same-version fixture' }
     $fixture | Set-Content "$work/previous.wxs" -Encoding utf8NoBOM
     & $Wix build "$work/previous.wxs" -arch $Arch -o $SameVersionFixture
