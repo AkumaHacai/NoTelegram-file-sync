@@ -2,6 +2,7 @@ using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Automation.Peers;
 using Microsoft.UI.Xaml.Automation.Provider;
+using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Windowing;
 using System.Runtime.InteropServices;
 using Windows.System;
@@ -36,6 +37,38 @@ public sealed partial class TrayMenu
         try { await menu.CheckContents(); }
         finally { menu.Shutdown(); Locale.Set(original,false); }
         App.Record("Tray menu placement, localized states and commands passed");
+    }
+
+    private async Task CheckLargeText(TrayStatus status,CancellationToken token)
+    {
+        TextBlock[] labels=[OpenText,StatusText,QueueText,OfflineText,NoticeText,PauseText,QuitText];
+        var sizes=labels.Select(t=>t.FontSize).ToArray();
+        try
+        {
+            for(int language=0;language<Locale.Codes.Length;language++)
+            foreach(double factor in new[]{1.5,2,2.25})
+            {
+                Locale.Set(language,false);
+                SetStatus(status with {Notice=Locale.T("Требуется решение")});
+                for(int i=0;i<labels.Length;i++) labels[i].FontSize=sizes[i]*factor;
+                double width=MenuWidth(700,factor);
+                double height=MeasureHeight(width);
+                double scale=Surface.XamlRoot.RasterizationScale;
+                AppWindow.Resize(new((int)Math.Ceiling(width*scale),(int)Math.Ceiling(height*scale)));
+                while(Math.Abs(Surface.ActualWidth-width)>1 || Math.Abs(Surface.ActualHeight-height)>1)
+                    await Task.Delay(20,token);
+                Surface.UpdateLayout();
+                var last=QuitApp.TransformToVisual(Surface).TransformPoint(new(0,QuitApp.ActualHeight));
+                if(MenuWidth(192,factor)>192 || StatusText.ActualHeight>2*StatusText.FontSize ||
+                   QueueText.ActualHeight>2*QueueText.FontSize || last.Y>height+1)
+                    throw new InvalidDataException($"Clipped tray text in {Surface.Language} at {factor}");
+            }
+            App.Record("Tray text at 150%, 200% and 225% passed");
+        }
+        finally
+        {
+            for(int i=0;i<labels.Length;i++) labels[i].FontSize=sizes[i];
+        }
     }
 
     private async Task CheckContents()
@@ -116,6 +149,8 @@ public sealed partial class TrayMenu
             Mark.CheckAppearance(theme,28);
         }
 
+        await CheckLargeText(expanded,limit.Token);
+
         foreach(var command in _commands)
         {
             _canChoose=true;
@@ -167,12 +202,11 @@ internal sealed partial class TrayHost
         var actions=new List<int>();
         host.Command+=actions.Add;
         host.ShowMenu(status,()=>throw new COMException("fixture"),Inspect);
-        host.ShowMenu(status,()=>
-        {
-            // Ask the installed WinUI runtime for its real markup exception type.
-            Microsoft.UI.Xaml.Markup.XamlReader.Load("<NoTFSInvalidXml");
-            throw new InvalidDataException("Malformed XAML accepted");
-        },Inspect);
+        Exception? markup=null;
+        try { Microsoft.UI.Xaml.Markup.XamlReader.Load("<NoTFSInvalidXml"); }
+        catch(Exception ex) when(MenuUnavailable(ex)) { markup=ex; }
+        if(markup==null) throw new InvalidDataException("Malformed XAML accepted");
+        host.ShowMenu(status,()=>throw markup,Inspect);
         if(!actions.SequenceEqual([2,2]) || MenuUnavailable(new OutOfMemoryException()))
             throw new InvalidDataException("Tray fallback dispatch or fatal exception filter");
         App.Record("Native fallback menu handles COM and markup errors");

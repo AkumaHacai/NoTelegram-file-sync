@@ -35,6 +35,7 @@ public sealed partial class TrayMenu : Window
     [DllImport("user32.dll")] private static extern uint GetDpiForWindow(nint hwnd);
     [DllImport("dwmapi.dll")] private static extern int DwmSetWindowAttribute(nint hwnd,int attribute,in int value,int size);
 
+    private readonly Windows.UI.ViewManagement.UISettings _settings=new();
     private readonly nint _handle;
     private readonly Button[] _commands;
     private PointInt32 _anchor;
@@ -166,6 +167,11 @@ public sealed partial class TrayMenu : Window
         return Surface.DesiredSize.Height;
     }
 
+    // The icons keep their size. Give just the label column more room when
+    // Windows accessibility settings enlarge text independently of monitor DPI.
+    private static double MenuWidth(double available,double textScale) =>
+        Math.Min(available,64+192*Math.Clamp(textScale,1,2.25));
+
     private void Place()
     {
         var display=DisplayArea.GetFromPoint(_anchor,DisplayAreaFallback.Nearest);
@@ -175,7 +181,7 @@ public sealed partial class TrayMenu : Window
         work.Y+=display.OuterBounds.Y;
         if(!AppWindow.IsVisible) AppWindow.MoveAndResize(BoundsAt(_anchor,work,256,140));
         double scale=Math.Max(1,GetDpiForWindow(_handle)/96d);
-        double width=Math.Min(256,work.Width/scale);
+        double width=MenuWidth(work.Width/scale,_settings.TextScaleFactor);
         double height=MeasureHeight(width);
         AppWindow.MoveAndResize(BoundsAt(_anchor,work,(int)Math.Ceiling(width*scale),
             (int)Math.Ceiling(height*scale)));
