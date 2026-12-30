@@ -335,6 +335,9 @@ public sealed partial class MainWindow
         if(_quitting) return;
         QuitStarted?.Invoke();
         _quitting=_stopping=true;
+        // Close the secondary XAML window while the main dispatcher still runs.
+        // Doing it inside the owner's Closed event can race WinRT finalizers.
+        _tray?.ReleaseMenu();
         _wakeTimer?.Stop();
         _recoveryTimer?.Stop();
         _pendingTimer?.Stop();

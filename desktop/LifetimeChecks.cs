@@ -72,6 +72,10 @@ public sealed partial class MainWindow
             ReceivePath(item);
             received.TrySetResult();
         }));
+        // Observe the owner before StartLifetime runs its Closed handlers.
+        // Closing the second WinUI window from those handlers is too late.
+        bool menuReleasedBeforeClose=false;
+        Closed+=(_,_)=>menuReleasedBeforeClose=_tray?.HasMenuForTest!=true;
         StartLifetime(false,synthetic:true);
         try
         {
@@ -203,6 +207,7 @@ public sealed partial class MainWindow
         var tray=_tray;
         await QuitForUpdate(()=>
         {
+            Check(menuReleasedBeforeClose,"tray window released before main Closed");
             Check(tray is {Visible:false,MenuOpenForTest:false},"updater released the live tray menu");
             App.Record("update handoff reached Closed with background enabled");
         });

@@ -3,6 +3,7 @@ using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Automation.Peers;
 using Microsoft.UI.Xaml.Automation.Provider;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Windowing;
 using System.Runtime.InteropServices;
 using Windows.System;
@@ -101,6 +102,21 @@ public sealed partial class TrayMenu
         await CheckPlaced(idle);
         if(!MoveFocus(VirtualKey.Down) || PauseJobs.FocusState!=FocusState.Keyboard)
             throw new InvalidDataException("Keyboard tray navigation");
+        if(!MoveFocus(VirtualKey.End) || QuitApp.FocusState!=FocusState.Keyboard ||
+           !MoveFocus(VirtualKey.Home) || OpenWindow.FocusState!=FocusState.Keyboard)
+            throw new InvalidDataException("End and Home in the tray menu");
+        // Walk the actual WinUI tab order, including both ends of the cycle.
+        var options=new FindNextElementOptions{SearchRoot=Surface};
+        foreach(var direction in new[]{FocusNavigationDirection.Next,FocusNavigationDirection.Previous})
+        {
+            var stops=direction==FocusNavigationDirection.Next
+                ? new[]{PauseJobs,QuitApp,OpenWindow} : new[]{QuitApp,PauseJobs,OpenWindow};
+            foreach(var stop in stops)
+                if(!FocusManager.TryMoveFocus(direction,options) ||
+                   !ReferenceEquals(FocusManager.GetFocusedElement(Surface.XamlRoot),stop))
+                    throw new InvalidDataException($"Tray tab order at {stop.Name}");
+        }
+        App.Record("Tray Home, End and tab order in both directions passed");
         App.Record("First tray show, refresh, anchoring and arrow navigation passed");
         Dismiss();
         AppWindow.MoveAndResize(new(-30000,-30000,256,256));
@@ -191,6 +207,7 @@ public sealed partial class TrayMenu
 
 internal sealed partial class TrayHost
 {
+    internal bool HasMenuForTest=>App.Smoke && _menu!=null;
     internal bool MenuOpenForTest=>App.Smoke && _menu?.AppWindow.IsVisible==true;
 
     [DllImport("user32.dll")] private static extern int GetMenuItemCount(nint menu);

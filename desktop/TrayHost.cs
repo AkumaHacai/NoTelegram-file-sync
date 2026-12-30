@@ -151,7 +151,7 @@ internal sealed partial class TrayHost : IDisposable
     private static bool MenuUnavailable(Exception ex)=>ex.GetBaseException() is not
         (OutOfMemoryException or StackOverflowException or AccessViolationException);
 
-    private void ReleaseMenu()
+    internal void ReleaseMenu()
     {
         var old=_menu;
         _menu=null;

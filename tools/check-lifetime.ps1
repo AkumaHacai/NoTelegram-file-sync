@@ -12,7 +12,7 @@ function Test-NoTFSLifetime([string[]]$Arguments,[string]$Expected) {
     $lines=Get-Content -LiteralPath $log
     $lines
     if($test.ExitCode -ne 0 -or $Expected -notin $lines -or ($lines -match '^FAIL ')) {
-        throw "Lifetime test failed while checking $Expected"
+        throw "Lifetime test failed while checking $Expected (exit $($test.ExitCode))"
     }
 }
 if($ExpectUnavailableTray) {
@@ -22,8 +22,10 @@ if($ExpectUnavailableTray) {
     }
 } else {
     Test-NoTFSLifetime @('--smoke-test','--lifetime-test') 'running and queued work stopped'
-    if((Get-Content -LiteralPath $log) -notcontains 'update handoff reached Closed with background enabled') {
-        throw 'Update handoff did not reach Closed'
+    $handoff=Get-Content -LiteralPath $log
+    if($handoff -notcontains 'tray window released before main Closed' -or
+       $handoff -notcontains 'update handoff reached Closed with background enabled') {
+        throw 'Wrong window shutdown order during update handoff'
     }
 }
 Test-NoTFSLifetime @('--smoke-test','--lifetime-test','--background-check') 'PASS manual cancel wins over quit'
