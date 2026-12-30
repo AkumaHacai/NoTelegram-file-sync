@@ -39,4 +39,10 @@ jobs:
         run: ./tools/setup-tests/Inspect-Release.ps1
       - name: Check an unrelated owner during upgrade
         if: success() || failure()
+        run: ./tools/setup-tests/Inspect-Release.ps1 -OtherOwner
+      - name: Compare with the Windows Installer no-shutdown policy
+        run: ./tools/setup-tests/Inspect-Release.ps1 -OtherOwner -NoShutdown
+      - name: Check the same policy with a hidden owner
+        env:
+          QA_HIDDEN: '1'
         run: ./tools/setup-tests/Inspect-Release.ps1 -OtherOwner -NoShutdown

@@ -16,8 +16,14 @@ class FixtureEditor
             "Programs", "NoTFS", "TfsDesktop.dll");
         using (var stream = File.Open(file, FileMode.Open, FileAccess.Read, FileShare.Read))
         using (var form = new Form { Text = "QA File Owner" })
+        using (var timer = new Timer { Interval = 150 })
         {
-            form.Shown += delegate { File.WriteAllText(args[0], "ready"); };
+            form.Shown += delegate {
+                if (Environment.GetEnvironmentVariable("QA_HIDDEN") == "1") form.Hide();
+                File.WriteAllText(args[0], "ready");
+            };
+            timer.Tick += delegate { if (File.Exists(args[0] + ".done")) form.Close(); };
+            timer.Start();
             Application.Run(form);
         }
     }

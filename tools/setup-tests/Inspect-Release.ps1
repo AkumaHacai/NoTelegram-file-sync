@@ -66,13 +66,13 @@ function Start-ReviewWizard([string]$scenario) {
                 $noted=$true
                 Write-Host "OWNER prompt=$header owner=$((Find-Element $wizard 'Owners').Current.Name) helperExited=$($editor.HasExited)"
                 if (!$editor.HasExited) {
-                    if (!$editor.CloseMainWindow() -or !$editor.WaitForExit(7000)) {throw 'Editor did not exit'}
+                    Stop-TestEditor
                 }
                 Invoke-Control 'Primary'
             }
             if ($NoShutdown -and $timer.Elapsed.TotalSeconds -gt 45 -and !$editor.HasExited) {
                 Write-Host "Releasing test lock after timeout at $header"
-                $null=$editor.CloseMainWindow()
+                Stop-TestEditor
             }
             if ($timer.Elapsed.TotalSeconds -gt 90) {throw "Wizard stalled: $header"}
             Start-Sleep -Milliseconds 80
@@ -91,6 +91,12 @@ function Start-ReviewWizard([string]$scenario) {
         Read-SetupLog $log
     }
 }
+function Stop-TestEditor {
+    if (!$editor.HasExited) {
+        Set-Content -LiteralPath "$ready.done" 'close'
+        if (!$editor.WaitForExit(7000)) {throw 'Editor did not exit'}
+    }
+}
 function Invoke-Silent([string]$action,[string]$package) {
     $job=Start-Process msiexec.exe -ArgumentList "/$action `"$package`" /qn /norestart" -WindowStyle Hidden -PassThru -Wait
     if ($job.ExitCode -notin 0,3010) {throw "Unexpected /$action result $($job.ExitCode)"}
@@ -104,13 +110,17 @@ try {
         $compiler="$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
         & $compiler /nologo /target:winexe "/out:$exe" /reference:System.Windows.Forms.dll (Join-Path $PSScriptRoot 'FixtureEditor.cs')
         if ($LASTEXITCODE) {throw 'Test editor build failed'}
-        # This is the interactive test window on the disposable runner.
-        $editor=Start-Process $exe -ArgumentList "`"$ready`"" -WindowStyle Normal -PassThru
+        $style=if ($env:QA_HIDDEN -eq '1') { 'Hidden' } else { 'Normal' }
+        $editor=Start-Process $exe -ArgumentList "`"$ready`"" -WindowStyle $style -PassThru
         $null=Wait-Until {
             $editor.Refresh()
             if ($editor.HasExited) {throw 'Editor failed'}
-            (Test-Path $ready) -and $editor.MainWindowHandle -ne 0 -and $editor.MainWindowTitle -eq 'QA File Owner'
-        } 'visible editor with a locked file'
+            if ($env:QA_HIDDEN -eq '1') {
+                (Test-Path $ready) -and $editor.MainWindowHandle -eq 0
+            } else {
+                (Test-Path $ready) -and $editor.MainWindowHandle -ne 0 -and $editor.MainWindowTitle -eq 'QA File Owner'
+            }
+        } 'editor with a locked file'
         try {
             $exclusive=[IO.File]::Open("$app\TfsDesktop.dll",'Open','ReadWrite','None')
             $exclusive.Dispose()
@@ -136,6 +146,6 @@ try {
         Write-Host "REPAIR restored=$($result -eq $hash) unchanged=$($result -eq $after) missingRestored=$returned actual=$result"
     }
 } finally {
-    if ($editor -and !$editor.HasExited) { $null=$editor.CloseMainWindow(); $null=$editor.WaitForExit(7000) }
+    if ($editor) { Stop-TestEditor }
     if (Test-Path "$app\TfsDesktop.exe") { Invoke-Silent x $pkg }
 }
