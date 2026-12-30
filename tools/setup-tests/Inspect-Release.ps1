@@ -99,8 +99,13 @@ try {
         $compiler="$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
         & $compiler /nologo /target:winexe "/out:$exe" /reference:System.Windows.Forms.dll (Join-Path $PSScriptRoot 'FixtureEditor.cs')
         if ($LASTEXITCODE) {throw 'Test editor build failed'}
-        $editor=Start-Process $exe -ArgumentList "`"$ready`"" -WindowStyle Hidden -PassThru
-        $null=Wait-Until {if ($editor.HasExited) {throw 'Editor failed'}; Test-Path $ready} 'file lock'
+        # This is the interactive test window on the disposable runner.
+        $editor=Start-Process $exe -ArgumentList "`"$ready`"" -WindowStyle Normal -PassThru
+        $null=Wait-Until {
+            $editor.Refresh()
+            if ($editor.HasExited) {throw 'Editor failed'}
+            (Test-Path $ready) -and $editor.MainWindowHandle -ne 0 -and $editor.MainWindowTitle -eq 'QA File Owner'
+        } 'visible editor with a locked file'
         try {
             $exclusive=[IO.File]::Open("$app\TfsDesktop.dll",'Open','ReadWrite','None')
             $exclusive.Dispose()
