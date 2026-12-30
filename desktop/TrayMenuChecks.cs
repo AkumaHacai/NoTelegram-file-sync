@@ -191,6 +191,8 @@ public sealed partial class TrayMenu
 
 internal sealed partial class TrayHost
 {
+    internal bool MenuOpenForTest=>App.Smoke && _menu?.AppWindow.IsVisible==true;
+
     [DllImport("user32.dll")] private static extern int GetMenuItemCount(nint menu);
     [DllImport("user32.dll")] private static extern uint GetMenuItemID(nint menu,int position);
 

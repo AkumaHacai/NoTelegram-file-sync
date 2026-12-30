@@ -181,6 +181,9 @@ public sealed partial class MainWindow
             await Task.Delay(250);
             Check(!shell.Visible && !_background,"disabled tray stays disabled after shell restart");
             ApplyStartup(false,true);
+            TrayCommand(0);
+            await Task.Delay(150);
+            Check(shell.MenuOpenForTest,"live tray menu opened before update");
             QuitStarted+=owner.BeginShutdown;
             var running=_transfers.Enqueue(1,"fixture","running",job=>Task.Delay(Timeout.Infinite,job.Token));
             var queued=_transfers.Enqueue(1,"fixture","queued",_=>throw new Exception("must not start"));
@@ -197,6 +200,11 @@ public sealed partial class MainWindow
         }
         // Same exit path as a verified update. The callback never starts an
         // installer and must run on Closed even with background mode active.
-        await QuitForUpdate(()=>App.Record("update handoff reached Closed with background enabled"));
+        var tray=_tray;
+        await QuitForUpdate(()=>
+        {
+            Check(tray is {Visible:false,MenuOpenForTest:false},"updater released the live tray menu");
+            App.Record("update handoff reached Closed with background enabled");
+        });
     }
 }
