@@ -270,6 +270,12 @@ try {
                     if ($stage -in $labels.Copy -and $number -gt 0 -and $number -lt 99) { [void]$copying.Add($number) }
                 }
             } catch [ElementNotAvailableException] { break }
+            catch {
+                # MSI can unload the embedded UI's AppDomain between two UIA
+                # reads. The exit code, visible stages and samples below still apply.
+                if ($_.Exception.GetBaseException().HResult -ne 0x80131014) { throw }
+                break
+            }
             if ($clock.Elapsed.TotalSeconds -gt 90) { throw 'Update did not close automatically' }
         } until ($client.WaitForExit(60))
         if (!$client.WaitForExit(15000) -or $client.ExitCode -ne 0 -or $meter.Count -lt 2 -or [int]$meter[-1] -le 50 -or
