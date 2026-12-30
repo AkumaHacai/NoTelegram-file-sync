@@ -35,8 +35,12 @@ public sealed partial class TrayMenu
         }
         int original=Locale.Current;
         var menu=new TrayMenu();
+        bool detached=false;
+        menu.Closed+=(_,_)=>detached=!menu.Surface.IsLoaded && menu.Content==null;
         try { await menu.CheckContents(); }
         finally { menu.Shutdown(); Locale.Set(original,false); }
+        if(!detached) throw new InvalidDataException("Tray XAML still attached when its window closed");
+        App.Record("Tray XAML detached before window close");
         App.Record("Tray menu placement, localized states and commands passed");
     }
 

@@ -229,7 +229,17 @@ public sealed partial class TrayMenu : Window
 
     internal void Shutdown()
     {
-        _closing=true;
-        Close();
+        // Detach the focused XAML tree while both windows and the UI thread
+        // are still alive. Otherwise WinRT may release it during app teardown.
+        try
+        {
+            Dismiss();
+            Content=null;
+        }
+        finally
+        {
+            _closing=true;
+            Close();
+        }
     }
 }

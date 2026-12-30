@@ -23,7 +23,10 @@ if($ExpectUnavailableTray) {
 } else {
     Test-NoTFSLifetime @('--smoke-test','--lifetime-test') 'running and queued work stopped'
     $handoff=Get-Content -LiteralPath $log
-    if($handoff -notcontains 'tray window released before main Closed' -or
+    if($handoff -notcontains 'Tray XAML detached before window close' -or
+       $handoff -notcontains 'live tray menu opened before update' -or
+       $handoff -notcontains 'tray window released before main Closed' -or
+       $handoff -notcontains 'updater released the live tray menu' -or
        $handoff -notcontains 'update handoff reached Closed with background enabled') {
         throw 'Wrong window shutdown order during update handoff'
     }
