@@ -4,6 +4,12 @@
 
 [Getting started](../README.md) / [Руководство для Windows](desktop.md) / [Проверки на русском](#что-проверяли) / [Release checklist](release.md)
 
+## 0.9.5-pre.1 tray and setup
+
+The [installer checks](../.github/workflows/installer.yml) exercise both architectures on disposable Windows runners. The [full UI test](../tools/setup-tests/Test-MsiWindow.ps1) drives the MSI with Windows UI Automation. It waits for a real file copy during an upgrade, cancels and checks that the original client still starts. It also checks a second build with the same MSI version, repair, files in use and downgrade refusal. Silent and passive installs are separate cases.
+
+The [tray tests](../desktop/TrayMenuChecks.cs) use the actual WinUI window and the Win32 fallback menu. The [native probe](../tools/tray-probe.cpp) tries a stock Windows icon before installation. If the system rejects both icons, testing the menu alone cannot establish that the notification area works. See the [preview release](https://github.com/AkumaHacai/NoTelegram-file-sync/releases/tag/v0.9.5-pre.1) for results by architecture.
+
 ## 0.9.4 window resizing
 
 On Windows x64 at 100% scaling with animations enabled, we compared two instrumented builds using the same 50 synthetic documents. During 140 width changes within one layout, per-row column setup ran 7,140 times on 0.9.3 and zero times with the fix. With 12 rows visible, the list prepared 18 rows instead of 50. When switching layouts, the file list was offset in 9 of 156 sampled frames before the fix and 0 of 156 after it.
