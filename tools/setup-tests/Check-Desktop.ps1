@@ -35,19 +35,21 @@ function Close-TestStart {
     $active=[uint32]0
     $null=[TestDesktop.Shell]::GetWindowThreadProcessId($front,[ref]$active)
     if ($active) {Write-Host "Foreground process=$((Get-Process -Id $active -ErrorAction SilentlyContinue).Name)"}
-    foreach ($start in Get-Process -Name StartMenuExperienceHost -ErrorAction SilentlyContinue) {
+    foreach ($start in Get-Process -Name StartMenuExperienceHost,SearchHost -ErrorAction SilentlyContinue) {
         $family=[Text.StringBuilder]::new(128)
         $len=[uint32]$family.Capacity
         if ($start.SessionId -ne (Get-Process -Id $PID).SessionId -or
-            [TestDesktop.Shell]::GetPackageFamilyName($start.Handle,[ref]$len,$family) -ne 0 -or
-            $family.ToString() -cne 'Microsoft.Windows.StartMenuExperienceHost_cw5n1h2txyewy') {continue}
+            [TestDesktop.Shell]::GetPackageFamilyName($start.Handle,[ref]$len,$family) -ne 0) {continue}
+        Write-Host "Shell process=$($start.Name) family=$family main=$($start.MainWindowHandle)"
+        if ($family.ToString() -notin 'Microsoft.Windows.StartMenuExperienceHost_cw5n1h2txyewy',
+            'MicrosoftWindows.Client.CBS_cw5n1h2txyewy','MicrosoftWindows.Client.Core_cw5n1h2txyewy') {continue}
         if ($active -eq $start.Id -and [TestDesktop.Shell]::GetForegroundWindow() -eq $front) {
             [TestDesktop.Shell]::keybd_event(27,0,0,0)
             [TestDesktop.Shell]::keybd_event(27,0,2,0)
             Start-Sleep -Milliseconds 800
         }
         $start.Refresh()
-        if ($start.MainWindowHandle -ne 0) {
+        if ($start.MainWindowHandle -ne 0 -and [TestDesktop.Shell]::IsWindowVisible($start.MainWindowHandle)) {
             Write-Host 'Hiding first Start menu on hosted Windows'
             [void][TestDesktop.Shell]::ShowWindowAsync($start.MainWindowHandle,0)
             Start-Sleep -Milliseconds 500
@@ -195,6 +197,7 @@ $settings=$null
 $app=$null
 try {
     $before=[TestDesktop.Contrast]::Enabled()
+    Close-TestStart
     Write-Host "Previous test VM contrast=$before"
     $contrast=[TestDesktop.Contrast]::new()
     $null=Wait-For { [TestDesktop.Contrast]::Enabled() } 'system contrast' 10
