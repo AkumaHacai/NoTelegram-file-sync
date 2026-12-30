@@ -186,6 +186,8 @@ jobs:
           if ($older) { Save-NoTFSRelease $older previous }
           if (!$env:TAG) {
             if (!$older) { throw 'No previous stable release found' }
+            # 0.9.4 is the last installer without the managed file-owner check.
+            Save-NoTFSRelease 'v0.9.4' beforeGuard
             if ($stable.Count -gt 1 -and [version]$stable[1].Substring(1) -ge [version]'0.7.3') {
               Save-NoTFSRelease $stable[1] earlier
               "EARLIER_TAG=$($stable[1])" >> $env:GITHUB_ENV
@@ -304,7 +306,7 @@ jobs:
             Expand-Archive -LiteralPath (Get-Item current/*.zip).FullName -DestinationPath $portable
             # Capture only distributed files, before the startup test writes its log.
             $payload = Get-NoTFSChecksums $portable
-            if (!(Select-String -Quiet -SimpleMatch 'WiX Toolset DTF 4.0.6' "$portable/THIRD-PARTY-NOTICES.txt")) {
+            if (!(Select-String -Quiet -SimpleMatch 'WiX Toolset DTF 5.0.2' "$portable/THIRD-PARTY-NOTICES.txt")) {
               throw 'DTF notice missing from distribution'
             }
             Confirm-NoTFSApp $portable
@@ -342,9 +344,18 @@ jobs:
           } finally { Invoke-NoTFSInstaller x }
           if (Test-Path "$app\TfsDesktop.exe") { throw 'Uninstall failed' }
           if (!$env:TAG) {
-            Invoke-NoTFSInstaller i (Get-Item previous/*.msi).FullName
-            ./tools/setup-tests/Test-MsiWindow.ps1 -Package $msi -Scenario Update
-            try { Confirm-NoTFSPayload $app $payload } finally { Invoke-NoTFSInstaller x }
+            foreach ($folder in 'beforeGuard','previous') {
+              Invoke-NoTFSInstaller i (Get-Item "$folder/*.msi").FullName
+              $from = (Get-Item "$app/TfsDesktop.dll").VersionInfo.ProductVersion.Split('+')[0]
+              if ($folder -eq 'beforeGuard' -and $from -cne '0.9.4') { throw 'Wrong pre-guard release' }
+              $before = Get-NoTFSProductCode
+              ./tools/setup-tests/Test-MsiWindow.ps1 -Package $msi -Scenario Update
+              try {
+                if ((Get-NoTFSProductCode) -eq $before) { throw 'Passive upgrade did not replace the old product' }
+                Confirm-NoTFSPayload $app $payload
+                Write-Host "PASS direct passive update from $from on $env:ARCH"
+              } finally { Invoke-NoTFSInstaller x }
+            }
             ./tools/setup-tests/Test-MsiWindow.ps1 -Package $msi -Scenario UpdateFresh
             try { Confirm-NoTFSPayload $app $payload } finally { Invoke-NoTFSInstaller x }
             Invoke-NoTFSInstaller i

@@ -313,6 +313,7 @@ try {
             throw "No live progress during ${Scenario}: $($meter -join ',')"
         }
         if ($Scenario -eq 'Update') {
+            & "$PSScriptRoot/Test-UpgradeGuardLog.ps1" -Log $log
             Write-Host "PASS animated passive update without buttons or input on $env:ARCH ($($meter -join ','))"
         } else {
             Write-Host "PASS first install from a portable client on $env:ARCH ($($meter -join ','))"

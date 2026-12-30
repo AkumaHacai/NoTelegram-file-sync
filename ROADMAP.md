@@ -4,9 +4,9 @@
 
 Windows 11 x64 and ARM64 / Updated 30 December 2026
 
-## Available in 0.9.6
+## Available in 0.9.7
 
-**[Stable 0.9.6](https://github.com/AkumaHacai/NoTelegram-file-sync/releases/tag/v0.9.6)** includes the restore work from [0.8](docs/technical-plan.md#08). There is no separate 0.8 release.
+**[Stable 0.9.7](https://github.com/AkumaHacai/NoTelegram-file-sync/releases/tag/v0.9.7)** includes the restore work from [0.8](docs/technical-plan.md#08). There is no separate 0.8 release.
 
 - Confirm an update once in NoTFS. A compact window shows the current step and progress. The folder animation follows the Windows motion setting.
 - Open the [NoTFS installer](docs/technical-plan.md#установщик-notfs) to install or repair the app. Right-click the tray icon to check the queue and select the top row to open NoTFS.
@@ -38,7 +38,7 @@ A mobile app, a separate drive letter and a media player are outside these Windo
 
 ## План на русском
 
-**[Стабильная 0.9.6](https://github.com/AkumaHacai/NoTelegram-file-sync/releases/tag/v0.9.6)** включает восстановление из [0.8](docs/technical-plan.md#08). Отдельного выпуска 0.8 нет.
+**[Стабильная 0.9.7](https://github.com/AkumaHacai/NoTelegram-file-sync/releases/tag/v0.9.7)** включает восстановление из [0.8](docs/technical-plan.md#08). Отдельного выпуска 0.8 нет.
 
 - Подтвердите обновление в NoTFS один раз. В небольшом окне появятся текущий этап и процент выполнения. Анимация папки учитывает настройки Windows.
 - Запустите [установщик NoTFS](docs/technical-plan.md#установщик-notfs), чтобы установить или восстановить программу. Щёлкните правой кнопкой по значку в трее, чтобы увидеть очередь. Верхняя строка открывает окно NoTFS.

@@ -32,7 +32,7 @@ function Add-NoTFSPackage([string]$Component, [string]$Directory) {
 }
 
 Add-NoTFSNotice 'TDLib 1.8.71' "$Stage/tdlib/LICENSE.txt"
-Add-NoTFSNotice 'WiX Toolset DTF 4.0.6 (embedded MSI interface and upgrade check)' "$root/tools/setup/WiX-LICENSE.txt"
+Add-NoTFSNotice 'WiX Toolset DTF 5.0.2 (embedded MSI interface and upgrade check)' "$root/tools/setup/WiX-LICENSE.txt"
 Add-NoTFSNotice 'OpenSSL 3.6.5 (Copyright 1998-2026 The OpenSSL Authors. All rights reserved.)' "$root/licenses/OpenSSL.txt"
 Add-NoTFSNotice 'zlib 1.4' "$root/licenses/zlib.txt"
 

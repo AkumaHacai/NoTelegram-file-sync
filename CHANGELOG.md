@@ -1,5 +1,10 @@
 # NoTFS changes
 
+## 0.9.7 for Windows 11
+
+- Fixed an upgrade failure on standard Windows accounts. In 0.9.5 and 0.9.6, the installer could exit with error 1603 before copying any files. The check for files in use now runs without requiring write access to the Windows Installer cache.
+- If NoTFS still shows 0.9.4 after an update, choose **Settings → Check for updates** and install 0.9.7 directly. You can keep the installed version and your settings.
+
 ## 0.9.6 for Windows 11
 
 - After you confirm an update in NoTFS, the installer goes straight to the current step and progress. It closes automatically. Running an MSI manually still shows Install or Repair.

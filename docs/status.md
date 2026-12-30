@@ -1,8 +1,12 @@
 # NoTFS test results
 
-**30 December 2026 UTC / Windows 11** / [NoTFS 0.9.6](https://github.com/AkumaHacai/NoTelegram-file-sync/releases/tag/v0.9.6) / [Regular channel](https://github.com/AkumaHacai/NoTelegram-file-sync/releases/latest) / [Changes](../CHANGELOG.md). Use disposable files for a first test. Keep an independent backup and recovery keys outside the source folder.
+**30 December 2026 UTC / Windows 11** / [NoTFS 0.9.7](https://github.com/AkumaHacai/NoTelegram-file-sync/releases/tag/v0.9.7) / [Regular channel](https://github.com/AkumaHacai/NoTelegram-file-sync/releases/latest) / [Changes](../CHANGELOG.md). Use disposable files for a first test. Keep an independent backup and recovery keys outside the source folder.
 
 [Getting started](../README.md) / [Руководство для Windows](desktop.md) / [Проверки на русском](#что-проверяли) / [Release checklist](release.md)
+
+## 0.9.7 per-user upgrades
+
+The Windows installer workflow checks direct upgrades from 0.9.4 and the preceding stable release on x64 and ARM64. The [guard log check](../tools/setup-tests/Test-UpgradeGuardLog.ps1) rejects extraction beside the MSI module, even when the runner can write there. The busy-file tests still require a failed upgrade to preserve both the previous installation and the process that owns the file.
 
 ## 0.9.6 in-app updates
 
@@ -273,6 +277,8 @@ dotnet run --project desktop/tests/AdapterSmoke.csproj -c Release -- --database-
 ```
 
 ## Что проверяли
+
+**[Версия 0.9.7](#097-per-user-upgrades).** Проверяем обновление с 0.9.4 без промежуточной установки. Перед заменой файлов установщик проверяет, свободны ли они. При занятом файле предыдущая версия должна остаться на месте.
 
 **[Версия 0.9.6](#096-in-app-updates).** Проверяем запуск после одного подтверждения в NoTFS. Установщик показывает прогресс и закрывается сам. Для ручного запуска MSI сохраняются кнопки установки и восстановления.
 

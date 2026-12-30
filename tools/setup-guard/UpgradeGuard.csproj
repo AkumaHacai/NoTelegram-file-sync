@@ -5,7 +5,7 @@
     <RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>
   </PropertyGroup>
   <ItemGroup>
-    <PackageReference Include="WixToolset.Dtf.CustomAction" Version="4.0.6" />
+    <PackageReference Include="WixToolset.Dtf.CustomAction" Version="5.0.2" />
     <Content Include="CustomAction.config" />
     <EmbeddedResource Include="../setup/WiX-LICENSE.txt" />
   </ItemGroup>

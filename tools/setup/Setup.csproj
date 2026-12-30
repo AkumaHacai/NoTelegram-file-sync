@@ -6,7 +6,7 @@
     <RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>
   </PropertyGroup>
   <ItemGroup>
-    <PackageReference Include="WixToolset.Dtf.CustomAction" Version="4.0.6" />
+    <PackageReference Include="WixToolset.Dtf.CustomAction" Version="5.0.2" />
     <Content Include="EmbeddedUI.config" />
     <EmbeddedResource Include="../../brand/icon-256x256.png" LogicalName="Logo.png" />
     <EmbeddedResource Include="Labels.txt" LogicalName="Labels.txt" />
