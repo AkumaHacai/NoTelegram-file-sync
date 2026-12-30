@@ -16,6 +16,17 @@ if ($policy.REBOOT -cne 'ReallySuppress' -or $policy.MSIRESTARTMANAGERCONTROL -c
 Write-Host 'PASS MSI defaults suppress restarts and automatic file owner shutdown'
 if ($policy.REINSTALLMODE -cne 'amus') { throw 'Check same-version file owners before removing the old product' }
 Write-Host 'PASS all packaged files are included in repair and upgrade lock detection'
+$view=$db.OpenView('SELECT `Attributes` FROM `MsiEmbeddedUI`')
+$embedded=$false
+try {
+    $view.Execute()
+    while ($row=$view.Fetch()) {
+        # The primary DLL must opt into basic UI for the shipped /passive command.
+        if (([int]$row.IntegerData(1) -band 3) -eq 3) { $embedded=$true }
+    }
+} finally { $view.Close() }
+if (!$embedded) { throw 'Embedded setup does not support passive updates' }
+Write-Host 'PASS embedded installer handles interactive and passive UI'
 $sequence=@{}
 $view=$db.OpenView('SELECT `Action`, `Sequence`, `Condition` FROM `InstallExecuteSequence`')
 try {

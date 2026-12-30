@@ -15,6 +15,7 @@ using System.Windows.Input;
 using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
+using System.Windows.Media.Animation;
 
 namespace NoTFS.Setup
 {
@@ -23,6 +24,8 @@ namespace NoTFS.Setup
         private readonly Dictionary<string, string> labels = new Dictionary<string, string>();
         private readonly bool repair;
         private readonly Action begin;
+        internal bool ProgressOnly { get; }
+        private bool motionAllowed;
         private bool running;
         private bool finished;
         internal volatile bool CancelRequested;
@@ -33,9 +36,10 @@ namespace NoTFS.Setup
             Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
             "Programs", "NoTFS", "TfsDesktop.exe");
 
-        internal SetupWindow(string version, string arch, bool repair, Action begin)
+        internal SetupWindow(string version, string arch, bool repair, bool progressOnly, Action begin)
         {
             this.repair = repair;
+            ProgressOnly = progressOnly;
             this.begin = begin;
             var assembly = typeof(SetupWindow).Assembly;
             var language = CultureInfo.CurrentUICulture.TwoLetterISOLanguageName;
@@ -55,7 +59,7 @@ namespace NoTFS.Setup
             using (var image = assembly.GetManifestResourceStream("Logo.png"))
                 Icon = BitmapFrame.Create(image, BitmapCreateOptions.None, BitmapCacheOption.OnLoad);
 
-            Title = labels["Title"];
+            Title = progressOnly ? "NoTFS " + version : labels["Title"];
             VersionText.Text = string.Format(labels["Version"], version, arch);
             Description.Text = labels["Description"];
             Scope.Text = labels["Scope"];
@@ -63,7 +67,23 @@ namespace NoTFS.Setup
             Secondary.Content = labels["Cancel"];
             AutomationProperties.SetName(CloseButton, labels["Close"]);
             AutomationProperties.SetName(Bar, Title);
-            Loaded += (s, e) => Primary.Focus();
+            if (progressOnly)
+            {
+                // Configure the first frame before the window becomes visible.
+                Width = 424;
+                Height = 282;
+                CloseButton.Visibility = Actions.Visibility = Visibility.Collapsed;
+                Primary.IsDefault = false;
+                StartProgress();
+                Loaded += BeginUpdate;
+            }
+            else Loaded += (s, e) => Primary.Focus();
+        }
+
+        private void BeginUpdate(object sender, RoutedEventArgs e)
+        {
+            Loaded -= BeginUpdate;
+            begin();
         }
 
         [DllImport("dwmapi.dll")]
@@ -113,6 +133,27 @@ namespace NoTFS.Setup
             SetBrush("OnAccent", dark ? "#101010" : "#FFFFFF", SystemColors.HighlightTextBrush);
             SetBrush("Error", dark ? "#FF99A4" : "#C42B1C", SystemColors.HighlightBrush);
             SetBrush("Green", dark ? "#75DC97" : "#107C41", SystemColors.HighlightBrush);
+            SetBrush("FolderFill", "#2563D9", SystemColors.HighlightBrush);
+            SetBrush("Arrow", "#FFFFFF", SystemColors.HighlightTextBrush);
+            SetBrush("Paper", "#ECECED", SystemColors.WindowTextBrush);
+            motionAllowed = SystemParameters.ClientAreaAnimation && !highContrast;
+            UpdateMotion();
+        }
+
+        private void UpdateMotion()
+        {
+            bool animate = motionAllowed && running && !CancelRequested && question == null;
+            if (Sheet.HasAnimatedProperties == animate) return;
+            DoubleAnimation Travel(double distance) => !animate ? null : new DoubleAnimation(0, distance,
+                TimeSpan.FromMilliseconds(900))
+            {
+                AutoReverse = true,
+                RepeatBehavior = RepeatBehavior.Forever,
+                EasingFunction = new SineEase { EasingMode = EasingMode.EaseInOut }
+            };
+            Sheet.BeginAnimation(TranslateTransform.YProperty, Travel(-23));
+            Outgoing.BeginAnimation(TranslateTransform.XProperty, Travel(9));
+            Incoming.BeginAnimation(TranslateTransform.XProperty, Travel(-9));
         }
 
         private void PrimaryClick(object sender, RoutedEventArgs e)
@@ -135,17 +176,25 @@ namespace NoTFS.Setup
                 return;
             }
 
+            StartProgress();
+            begin();
+        }
+
+        private void StartProgress()
+        {
             running = true;
             Welcome.Visibility = Visibility.Collapsed;
             Status.Visibility = Visibility.Visible;
             ShowProgress();
             UpdateProgress(0, "Prepare");
-            begin();
         }
 
         private void ShowProgress()
         {
-            Heading.Text = labels[repair ? "Repairing" : "Title"];
+            Heading.Text = labels[ProgressOnly ? "Updating" : repair ? "Repairing" : "Title"];
+            StatusIcon.Visibility = Visibility.Collapsed;
+            FolderArt.Visibility = Visibility.Visible;
+            UpdateMotion();
             Owners.Visibility = Visibility.Collapsed;
             Detail.Text = "";
             Meter.Visibility = Visibility.Visible;
@@ -182,6 +231,14 @@ namespace NoTFS.Setup
         {
             running = false;
             finished = true;
+            UpdateMotion();
+            if (ProgressOnly)
+            {
+                Close();
+                return;
+            }
+            FolderArt.Visibility = Visibility.Collapsed;
+            StatusIcon.Visibility = Visibility.Visible;
             question?.TrySetResult(false);
             question = null;
             Meter.Visibility = Owners.Visibility = Visibility.Collapsed;
@@ -212,7 +269,7 @@ namespace NoTFS.Setup
 
         internal Task<bool> AskRetry(string[] names)
         {
-            if (finished || CancelRequested) return Task.FromResult(false);
+            if (ProgressOnly || finished || CancelRequested) return Task.FromResult(false);
             if (question != null) return question.Task;
             bool tray = Array.IndexOf(names, "NoTFS") >= 0;
             Owners.Text = string.Join(", ", names);
@@ -225,6 +282,9 @@ namespace NoTFS.Setup
         {
             filesInUse = retry;
             question = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            UpdateMotion();
+            FolderArt.Visibility = Visibility.Collapsed;
+            StatusIcon.Visibility = Visibility.Visible;
             Heading.Text = labels[retry ? "InUse" : "Confirm"];
             Meter.Visibility = Visibility.Collapsed;
             ShowActions(retry ? "Retry" : "Continue");
@@ -271,7 +331,7 @@ namespace NoTFS.Setup
             if (running)
             {
                 e.Cancel = true;
-                if (!CancelRequested)
+                if (!ProgressOnly && !CancelRequested)
                 {
                     if (question == null) Ask(false);
                     else Answer(!filesInUse);

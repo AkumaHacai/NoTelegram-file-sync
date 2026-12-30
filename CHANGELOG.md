@@ -1,5 +1,12 @@
 # NoTFS changes
 
+## 0.9.6 for Windows 11
+
+- After you confirm an update in NoTFS, the installer goes straight to the current step and progress. It closes automatically. Running an MSI manually still shows Install or Repair.
+- The folder from the home screen moves during installation and updates. It stays still when Windows animations are off or a contrast theme is active.
+
+Wait for transfers to finish, then choose **Settings → Check for updates**. Quit NoTFS from the tray before starting an MSI manually. Extract the portable ZIP into a new folder.
+
 ## 0.9.5 for Windows 11
 
 - Right-click the tray icon to check the queue, open NoTFS from the top row, pause or resume jobs and quit. NoTFS recovers the icon after Explorer restarts and can fall back to the Windows menu.

@@ -8,6 +8,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Media;
 using System.Windows.Threading;
 using NoTFS.Setup;
 using WixToolset.Dtf.WindowsInstaller;
@@ -69,7 +70,7 @@ public static class SetupMessages
         var ui = new EmbeddedUI();
         int begins = 0;
         var window = (Window)typeof(SetupWindow).GetConstructors(Hidden)[0].Invoke(
-            new object[] { "test", arch, repair, new Action(delegate { begins++; }) });
+            new object[] { "test", arch, repair, false, new Action(delegate { begins++; }) });
         typeof(EmbeddedUI).GetField("window", Hidden).SetValue(ui, window);
         typeof(EmbeddedUI).GetField("productCode", Hidden).SetValue(ui, Product);
         Check((string)((Button)window.FindName("Primary")).Content == (repair ? "Repair" : "Install"), "wrong action");
@@ -159,17 +160,67 @@ public static class SetupMessages
         Check(late.Wait(5000) && late.Result == MessageResult.Cancel, "installer waited on a dead dispatcher");
     }
 
+    static void TestUpdate(string arch, int result)
+    {
+        var ui = new EmbeddedUI();
+        int begins = 0;
+        bool closed = false;
+        var window = (Window)typeof(SetupWindow).GetConstructors(Hidden)[0].Invoke(
+            new object[] { "test", arch, false, true, new Action(delegate { begins++; }) });
+        typeof(EmbeddedUI).GetField("window", Hidden).SetValue(ui, window);
+        typeof(EmbeddedUI).GetField("productCode", Hidden).SetValue(ui, Product);
+        window.Closed += delegate { closed = true; };
+        Check(Text(window, "Heading") == "Updating NoTFS" && begins == 0, "wrong initial frame");
+        foreach (var id in new[] { "Welcome", "Actions", "Primary", "CloseButton" })
+            Check(((UIElement)window.FindName(id)).Visibility == Visibility.Collapsed, "visible at launch: " + id);
+        window.RaiseEvent(new RoutedEventArgs(FrameworkElement.LoadedEvent));
+        window.RaiseEvent(new RoutedEventArgs(FrameworkElement.LoadedEvent));
+        Click(window, "Primary");
+        Check(begins == 1, "update must start once without a click");
+        window.Close();
+        Check(!closed && Text(window, "Heading") == "Updating NoTFS", "unexpected cancel prompt");
+        foreach (var message in new[] { InstallMessage.FilesInUse, InstallMessage.RMFilesInUse, InstallMessage.Error })
+            Check(Send(ui, message, "file", "NoTFS") == MessageResult.None, "interactive update message");
+        Send(ui, InstallMessage.ActionStart, "InstallFiles");
+        Send(ui, InstallMessage.Progress, 0, 100, 0, 0);
+        Send(ui, InstallMessage.Progress, 2, 64);
+        Drain();
+        Check(Text(window, "ActionText") == "Copying files" && Text(window, "Percent") == "64 %", "stale update");
+        var type = window.GetType();
+        var sheet = (TranslateTransform)window.FindName("Sheet");
+        var outgoing = (TranslateTransform)window.FindName("Outgoing");
+        var incoming = (TranslateTransform)window.FindName("Incoming");
+        type.GetMethod("ApplyPalette", Hidden).Invoke(window, new object[] { false, false });
+        Check(sheet.HasAnimatedProperties == SystemParameters.ClientAreaAnimation, "motion setting ignored");
+        type.GetMethod("ApplyPalette", Hidden).Invoke(window, new object[] { false, true });
+        Check(!sheet.HasAnimatedProperties && !outgoing.HasAnimatedProperties && !incoming.HasAnimatedProperties,
+            "high contrast animation");
+        // Exercise the motion even on build hosts with system animations disabled.
+        type.GetField("motionAllowed", Hidden).SetValue(window, true);
+        type.GetMethod("UpdateMotion", Hidden).Invoke(window, null);
+        Until(() => sheet.Y < -1 && outgoing.X > 0 && incoming.X < 0);
+        Send(ui, InstallMessage.InstallEnd, "NoTFS", Product, result);
+        type.GetMethod("Complete", Hidden).Invoke(window, new object[] { Field(ui, "success"), Field(ui, "canceled"), false });
+        Check(closed && !sheet.HasAnimatedProperties && !outgoing.HasAnimatedProperties && !incoming.HasAnimatedProperties,
+            "update left an animation or final prompt running");
+    }
+
     public static void Run(string arch)
     {
         var culture = Thread.CurrentThread.CurrentUICulture;
         try
         {
             Thread.CurrentThread.CurrentUICulture = CultureInfo.GetCultureInfo("en-US");
-            foreach (int value in new[] {2,3,4,0x82,0x43})
+            foreach (int value in new[] {2,3,4,0x82,0x43,0xA3,0x22})
             {
                 var level = (InstallUIOptions)value;
                 Check(!new EmbeddedUI().Initialize(null, null, ref level) && (int)level == value, "unexpected UI");
             }
+            var passive = typeof(EmbeddedUI).GetMethod("IsUpdate", BindingFlags.Static | BindingFlags.NonPublic);
+            foreach (int value in new[] { 0x23, 0x63, 3, 5, 0x22, 0x25, 0x43, 0xA3 })
+                Check((bool)passive.Invoke(null, new object[] { (InstallUIOptions)value }) == (value == 0x23 || value == 0x63),
+                    "wrong passive mode: " + value);
+            foreach (int result in new[] { 1, 2, 3 }) TestUpdate(arch, result);
             TestFlow(arch, false, 3, "Could not install NoTFS");
             TestFlow(arch, true, 2, "Installation canceled");
             TestFlow(arch, false, 1, "NoTFS is installed");

@@ -4,10 +4,11 @@
 
 Windows 11 x64 and ARM64 / Updated 30 December 2026
 
-## Available in 0.9.5
+## Available in 0.9.6
 
-**[Stable 0.9.5](https://github.com/AkumaHacai/NoTelegram-file-sync/releases/tag/v0.9.5)** includes the restore work from [0.8](docs/technical-plan.md#08). There is no separate 0.8 release.
+**[Stable 0.9.6](https://github.com/AkumaHacai/NoTelegram-file-sync/releases/tag/v0.9.6)** includes the restore work from [0.8](docs/technical-plan.md#08). There is no separate 0.8 release.
 
+- Confirm an update once in NoTFS. A compact window shows the current step and progress. The folder animation follows the Windows motion setting.
 - Open the [NoTFS installer](docs/technical-plan.md#установщик-notfs) to install or repair the app. Right-click the tray icon to check the queue and select the top row to open NoTFS.
 - Resize the window with less lag in the file list when the chat pane opens or closes.
 - Folder sync and cloud mode send large batches of changes automatically. An older pause needs one confirmation. Sync resumes interrupted checks for competing edits even after a temporary return to 0.9.2.
@@ -27,7 +28,6 @@ Check all three key locations on a clean profile, a real interruption across two
 ## Planned work without a release date
 
 - **[Upload only what changed](docs/technical-plan.md#передача-изменений).** Folder sync already tracks edits and sends a new version of a changed file. A scheduled encrypted backup still uploads a full snapshot. First, verify that reconnecting or rescanning sends no unchanged files. Then let encrypted snapshots reuse verified data and measure whether reusing parts helps with large files. Keep independent full backups available.
-- **Setup animation.** Add optional folder animation to the existing installer. Respect the Windows motion setting and keep the current step readable with animation off.
 
 ## Separate experiments
 
@@ -38,8 +38,9 @@ A mobile app, a separate drive letter and a media player are outside these Windo
 
 ## План на русском
 
-**[Стабильная 0.9.5](https://github.com/AkumaHacai/NoTelegram-file-sync/releases/tag/v0.9.5)** включает восстановление из [0.8](docs/technical-plan.md#08). Отдельного выпуска 0.8 нет.
+**[Стабильная 0.9.6](https://github.com/AkumaHacai/NoTelegram-file-sync/releases/tag/v0.9.6)** включает восстановление из [0.8](docs/technical-plan.md#08). Отдельного выпуска 0.8 нет.
 
+- Подтвердите обновление в NoTFS один раз. В небольшом окне появятся текущий этап и процент выполнения. Анимация папки учитывает настройки Windows.
 - Запустите [установщик NoTFS](docs/technical-plan.md#установщик-notfs), чтобы установить или восстановить программу. Щёлкните правой кнопкой по значку в трее, чтобы увидеть очередь. Верхняя строка открывает окно NoTFS.
 - При изменении размера окна список файлов плавнее следует за рамкой, в том числе при появлении и скрытии панели чатов.
 - Синхронизация и режим облака отправляют большие серии правок автоматически. Для прежней паузы нужно одно подтверждение. Прерванная сверка версий продолжится даже после временного возврата к 0.9.2.
@@ -59,7 +60,6 @@ A mobile app, a separate drive letter and a media player are outside these Windo
 ### В плане без привязки к версии
 
 - **[Передача только изменений](docs/technical-plan.md#передача-изменений).** Синхронизация уже отслеживает правки и отправляет новую версию изменённого файла. Копия по расписанию пока полная. Сначала проверим, что при повторном подключении и пересканировании неизменённые файлы не отправляются заново. Затем добавим инкрементальные зашифрованные копии и измерим экономию от передачи отдельных частей крупных файлов. Возможность сделать независимую полную копию сохраним.
-- **Анимация установки.** Добавить анимацию папки из главного окна с учётом системной настройки Windows. Название этапа и ход установки должны оставаться видны и без анимации.
 
 ### Отдельные исследования
 

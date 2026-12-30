@@ -78,7 +78,7 @@ $xml=@"
   <Package Name="NoTFS" Manufacturer="NoTFS" Version="$msiVersion"
            Scope="perUser" UpgradeCode="65A320AF-50EC-49CA-9F52-E6EE7E07BC91" InstallerVersion="500">
     <UI>
-      <EmbeddedUI SourceFile="$ui" IgnoreInfo="yes" />
+      <EmbeddedUI SourceFile="$ui" SupportBasicUI="yes" IgnoreInfo="yes" />
     </UI>
     <Icon Id="NoTFS.ico" SourceFile="$icon" />
     <Property Id="ARPPRODUCTICON" Value="NoTFS.ico" />

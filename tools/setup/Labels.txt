@@ -1,4 +1,5 @@
 Title|Установка NoTFS|Installing NoTFS|نصب NoTFS|安装 NoTFS
+Updating|Обновление NoTFS|Updating NoTFS|در حال به‌روزرسانی NoTFS|正在更新 NoTFS
 Version|Версия {0} ({1})|Version {0} ({1})|نسخه {0} ({1})|版本 {0} ({1})
 Description|Синхронизация папок и резервное копирование в Telegram|Folder sync and backups in Telegram|همگام‌سازی پوشه‌ها و پشتیبان‌گیری در تلگرام|在 Telegram 中同步文件夹和备份
 Scope|Только для текущего пользователя|Only for the current user|فقط برای کاربر فعلی|仅为当前用户安装

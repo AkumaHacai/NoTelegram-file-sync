@@ -1,8 +1,12 @@
 # NoTFS test results
 
-**30 December 2026 UTC / Windows 11** / [NoTFS 0.9.5](https://github.com/AkumaHacai/NoTelegram-file-sync/releases/tag/v0.9.5) / [Regular channel](https://github.com/AkumaHacai/NoTelegram-file-sync/releases/latest) / [Changes](../CHANGELOG.md). Use disposable files for a first test. Keep an independent backup and recovery keys outside the source folder.
+**30 December 2026 UTC / Windows 11** / [NoTFS 0.9.6](https://github.com/AkumaHacai/NoTelegram-file-sync/releases/tag/v0.9.6) / [Regular channel](https://github.com/AkumaHacai/NoTelegram-file-sync/releases/latest) / [Changes](../CHANGELOG.md). Use disposable files for a first test. Keep an independent backup and recovery keys outside the source folder.
 
 [Getting started](../README.md) / [Руководство для Windows](desktop.md) / [Проверки на русском](#что-проверяли) / [Release checklist](release.md)
+
+## 0.9.6 in-app updates
+
+[Setup tests](../tools/setup/Test-SetupUI.ps1) render the first update screen in four languages and three palettes. [Message tests](../tools/setup-tests/SetupMessages.cs) cover motion preferences, progress, repeated load events and automatic dismissal. The [Windows test](../tools/setup-tests/Test-MsiWindow.ps1) uses the existing updater command with an installed copy, looks for a progress window with no buttons, waits for exit without clicking and checks the result.
 
 ## 0.9.5 tray and setup
 
@@ -269,6 +273,8 @@ dotnet run --project desktop/tests/AdapterSmoke.csproj -c Release -- --database-
 ```
 
 ## Что проверяли
+
+**[Версия 0.9.6](#096-in-app-updates).** Проверяем запуск после одного подтверждения в NoTFS. Установщик показывает прогресс и закрывается сам. Для ручного запуска MSI сохраняются кнопки установки и восстановления.
 
 **[Версия 0.9.5](#095-tray-and-setup).** После pre.1 на x64 и ARM64 проверили восстановление повреждённой библиотеки, отмену обновления в начале, середине и конце копирования и повторную установку после освобождения занятого файла. Меню открыли правой кнопкой мыши до и после перезапуска Проводника. Проверки проводили на временных рабочих столах Windows. Ссылки на проверки готовых пакетов есть в [описании выпуска](https://github.com/AkumaHacai/NoTelegram-file-sync/releases/tag/v0.9.5).
 

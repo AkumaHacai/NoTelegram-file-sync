@@ -55,7 +55,7 @@
         <Grid.RowDefinitions>
             <RowDefinition Height="36"/>
             <RowDefinition Height="*"/>
-            <RowDefinition Height="75"/>
+            <RowDefinition Height="Auto"/>
         </Grid.RowDefinitions>
         <Grid>
             <StackPanel Orientation="Horizontal" Margin="13,0">
@@ -107,7 +107,27 @@
                 </Border>
             </StackPanel>
             <StackPanel x:Name="Status" Visibility="Collapsed" VerticalAlignment="Center">
-                <Grid Width="84" Height="84" FlowDirection="LeftToRight">
+                <!-- Keep the silhouette and paths of the folder on the WinUI welcome page. -->
+                <Viewbox x:Name="FolderArt" Width="152" Height="114" Visibility="Collapsed"
+                         IsHitTestVisible="False" FlowDirection="LeftToRight">
+                    <Canvas Width="240" Height="180">
+                        <Path Fill="{DynamicResource FolderFill}" Data="M14,43 C14,34 21,27 30,27 H86 C92,27 96,28.5 100,32 L114,44 H210 C219,44 226,51 226,60 V139 H14 Z"/>
+                        <Path Fill="Black" Opacity=".16" Data="M14,43 C14,34 21,27 30,27 H86 C92,27 96,28.5 100,32 L114,44 H210 C219,44 226,51 226,60 V69 H14 Z"/>
+                        <Rectangle Canvas.Left="36" Canvas.Top="52" Width="168" Height="60" RadiusX="8" RadiusY="8" Fill="{DynamicResource Paper}">
+                            <Rectangle.RenderTransform><TranslateTransform x:Name="Sheet"/></Rectangle.RenderTransform>
+                        </Rectangle>
+                        <Path Fill="{DynamicResource FolderFill}" Data="M14,69 H226 V146 C226,155 219,162 210,162 H30 C21,162 14,155 14,146 Z"/>
+                        <Path Stroke="{DynamicResource Arrow}" StrokeThickness="7.5" StrokeLineJoin="Round"
+                              StrokeStartLineCap="Round" StrokeEndLineCap="Round" Data="M85,102 H155 L143,90">
+                            <Path.RenderTransform><TranslateTransform x:Name="Outgoing"/></Path.RenderTransform>
+                        </Path>
+                        <Path Stroke="{DynamicResource Arrow}" StrokeThickness="7.5" StrokeLineJoin="Round"
+                              StrokeStartLineCap="Round" StrokeEndLineCap="Round" Data="M155,128 H85 L97,140">
+                            <Path.RenderTransform><TranslateTransform x:Name="Incoming"/></Path.RenderTransform>
+                        </Path>
+                    </Canvas>
+                </Viewbox>
+                <Grid x:Name="StatusIcon" Width="84" Height="84" FlowDirection="LeftToRight">
                     <Image Source="{Binding Icon, RelativeSource={RelativeSource AncestorType=Window}}"/>
                     <Border x:Name="Check" Visibility="Collapsed" HorizontalAlignment="Right" VerticalAlignment="Bottom"
                             Margin="0,0,-4,-2" Width="32" Height="32" CornerRadius="16" Background="{DynamicResource Green}"
@@ -156,7 +176,7 @@
                 </TextBlock>
             </StackPanel>
         </Grid>
-        <Border Grid.Row="2" BorderThickness="0,1,0,0" BorderBrush="{DynamicResource Edge}" Padding="28,20">
+        <Border x:Name="Actions" Grid.Row="2" Height="75" BorderThickness="0,1,0,0" BorderBrush="{DynamicResource Edge}" Padding="28,20">
             <Grid>
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition/>

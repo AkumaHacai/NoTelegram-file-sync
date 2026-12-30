@@ -3,7 +3,7 @@
 Доступно обновление|Update available|به‌روزرسانی موجود است|有可用更新
 Обновления NoTFS|NoTFS updates|به‌روزرسانی‌های NoTFS|NoTFS 更新
 Установлена версия {0}.|Version {0} is installed.|نسخهٔ {0} نصب شده است.|已安装版本 {0}。
-Установить обновление ({0})? После скачивания NoTFS закроется и запустит установщик Windows.|Install this update ({0})? Once the download finishes, NoTFS will close and start Windows Installer.|این به‌روزرسانی ({0}) نصب شود؟ پس از دانلود، NoTFS بسته می‌شود و نصب‌کنندهٔ ویندوز اجرا خواهد شد.|要安装此更新（{0}）吗？下载完成后，NoTFS 将关闭并启动 Windows 安装程序。
+Скачать и установить обновление ({0})? После скачивания NoTFS закроется.|Download and install the update ({0})? NoTFS will close after the download.|این به‌روزرسانی ({0}) دانلود و نصب شود؟ پس از دانلود، NoTFS بسته می‌شود.|要下载并安装更新（{0}）吗？下载完成后，NoTFS 将关闭。
 Переносная копия останется в своей папке. Установленная версия появится в меню «Пуск».|Your portable copy will stay in its folder. The installed version will appear in the Start menu.|نسخهٔ قابل حمل در پوشهٔ خودش می‌ماند. نسخهٔ نصب‌شده در منوی شروع نمایش داده می‌شود.|便携版将保留在原文件夹中。安装的版本将显示在“开始”菜单中。
 Открыть на GitHub|Open on GitHub|باز کردن در GitHub|在 GitHub 上打开
 Пропустить версию|Skip this version|رد کردن این نسخه|跳过此版本

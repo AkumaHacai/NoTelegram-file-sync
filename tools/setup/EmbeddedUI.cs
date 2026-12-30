@@ -27,9 +27,17 @@ namespace NoTFS.Setup
         private string reportedAction;
         private bool backwards, estimating;
 
+        // Existing clients already pass /passive /norestart. Leave /quiet,
+        // ordinary cancellable /qb and administrative operations to Windows.
+        private static bool IsUpdate(InstallUIOptions level) =>
+            ((int)level & 7) == (int)InstallUIOptions.Basic &&
+            (level & (InstallUIOptions.HideCancel | InstallUIOptions.EndDialog)) == InstallUIOptions.HideCancel;
+
         public bool Initialize(Session session, string resourcePath, ref InstallUIOptions level)
         {
-            if (((int)level & 7) != (int)InstallUIOptions.Full ||
+            bool update = IsUpdate(level);
+            session?.Log("NoTFS setup UI level: " + (int)level + ", progress only: " + update);
+            if ((!update && ((int)level & 7) != (int)InstallUIOptions.Full) ||
                 session.EvaluateCondition("REMOVE OR UPGRADINGPRODUCTCODE OR ACTION = \"ADMIN\""))
                 return false;
 
@@ -40,6 +48,7 @@ namespace NoTFS.Setup
             // The session belongs to this thread and expires when Initialize returns.
             productCode = session["ProductCode"];
             bool repair = session.EvaluateCondition("Installed");
+            if (update && repair) return false;
             string version = session["NoTFSVersion"];
             string arch = session["NoTFSArch"];
             Exception failure = null;
@@ -50,7 +59,7 @@ namespace NoTFS.Setup
                 {
                     try
                     {
-                        window = new SetupWindow(version, arch, repair, () =>
+                        window = new SetupWindow(version, arch, repair, update, () =>
                         {
                             accepted = true;
                             ready.Set();
@@ -74,13 +83,16 @@ namespace NoTFS.Setup
                 if (failure != null)
                 {
                     session.Log("NoTFS setup UI: " + failure);
+                    if (update) return false;
                     throw new InstallerException("Could not display NoTFS setup.", failure);
                 }
                 throw new InstallCanceledException();
             }
             // A nested removal can close a hidden client without sending the
             // parent MSI a FilesInUse message. Ask before starting that transaction.
-            if (!WaitForClient(SetupWindow.ClientPath))
+            // The updater is still closing. The MSI owner guard checks the
+            // files before removing the old product, without an interactive retry.
+            if (!update && !WaitForClient(SetupWindow.ClientPath))
             {
                 canceled = true;
                 Shutdown();
@@ -88,8 +100,8 @@ namespace NoTFS.Setup
             }
             if (repair) session["REINSTALL"] = "ALL";
             // MSI rejects NoChange (zero) here and falls back to its basic UI.
-            // Let the engine keep only its missing-source dialog.
-            level = InstallUIOptions.Silent | InstallUIOptions.SourceResolutionOnly;
+            // Only the interactive wizard permits a missing-source dialog.
+            level = update ? InstallUIOptions.Silent : InstallUIOptions.Silent | InstallUIOptions.SourceResolutionOnly;
             return true;
         }
 
@@ -193,6 +205,7 @@ namespace NoTFS.Setup
                     break;
                 case InstallMessage.FilesInUse:
                 case InstallMessage.RMFilesInUse:
+                    if (window.ProgressOnly) return MessageResult.None;
                     bool rm = type == InstallMessage.RMFilesInUse;
                     // IDRETRY from Restart Manager first forwards the same list to
                     // FilesInUse. Ask Windows to recheck it without prompting twice.
@@ -211,6 +224,7 @@ namespace NoTFS.Setup
                 case InstallMessage.Error:
                 case InstallMessage.User:
                 case InstallMessage.OutOfDiskSpace:
+                    if (window.ProgressOnly) return MessageResult.None;
                     var text = record?.ToString();
                     if (string.IsNullOrEmpty(text)) return MessageResult.None;
                     if (text.Contains("A newer version of NoTFS is already installed."))

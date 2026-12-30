@@ -78,7 +78,7 @@ public sealed partial class MainWindow
             dialog.SecondaryButtonText = T("Пропустить версию");
             if (release!.Installer is {} asset)
             {
-                body.Children.Add(Note(T("Установить обновление ({0})? После скачивания NoTFS закроется и запустит установщик Windows.",DriveFile.Bytes(asset.Size))));
+                body.Children.Add(Note(T("Скачать и установить обновление ({0})? После скачивания NoTFS закроется.",DriveFile.Bytes(asset.Size))));
                 string installed = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"Programs","NoTFS");
                 if (!Path.TrimEndingDirectorySeparator(AppContext.BaseDirectory).Equals(installed,StringComparison.OrdinalIgnoreCase))
                     body.Children.Add(Note(T("Переносная копия останется в своей папке. Установленная версия появится в меню «Пуск».")));

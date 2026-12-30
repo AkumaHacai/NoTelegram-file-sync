@@ -1,10 +1,10 @@
 #Requires -Version 7.2
-# UI Automation against a real full-UI Windows Installer process. Never run on a developer PC.
+# UI Automation against a real Windows Installer process. Never run on a developer PC.
 using namespace System.Windows.Automation
 param(
     [Parameter(Mandatory)][string]$Package,
     [Parameter(Mandatory)][ValidateSet('WelcomeCancel','CopyCancel','Install','BusyCancel','InUse','Repair','Newer','Open',
-        'OwnerCancel','OwnerRetry','SameOwnerCancel','PassiveBusy','PassiveRetired')][string]$Scenario,
+        'OwnerCancel','OwnerRetry','SameOwnerCancel','PassiveBusy','PassiveRetired','Update')][string]$Scenario,
     [ValidateRange(1,100000)][int]$AfterCopies=1
 )
 $ErrorActionPreference='Stop'
@@ -241,6 +241,35 @@ $tray=$Scenario -eq 'InUse' -and $env:INITIAL_TRAY -eq '0'
 $log=Join-Path $env:NOTFS_QA "full-$Scenario.log"
 $expected=switch -Wildcard ($Scenario) { '*Cancel' {1602} 'Newer' {1603} default {0} }
 try {
+    if ($Scenario -eq 'Update') {
+        # The installed client already accepted this update. Do not send clicks or keystrokes.
+        $client=Start-Process msiexec.exe -PassThru -ArgumentList "/i `"$Package`" /passive /norestart /l*v `"$log`""
+        $wizard=Wait-NoTFSControl { Find-NoTFSItem $root 'NoTFSSetup' ([TreeScope]::Children) } 'passive setup'
+        $owner=Get-Process -Id $wizard.Current.ProcessId
+        if ($owner.Name -ne 'msiexec' -or $owner.SessionId -ne $client.SessionId) { throw 'Unexpected installer process' }
+        $buttons=[PropertyCondition]::new([AutomationElement]::ControlTypeProperty,[ControlType]::Button)
+        $clock=[Diagnostics.Stopwatch]::StartNew()
+        do {
+            try {
+                foreach ($button in $wizard.FindAll([TreeScope]::Descendants,$buttons)) {
+                    if (!$button.Current.IsOffscreen) { throw "Unexpected update button: $($button.Current.Name)" }
+                }
+                $heading=Find-NoTFSItem $wizard 'Heading'
+                $percent=Find-NoTFSItem $wizard 'Percent'
+                if ($heading -and !$heading.Current.IsOffscreen -and $heading.Current.Name -in $labels.Updating -and
+                    $percent -and !$percent.Current.IsOffscreen -and $percent.Current.Name -match '^([0-9]{1,2}) %$') {
+                    if (!$meter.Count -or $meter[-1] -ne $Matches[1]) { $meter.Add($Matches[1]) }
+                }
+            } catch [ElementNotAvailableException] { break }
+            if ($clock.Elapsed.TotalSeconds -gt 90) { throw 'Update did not close automatically' }
+        } until ($client.WaitForExit(60))
+        if (!$client.WaitForExit(15000) -or $client.ExitCode -ne 0 -or !$meter.Count -or
+            (Select-String -Quiet -SimpleMatch 'InitializeEmbeddedUI requested an invalid value' -LiteralPath $log)) {
+            throw "No visible update progress or MSI failed with code $($client.ExitCode)"
+        }
+        Write-Host "PASS animated passive update without buttons or input on $env:ARCH ($($meter -join ','))"
+        return
+    }
     $passive=$Scenario -in 'PassiveBusy','PassiveRetired'
     if ($passive -or $Scenario -in 'OwnerCancel','OwnerRetry','SameOwnerCancel') {
         $exe=Join-Path $env:NOTFS_QA 'FixtureEditor.exe'
@@ -386,7 +415,7 @@ try {
         }
     }
     if (Test-Path -LiteralPath $log) {
-        Select-String -Path $log -Pattern 'EmbeddedUI|SFXCA|Return value 3|Error [0-9]{4}|InstallInitialize|RemoveExistingProducts|FilesInUse|NoTFSCheckOwners|NoTFS guard|Action (start|ended).*InstallFiles|MainEngineThread' |
+        Select-String -Path $log -Pattern 'EmbeddedUI|NoTFS setup UI|SFXCA|Return value 3|Error [0-9]{4}|InstallInitialize|RemoveExistingProducts|FilesInUse|NoTFSCheckOwners|NoTFS guard|Action (start|ended).*InstallFiles|MainEngineThread' |
             Select-Object -Last 35 | ForEach-Object { Write-Host $_.Line }
     }
     throw
