@@ -45,7 +45,6 @@ jobs:
           if ([Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString() -ne $env:ARCH) { throw 'Wrong runner CPU' }
           if ($env:TAG -and $env:TAG -cnotmatch '^v[0-9]+\.[0-9]+\.[0-9]+(?:-pre\.[1-9][0-9]*)?$') { throw 'Expected a vX.Y.Z or vX.Y.Z-pre.N tag' }
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        if: env.TAG == ''
         with:
           persist-credentials: false
       - name: Record the native notification area before installing NoTFS
@@ -179,6 +178,7 @@ jobs:
           }
       - name: Test portable startup, installation, upgrade and removal without an account
         run: |
+          . ./tools/check-startup.ps1
           $msi = (Get-Item current/*.msi).FullName
           $app = "$env:LOCALAPPDATA\Programs\NoTFS"
           function Invoke-NoTFSInstaller([string]$action, [string]$package=$msi, [string]$ui='/qn') {
@@ -224,11 +224,7 @@ jobs:
             $env:TFS_TDJSON = "$folder\tdlib\tdjson.dll"
             & "$folder\tfs.exe" telegram inspect
             if ($LASTEXITCODE) { throw 'TDLib check failed' }
-            $gui = Start-Process "$folder\TfsDesktop.exe" -ArgumentList '--smoke-test' -PassThru -WindowStyle Hidden
-            if (!$gui.WaitForExit(30000) -or $gui.ExitCode -ne 0) {
-              Get-Content "$folder\startup-test.log" -ErrorAction Continue
-              throw 'Startup check failed'
-            }
+            Test-NoTFSStartup $folder
           }
           if (!$env:TAG) {
             $portable = Join-Path $env:NOTFS_QA portable
@@ -240,6 +236,7 @@ jobs:
               $payload.Add($path, (Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash)
             }
             Confirm-NoTFSApp $portable
+            Test-NoTFSStartup $portable -PaneStress
           }
           if (Test-Path previous/*.msi) {
             Invoke-NoTFSInstaller i (Get-Item previous/*.msi).FullName

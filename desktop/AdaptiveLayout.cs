@@ -74,6 +74,13 @@ public sealed partial class MainWindow
         };
         // WinUI can dismiss the old overlay after it has already become the inline sidebar.
         Workspace.PaneClosing+=(_,args)=>{ if(!_compact) args.Cancel=true; };
+        // A close already accepted in overlay mode can finish after the breakpoint.
+        Workspace.PaneClosed+=(_,_)=>
+        {
+            if(!_compact && !_visualsClosed && !_quitting && Manager.Visibility==Visibility.Visible &&
+               Workspace.DisplayMode==SplitViewDisplayMode.Inline && !Workspace.IsPaneOpen)
+                Workspace.IsPaneOpen=true;
+        };
         PageRoot.SizeChanged+=(_,e)=>
         {
             double width=e.NewSize.Width, height=e.NewSize.Height;

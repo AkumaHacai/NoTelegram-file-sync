@@ -35,7 +35,9 @@ jobs:
         with:
           dotnet-version: '10.0.x'
       - name: Check Windows Installer version ordering
-        run: ./tools/test-msi-version.ps1
+        run: |
+          ./tools/test-msi-version.ps1
+          ./tools/test-startup-watchdog.ps1
       - name: Install Rust components
         run: |
           rustup toolchain install stable --profile minimal --component rustfmt --component clippy

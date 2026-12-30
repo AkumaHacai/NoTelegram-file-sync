@@ -317,6 +317,15 @@ public sealed partial class MainWindow
         Filter();
     }
 
+    internal async Task CheckPaneStress()
+    {
+        if(!App.Smoke) throw new InvalidOperationException();
+        LanguagePicker.SelectedIndex=Array.IndexOf(Locale.Codes,"zh-Hans");
+        StartPreview();
+        PageRoot.UpdateLayout();
+        for(int i=0;i<50;i++) await CheckOpenPaneResize();
+    }
+
     private async Task CheckOpenPaneResize()
     {
         // A real window resize also schedules light-dismiss for an open overlay.

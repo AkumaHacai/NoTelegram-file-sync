@@ -98,7 +98,8 @@ public partial class App : Application
                             return;
                         }
                         if(arguments.Contains("--lifetime-test")) { await _window.CheckLifetime(); return; }
-                        await _window.CheckLayout();
+                        if(arguments is [_,"--smoke-test","--pane-stress"]) await _window.CheckPaneStress();
+                        else await _window.CheckLayout();
                     }
                     catch (Exception ex) { StartupFailure(ex); }
                     Locale.RecordCoverage();
