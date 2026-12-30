@@ -386,6 +386,9 @@ jobs:
             Invoke-NoTFSInstaller i (Get-Item previous/*.msi).FullName
             $previous = Get-NoTFSProductCode
             $originalFiles = Get-NoTFSChecksums $app
+            ./tools/setup-tests/Test-MsiWindow.ps1 -Package $msi -Scenario PassiveBusy
+            if ((Get-NoTFSProductCode) -ne $previous) { throw 'Passive update removed the busy application' }
+            Confirm-NoTFSPayload $app $originalFiles
             ./tools/setup-tests/Test-MsiWindow.ps1 -Package $msi -Scenario OwnerCancel
             if ((Get-NoTFSProductCode) -eq $previous) {
               Confirm-NoTFSPayload $app $originalFiles

@@ -40,6 +40,11 @@ dotnet build $uiProject -c Release -p:Platform=$Arch -p:RestoreLockedMode=true
 if ($LASTEXITCODE) { throw 'Embedded setup UI build failed' }
 $uiFile="$PSScriptRoot/setup/bin/$Arch/Release/net48/Setup.CA.dll"
 $ui=[Security.SecurityElement]::Escape($uiFile)
+# DTF cannot export an embedded UI and a custom action from the same assembly.
+dotnet build "$PSScriptRoot/setup-guard/UpgradeGuard.csproj" -c Release -p:Platform=$Arch -p:RestoreLockedMode=true
+if ($LASTEXITCODE) { throw 'Upgrade guard build failed' }
+$guardFile="$PSScriptRoot/setup-guard/bin/$Arch/Release/net48/UpgradeGuard.CA.dll"
+$guard=[Security.SecurityElement]::Escape($guardFile)
 $icon=[Security.SecurityElement]::Escape("$repo/brand/NoTFS.ico")
 $displayVersion=if ($project.VersionSuffix) { "$version-$($project.VersionSuffix)" } else { $version }
 
@@ -84,6 +89,11 @@ $xml=@"
     <!-- A repair must replace damaged files even when their version survived.
          During an upgrade, check all files for locks before the old MSI removes them. -->
     <Property Id="REINSTALLMODE" Value="amus" />
+    <Binary Id="UpgradeGuard" SourceFile="$guard" />
+    <CustomAction Id="NoTFSCheckOwners" BinaryRef="UpgradeGuard" DllEntry="NoTFSCheckOwners" Execute="immediate" Return="check" />
+    <InstallExecuteSequence>
+      <Custom Action="NoTFSCheckOwners" After="InstallValidate" Condition="WIX_UPGRADE_DETECTED AND NOT Installed" />
+    </InstallExecuteSequence>
     <!-- Remove the old product inside the rollback transaction, before copying files. -->
     <MajorUpgrade Schedule="afterInstallInitialize" AllowSameVersionUpgrades="yes"
                   DowngradeErrorMessage="A newer version of NoTFS is already installed." />
@@ -120,6 +130,10 @@ if (!$package.UI.EmbeddedUI -or (Get-FileHash $embedded).Hash -ne (Get-FileHash 
 $pe=[IO.File]::ReadAllBytes($embedded)
 $machine=[BitConverter]::ToUInt16($pe, [BitConverter]::ToInt32($pe,60) + 4)
 if ($machine -ne @{x64=0x8664; arm64=0xAA64}[$Arch]) { throw "Wrong setup UI architecture for $Arch" }
+$guardBinary="$work/check/Binary/UpgradeGuard"
+if ((Get-FileHash $guardBinary).Hash -ne (Get-FileHash $guardFile).Hash) { throw 'Missing or mismatched upgrade guard' }
+$pe=[IO.File]::ReadAllBytes($guardBinary)
+if ([BitConverter]::ToUInt16($pe, [BitConverter]::ToInt32($pe,60) + 4) -ne $machine) { throw 'Wrong upgrade guard architecture' }
 foreach ($entry in ([xml]$xml).SelectNodes("//*[local-name()='File']")) {
     if ((Get-FileHash -LiteralPath $entry.Source).Hash -ne (Get-FileHash -LiteralPath "$work/check/File/$($entry.Id)").Hash) {
         throw "Installer payload mismatch: $($entry.Id)"

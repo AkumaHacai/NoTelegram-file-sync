@@ -17,11 +17,20 @@ Write-Host 'PASS MSI defaults suppress restarts and automatic file owner shutdow
 if ($policy.REINSTALLMODE -cne 'amus') { throw 'Check same-version file owners before removing the old product' }
 Write-Host 'PASS all packaged files are included in repair and upgrade lock detection'
 $sequence=@{}
-$view=$db.OpenView('SELECT `Action`, `Sequence` FROM `InstallExecuteSequence`')
+$view=$db.OpenView('SELECT `Action`, `Sequence`, `Condition` FROM `InstallExecuteSequence`')
 try {
     $view.Execute()
-    while($row=$view.Fetch()) { $sequence[$row.StringData(1)]=[int]$row.StringData(2) }
+    while($row=$view.Fetch()) {
+        $sequence[$row.StringData(1)]=[int]$row.StringData(2)
+        if ($row.StringData(1) -ceq 'NoTFSCheckOwners') { $guardCondition=$row.StringData(3) }
+    }
 } finally { $view.Close() }
+if ($guardCondition -cne 'WIX_UPGRADE_DETECTED AND NOT Installed' -or
+    !$sequence.InstallValidate -or $sequence.InstallValidate -ge $sequence.NoTFSCheckOwners -or
+    $sequence.NoTFSCheckOwners -ge $sequence.InstallInitialize) {
+    throw 'Check file owners after Windows prompts and before starting the upgrade transaction'
+}
+Write-Host 'PASS upgrade guard runs before the old package can close other applications'
 $remove=$sequence.RemoveExistingProducts
 if (!$sequence.InstallInitialize -or !$remove -or !$sequence.InstallFiles -or
     $sequence.InstallInitialize -ge $remove -or $remove -ge $sequence.InstallFiles) {
