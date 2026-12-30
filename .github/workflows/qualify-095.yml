@@ -11,19 +11,20 @@ permissions:
   actions: read
 jobs:
   contrast:
-    name: Windows desktop (${{ matrix.arch }})
+    name: Windows desktop (${{ matrix.arch }}${{ matrix.suffix }})
     strategy:
       fail-fast: false
       matrix:
         include:
-          - { os: windows-2025, arch: x64 }
-          - { os: windows-11-arm, arch: arm64 }
+          - { os: windows-2025, arch: x64, host: x64 }
+          - { os: windows-11-arm, arch: arm64, host: arm64 }
+          - { os: windows-11-arm, arch: x64, host: arm64, suffix: ' on arm64' }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 12
     env:
       ARCH: ${{ matrix.arch }}
-      CHECK_RUN: ''
-      CHECK_SHA: ''
+      CHECK_RUN: '52729121066'
+      CHECK_SHA: '8fc001baeaa9935f52146de7f2065d25d672d1d6'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -32,9 +33,14 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          if ([Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString() -ne $env:ARCH) {throw 'Wrong runner CPU'}
+          if ([Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString() -ne '${{ matrix.host }}') {throw 'Wrong runner CPU'}
           $name="NoTFS-0.9.5-win-$env:ARCH.msi"
           if ($env:CHECK_RUN) {
+            gh release download v0.9.5-pre.1 -R $env:GITHUB_REPOSITORY -D preview -p $name -p SHA256SUMS.txt
+            if ($LASTEXITCODE) {throw 'No original preview'}
+            $sum=(Get-FileHash "preview/$name").Hash
+            if ((Get-Content 'preview/SHA256SUMS.txt') -cnotcontains "$sum  $name") {throw 'Broken preview digest'}
+            Write-Host "Original preview $name $sum"
             $info=gh api "repos/$env:GITHUB_REPOSITORY/actions/runs/$env:CHECK_RUN" | ConvertFrom-Json
             if ($info.head_branch -ne 'codex/tray-setup-095' -or $info.head_sha -cne $env:CHECK_SHA -or
                 $info.event -ne 'workflow_dispatch' -or $info.path -ne '.github/workflows/installer.yml') {throw 'Wrong source run'}
@@ -46,12 +52,68 @@ jobs:
           $sum=(Get-FileHash "verify/$name").Hash
           if ((Get-Content 'verify/SHA256SUMS.txt') -cnotcontains "$sum  $name") {throw 'Wrong digest'}
           Write-Host "MSI $name $sum $env:CHECK_SHA"
+      - name: Build the existing Windows SDK probe for this VM
+        if: matrix.arch == matrix.host
+        run: |
+          $vs=& "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products '*' -property installationPath
+          & "$vs\Common7\Tools\Launch-VsDevShell.ps1" -SkipAutomaticLocation -Arch $env:ARCH | Out-Null
+          cl.exe /nologo /W4 /WX /O2 /EHsc /DNOTFS_HOSTED_DESKTOP /Fe:probe.exe tools/tray-probe.cpp User32.lib Shell32.lib
+          if ($LASTEXITCODE) {throw 'Cannot build native probe'}
       - name: Check system contrast, pointer and real tray commands
+        if: matrix.arch == matrix.host
         run: ./tools/setup-tests/Check-Desktop.ps1 -Package (Get-Item verify/*.msi).FullName
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        if: always()
+        if: always() && matrix.arch == matrix.host
         with:
           name: desktop-${{ matrix.arch }}-${{ github.sha }}
           path: proof/*.png
           retention-days: 1
           if-no-files-found: warn
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        if: matrix.arch != matrix.host
+        with:
+          persist-credentials: false
+          path: candidate
+          ref: ${{ env.CHECK_SHA }}
+      - name: Cancel, upgrade and repair x64 binaries under emulation
+        if: matrix.arch != matrix.host
+        run: |
+          if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or $env:GITHUB_ACTIONS -ne 'true') {throw 'Hosted only'}
+          $app="$env:LOCALAPPDATA\Programs\NoTFS"
+          if ((Test-Path $app) -or (Test-Path "$env:LOCALAPPDATA\TFS-Desktop")) {throw 'Expected empty profile'}
+          $exe="$app\TfsDesktop.dll"
+          $notice="$app\THIRD_PARTY_NOTICES.md"
+          $old=(Get-Item preview/*-win-x64.msi).FullName
+          $new=(Get-Item verify/*-win-x64.msi).FullName
+          $window='./candidate/tools/setup-tests/Test-MsiWindow.ps1'
+          $env:NOTFS_QA=$env:RUNNER_TEMP
+          $env:ARCH='x64 on arm64'
+          function Invoke-Package([string]$action,[string]$msi) {
+            $job=Start-Process msiexec.exe -PassThru -WindowStyle Hidden -ArgumentList "/$action `"$msi`" /qn /norestart"
+            if (!$job.WaitForExit(90000) -or $job.ExitCode) {throw "MSI /$action failed"}
+          }
+          Invoke-Package i $old
+          $current=$old
+          try {
+            $original=(Get-FileHash $exe).Hash
+            if ((Get-Item $exe).VersionInfo.ProductVersion -cne '0.9.5-pre.1+ae620112d07deac13ecfb8de81d694130fdb094b') {throw 'Wrong preview'}
+            & $window -Package $new -Scenario CopyCancel -AfterCopies 236
+            if ((Get-FileHash $exe).Hash -cne $original) {throw 'Failed to restore preview'}
+            & $window -Package $new -Scenario Install
+            $current=$new
+            if ((Get-Item $exe).VersionInfo.ProductVersion -cne "0.9.5-pre.1+$env:CHECK_SHA") {throw 'Wrong build after retry'}
+            $target=(Get-FileHash $exe).Hash
+            $second=(Get-FileHash $notice).Hash
+            $version=(Get-Item $exe).VersionInfo.FileVersion
+            $file=[IO.File]::Open($exe,'Append','Write','None')
+            try { $file.WriteByte(42) } finally { $file.Dispose() }
+            if (!$version -or (Get-Item $exe).VersionInfo.FileVersion -ne $version -or (Get-FileHash $exe).Hash -eq $target) {throw 'Invalid fixture'}
+            Remove-Item -LiteralPath $notice
+            & $window -Package $new -Scenario Repair
+            if ((Get-FileHash $exe).Hash -ne $target -or (Get-FileHash $notice).Hash -ne $second) {throw 'Failed to repair emulated MSI'}
+            Write-Host 'PASS x64 on ARM64 preview rollback, upgrade, repair damaged and missing files'
+          } finally {
+            Invoke-Package x $current
+            if (Test-Path $exe) {throw 'Unexpected file after uninstall'}
+            Write-Host 'PASS x64 on ARM64 cleanup'
+          }

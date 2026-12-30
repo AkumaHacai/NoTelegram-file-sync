@@ -99,6 +99,14 @@ function Find-TrayMenu {
         if ($button -and !$button.Current.IsOffscreen) {return $window}
     }
 }
+function Get-TrayOwner {
+    $bar=[TestDesktop.Shell]::FindWindowW('Shell_TrayWnd',0)
+    if (!$bar) {return}
+    $taskbarOwner=[uint32]0
+    if (![TestDesktop.Shell]::GetWindowThreadProcessId($bar,[ref]$taskbarOwner)) {return}
+    $proc=Get-Process -Id $taskbarOwner -ErrorAction SilentlyContinue
+    if ($proc.Name -eq 'explorer' -and $proc.SessionId -eq (Get-Process -Id $PID).SessionId) {return $proc.Id}
+}
 function Click-Tray {
     $bar=[TestDesktop.Shell]::FindWindowW('Shell_TrayWnd',0)
     if (!$bar) {return $false}
@@ -178,8 +186,8 @@ function Click-Tray {
     }
     return $false
 }
-function Invoke-InstalledMSI([string]$action) {
-    $job=Start-Process msiexec.exe -PassThru -WindowStyle Hidden -ArgumentList "/$action `"$Package`" /qn /norestart"
+function Invoke-InstalledMSI([string]$action,[string]$path=$Package) {
+    $job=Start-Process msiexec.exe -PassThru -WindowStyle Hidden -ArgumentList "/$action `"$path`" /qn /norestart"
     if (!$job.WaitForExit(90000) -or $job.ExitCode){throw "MSI /$action failed with $($job.ExitCode)"}
 }
 function Show-Wizard {
@@ -191,6 +199,47 @@ function Show-Wizard {
 }
 function Confirm-WizardExit {
     if (!$client.WaitForExit(15000) -or $client.ExitCode -ne 1602) {throw 'Expected canceled wizard'}
+}
+function Test-PreviewUpgrade {
+    Invoke-InstalledMSI i (Get-Item preview/*.msi).FullName
+    $dll=Join-Path (Split-Path $installed) 'TfsDesktop.dll'
+    $old=[Diagnostics.FileVersionInfo]::GetVersionInfo($dll).ProductVersion
+    if ($old -ne '0.9.5-pre.1+ae620112d07deac13ecfb8de81d694130fdb094b') {throw 'Wrong preview'}
+    $env:QA_HIDDEN='1'
+    $exe="$env:RUNNER_TEMP\PreviewTestEditor.exe"
+    $signal="$env:RUNNER_TEMP\preview.ready"
+    & "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /target:winexe "/out:$exe" /reference:System.Windows.Forms.dll (Join-Path $PSScriptRoot 'FixtureEditor.cs')
+    if ($LASTEXITCODE) {throw 'Cannot build an unrelated editor'}
+    $editor=Start-Process $exe -ArgumentList "`"$signal`"" -PassThru -WindowStyle Hidden
+    try {
+        $null=Wait-For { if($editor.HasExited){throw 'No test lock'};Test-Path $signal } 'hidden owner'
+        $editor.Refresh()
+        if ($editor.HasExited -or $editor.MainWindowHandle -ne 0) {throw 'No hidden editor'}
+        try {
+            $exclusive=[IO.File]::Open($dll,'Open','ReadWrite','None')
+            $exclusive.Dispose()
+            throw 'Test lock was not held'
+        } catch [IO.IOException] {Write-Host 'PASS hidden editor holds the existing DLL'}
+        $wizard=Show-Wizard
+        Click-Control $wizard 'Primary'
+        $null=Wait-For { (Get-Child $wizard 'Heading').Current.Name -eq 'Files in use' } 'in-use warning from MSI' 60
+        if ($editor.HasExited -or (Get-Child $wizard 'Owners').Current.Name -notmatch 'NoTFS Test Editor|PreviewTestEditor|QA File Owner') {
+            throw 'Windows closed or failed to identify the hidden editor'
+        }
+        Save-Window $wizard 'external' $wizard.Current.ProcessId
+        Write-Host "PASS identified hidden third-party file owner before upgrading $old"
+    } finally {
+        Set-Content -LiteralPath "$signal.done" 'close'
+        if (!$editor.WaitForExit(7000)) {throw 'Cannot release file'}
+    }
+    Click-Control $wizard 'Primary'
+    $null=Wait-For { (Get-Child $wizard 'Heading').Current.Name -eq 'NoTFS is installed' } 'same-version replacement' 120
+    Save-Window $wizard 'upgraded' $wizard.Current.ProcessId
+    Click-Control $wizard 'Secondary'
+    if (!$client.WaitForExit(45000) -or $client.ExitCode) {throw 'Upgrade failed'}
+    $new=[Diagnostics.FileVersionInfo]::GetVersionInfo($dll).ProductVersion
+    if ($new -cne "0.9.5-pre.1+$env:CHECK_SHA") {throw "Installed version $new"}
+    Write-Host "PASS published $old replaced by $new"
 }
 $contrast=$null
 $settings=$null
@@ -208,7 +257,7 @@ try {
     Save-Window $wizard 'welcome' $wizard.Current.ProcessId
     Click-Control $wizard 'Secondary'
     Confirm-WizardExit
-    Invoke-InstalledMSI i
+    if ($env:CHECK_RUN) {Test-PreviewUpgrade} else {Invoke-InstalledMSI i}
     $settings=[Microsoft.Win32.Registry]::CurrentUser.CreateSubKey('Software\NoTFS')
     if ($null -ne $settings.GetValue('Background')) {throw 'Background already configured'}
     $settings.SetValue('Background',1,[Microsoft.Win32.RegistryValueKind]::DWord)
@@ -229,6 +278,7 @@ try {
     Confirm-WizardExit
     Close-TestStart
     $clicked=Click-Tray
+    if ($env:CHECK_RUN -and !$clicked) {throw 'No actual pointer click on the installed client'}
     if (!$clicked) {
         Write-Host 'No mouse target exposed. Requesting the menu by callback for contrast only.'
         if (![TestDesktop.Shell]::PostMessageW($handle,0x805b,1,0x205)) {throw 'No tray callback'}
@@ -239,6 +289,33 @@ try {
         if (!$el.Current.Name -or !$el.Current.IsEnabled -or $el.Current.IsOffscreen) {throw "Missing $id"}
     }
     Save-Window $menu 'tray' $app.Id
+    Click-Control $menu 'TrayOpen'
+    $null=Wait-For { $app.Refresh(); $app.MainWindowHandle -eq $handle } 'main window returned'
+    if (!$app.CloseMainWindow()) {throw 'Cannot hide after opening'}
+    Start-Sleep -Seconds 1
+    $app.Refresh()
+    if ($app.HasExited -or $app.MainWindowHandle -ne 0) {throw 'Did not hide again'}
+    Write-Host "PASS menu opened the original owner, closed to tray"
+    $oldShell=Wait-For { Get-TrayOwner } 'original Explorer taskbar'
+    & ./probe.exe --refresh-hosted-shell
+    $restarted=$LASTEXITCODE
+    # The helper refuses if Explorer is not the sole registered target.
+    # Preserve the distinction from a successful real restart.
+    Write-Host "Explorer restart status=$restarted"
+    if ($restarted -notin 0,2) {throw "Explorer probe failed with $restarted"}
+    $newShell=Wait-For {
+        $current=Get-TrayOwner
+        if ($current -and ($restarted -ne 0 -or $current -ne $oldShell)) {return $current}
+    } 'Explorer taskbar after restart' 35
+    Write-Host "Explorer taskbar owner before=$oldShell after=$newShell changed=$($oldShell -ne $newShell)"
+    Start-Sleep -Seconds 6
+    Close-TestStart
+    $app.Refresh()
+    if ($app.HasExited -or $app.MainWindowHandle -ne 0) {throw 'Explorer refresh lost the tray client'}
+    $second=Click-Tray
+    if (!$second) {throw 'Cannot click the tray icon after desktop refresh'}
+    $menu=Wait-For {Find-TrayMenu} 'tray commands after restart' 15
+    Write-Host "PASS icon still accessible with mouse after desktop refresh, restart=$restarted"
     Click-Control $menu 'TrayQuit'
     if (!$app.WaitForExit(18000) -or $app.ExitCode){throw 'Tray exit failed'}
     Write-Host "PASS accessible tray and exit under system high contrast, actual pointer=$clicked"
@@ -247,3 +324,4 @@ try {
     if ($contrast){ $contrast.Dispose(); Write-Host "Restored test VM high contrast=$([TestDesktop.Contrast]::Enabled())" }
     if ((Test-Path $installed) -and (!$app -or $app.HasExited) -and (!$client -or $client.HasExited)) { Invoke-InstalledMSI x }
 }
+exit 0
