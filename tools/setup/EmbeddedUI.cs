@@ -1,6 +1,10 @@
 using System;
+using System.Collections.Generic;
+using System.ComponentModel;
+using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Threading;
+using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Interop;
 using WixToolset.Dtf.WindowsInstaller;
@@ -11,6 +15,9 @@ namespace NoTFS.Setup
     {
         private SetupWindow window;
         private Thread thread;
+        private readonly TaskCompletionSource<bool> stopped = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        private string productCode;
+        private bool newerInstalled, retryFromRestartManager;
         private bool canceled;
         private bool success;
         private string action = "Prepare";
@@ -26,6 +33,7 @@ namespace NoTFS.Setup
                 return false;
 
             // The session belongs to this thread and expires when Initialize returns.
+            productCode = session["ProductCode"];
             bool repair = session.EvaluateCondition("Installed");
             string version = session["NoTFSVersion"];
             string arch = session["NoTFSArch"];
@@ -45,7 +53,11 @@ namespace NoTFS.Setup
                         window.ShowDialog();
                     }
                     catch (Exception ex) { failure = ex; }
-                    finally { if (!accepted) ready.Set(); }
+                    finally
+                    {
+                        stopped.TrySetResult(true);
+                        if (!accepted) ready.Set();
+                    }
                 });
                 thread.SetApartmentState(ApartmentState.STA);
                 thread.Start();
@@ -66,13 +78,54 @@ namespace NoTFS.Setup
             return true;
         }
 
+        // A dispatcher can stop while Windows Installer is waiting for a response.
+        // Never block the installer on an operation left behind on a dead STA.
+        private T WhileOpen<T>(Task<T> task, T fallback)
+        {
+            if (Task.WhenAny(task, stopped.Task).GetAwaiter().GetResult() != task || task.IsCanceled)
+                return fallback;
+            return task.GetAwaiter().GetResult();
+        }
+
+        // FilesInUse contains (file, PID or title) pairs. Restart Manager sends
+        // (PID, application name) pairs. Do not display file names or full paths.
+        private static string[] Owners(Record record, bool restartManager)
+        {
+            var names = new List<string>();
+            for (int i = 2; record != null && i <= record.FieldCount; i += 2)
+            {
+                string name = (record.GetString(i) ?? "").Trim();
+                int pid;
+                if (int.TryParse(restartManager ? record.GetString(i - 1) : name, out pid) && pid > 0)
+                {
+                    if (!restartManager) name = "";
+                    try
+                    {
+                        using (var process = Process.GetProcessById(pid))
+                        {
+                            if (name.Length == 0 || process.ProcessName.Equals("TfsDesktop", StringComparison.OrdinalIgnoreCase))
+                                name = process.ProcessName;
+                        }
+                    }
+                    catch (Exception ex) when (ex is ArgumentException || ex is InvalidOperationException || ex is Win32Exception) { }
+                }
+                name = name.Substring(name.LastIndexOfAny(new[] { '/', '\\' }) + 1).Replace('\r', ' ').Replace('\n', ' ').Trim();
+                if (name.Equals("TfsDesktop.exe", StringComparison.OrdinalIgnoreCase) ||
+                    name.Equals("TfsDesktop", StringComparison.OrdinalIgnoreCase)) name = "NoTFS";
+                if (name.Length > 0 && !names.Contains(name)) names.Add(name);
+            }
+            return names.ToArray();
+        }
+
         [DllImport("user32.dll", CharSet = CharSet.Unicode)]
         private static extern int MessageBoxW(IntPtr owner, string text, string title, int flags);
 
         public MessageResult ProcessMessage(InstallMessage type, Record record, MessageButtons buttons,
             MessageIcon icon, MessageDefaultButton defaultButton)
         {
-            if (window.CancelRequested && !canceled &&
+            var decision = window.Question;
+            if (decision != null && type != InstallMessage.InstallEnd) WhileOpen(decision, false);
+            if ((window.CancelRequested || stopped.Task.IsCompleted) && !canceled &&
                 (type == InstallMessage.Progress || type == InstallMessage.ActionData || type == InstallMessage.ActionStart))
             {
                 canceled = true;
@@ -81,25 +134,49 @@ namespace NoTFS.Setup
             switch (type)
             {
                 case InstallMessage.InstallEnd:
-                    // INSTALLEND uses MSI action results (1 success, 2 user exit, 3 failure).
-                    int result = record != null && record.FieldCount >= 3 ? record.GetInteger(3) : 0;
+                    // Only the requested product can complete the installation.
+                    // Removing an older product may send a separate INSTALLEND.
+                    if (record == null || record.FieldCount < 3 || string.IsNullOrEmpty(productCode) ||
+                        !string.Equals(record.GetString(2), productCode, StringComparison.OrdinalIgnoreCase)) break;
+                    int result = record.GetInteger(3);
                     success = result == 1;
                     canceled |= result == 2;
                     break;
                 case InstallMessage.FilesInUse:
                 case InstallMessage.RMFilesInUse:
-                    return window.Dispatcher.Invoke(() =>
-                        MessageBox.Show(window, window.InUse, window.Title, MessageBoxButton.OKCancel,
-                            MessageBoxImage.Warning) == MessageBoxResult.OK ? MessageResult.Retry : MessageResult.Cancel);
+                    bool rm = type == InstallMessage.RMFilesInUse;
+                    // IDRETRY from Restart Manager first forwards the same list to
+                    // FilesInUse. Ask Windows to recheck it without prompting twice.
+                    if (!rm && retryFromRestartManager)
+                    {
+                        retryFromRestartManager = false;
+                        return MessageResult.Retry;
+                    }
+                    var owners = Owners(record, rm);
+                    var answer = window.Dispatcher.InvokeAsync(() => window.AskRetry(owners)).Task.Unwrap();
+                    if (!WhileOpen(answer, false))
+                    {
+                        canceled = true;
+                        return MessageResult.Cancel;
+                    }
+                    retryFromRestartManager = rm;
+                    return MessageResult.Retry;
                 case InstallMessage.Error:
                 case InstallMessage.User:
                 case InstallMessage.OutOfDiskSpace:
                     var text = record?.ToString();
                     if (string.IsNullOrEmpty(text)) return MessageResult.None;
-                    return window.Dispatcher.Invoke(() => (MessageResult)MessageBoxW(
+                    if (text.Contains("A newer version of NoTFS is already installed."))
+                    {
+                        newerInstalled = true;
+                        return MessageResult.OK;
+                    }
+                    var dialog = window.Dispatcher.InvokeAsync(() => (MessageResult)MessageBoxW(
                         new WindowInteropHelper(window).Handle, text, window.Title,
                         (int)buttons | (int)icon | (int)defaultButton));
+                    return WhileOpen(dialog.Task, MessageResult.Cancel);
                 case InstallMessage.ActionStart:
+                    retryFromRestartManager = false;
                     perItem = 0;
                     switch (record.GetString(1))
                     {
@@ -117,6 +194,9 @@ namespace NoTFS.Setup
                             backwards = record.GetInteger(3) != 0;
                             estimating = record.GetInteger(4) != 0;
                             ticks = perItem = 0;
+                            // Each execution phase has its own total. Keep monotonic
+                            // progress within a phase, not across remove and install.
+                            if (!estimating && !backwards) percent = -1;
                             break;
                         case 1:
                             perItem = record.GetInteger(3) == 1 ? record.GetInteger(2) : 0;
@@ -137,7 +217,7 @@ namespace NoTFS.Setup
         private void Report()
         {
             if (estimating || backwards || total <= 0 || canceled) return;
-            int value = (int)Math.Min(99, 100 * ticks / total);
+            int value = (int)Math.Max(0, Math.Min(99, 100 * ticks / total));
             value = Math.Max(value, percent);
             if (value == percent && reportedAction == action) return;
             reportedAction = action;
@@ -148,7 +228,8 @@ namespace NoTFS.Setup
 
         public void Shutdown()
         {
-            window.Dispatcher.InvokeAsync(() => window.Complete(success, canceled));
+            if (!stopped.Task.IsCompleted)
+                window.Dispatcher.InvokeAsync(() => window.Complete(success, canceled, newerInstalled));
             thread.Join();
         }
     }

@@ -15,9 +15,15 @@ Finish|Завершение установки|Finishing installation|تکمیل
 Stopping|Отмена установки|Canceling installation|در حال لغو نصب|正在取消安装
 Canceled|Установка отменена|Installation canceled|نصب لغو شد|安装已取消
 Failed|Не удалось установить NoTFS|Could not install NoTFS|نصب NoTFS انجام نشد|无法安装 NoTFS
-Retry|Закройте NoTFS и запустите установщик ещё раз|Close NoTFS and run the installer again|NoTFS را ببندید و نصب را دوباره اجرا کنید|请关闭 NoTFS 并重新运行安装程序
+Retry|Повторить|Retry|تلاش دوباره|重试
+Newer|Уже установлена более новая версия|A newer version is already installed|نسخه جدیدتر از قبل نصب شده است|已安装更新版本
+Confirm|Отменить установку?|Cancel installation?|نصب لغو شود؟|取消安装？
+Continue|Продолжить|Continue|ادامه|继续
+Stop|Отменить установку|Cancel installation|لغو نصب|取消安装
 Done|NoTFS установлен|NoTFS is installed|NoTFS نصب شد|NoTFS 已安装
 Repaired|NoTFS восстановлен|NoTFS repaired|NoTFS تعمیر شد|NoTFS 已修复
-Start|Приложение можно открыть из меню «Пуск»|You can open the app from the Start menu|برنامه را از منوی شروع باز کنید|可从“开始”菜单打开应用
-InUse|Закройте NoTFS перед продолжением установки|Close NoTFS before continuing|برای ادامه، NoTFS را ببندید|请先关闭 NoTFS 再继续
+InUse|Файлы заняты|Files in use|فایل‌ها در حال استفاده‌اند|文件正在使用中
+Tray|В трее откройте меню NoTFS и выберите «Завершить работу».|Open the NoTFS tray menu and choose Quit.|از منوی NoTFS کنار ساعت، «خروج» را انتخاب کنید.|打开 NoTFS 的系统托盘菜单，选择“退出”。
+Other|Закройте указанные программы и нажмите «Повторить».|Close the listed apps and select Retry.|برنامه‌های بالا را ببندید و «تلاش دوباره» را بزنید.|请关闭列出的应用并选择“重试”。
+Unknown|Если NoTFS работает в фоне, завершите его через трей.|If NoTFS is running in the background, quit it from the tray.|اگر NoTFS در پس‌زمینه اجرا می‌شود، از منوی کنار ساعت خارج شوید.|如果 NoTFS 正在后台运行，请从系统托盘退出。
 LaunchError|Не удалось открыть NoTFS|Could not open NoTFS|باز کردن NoTFS ممکن نبود|无法打开 NoTFS

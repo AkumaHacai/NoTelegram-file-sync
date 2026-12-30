@@ -6,6 +6,7 @@ using System.Diagnostics;
 using System.Globalization;
 using System.IO;
 using System.Runtime.InteropServices;
+using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
@@ -24,7 +25,9 @@ namespace NoTFS.Setup
         private bool running;
         private bool finished;
         internal volatile bool CancelRequested;
-        internal string InUse => labels["InUse"];
+        private volatile TaskCompletionSource<bool> question;
+        private bool filesInUse;
+        internal Task<bool> Question => question?.Task;
 
         internal SetupWindow(string version, string arch, bool repair, Action begin)
         {
@@ -86,11 +89,16 @@ namespace NoTFS.Setup
             bool dark = Equals(Registry.GetValue(key, "AppsUseLightTheme", 1), 0);
             int flag = dark ? 1 : 0;
             DwmSetWindowAttribute(new WindowInteropHelper(this).Handle, 20, ref flag, sizeof(int));
-            ApplyPalette(dark);
+            ApplyPalette(dark, SystemParameters.HighContrast);
         }
 
-        private void ApplyPalette(bool dark)
+        private void ApplyPalette(bool dark, bool highContrast)
         {
+            void SetBrush(string name, string color, Brush systemBrush)
+            {
+                Resources[name] = highContrast ? systemBrush :
+                    new SolidColorBrush((Color)ColorConverter.ConvertFromString(color));
+            }
             SetBrush("Page", dark ? "#202020" : "#F3F3F3", SystemColors.WindowBrush);
             SetBrush("Panel", dark ? "#292929" : "#FFFFFF", SystemColors.WindowBrush);
             SetBrush("Ink", dark ? "#FAFAFA" : "#1A1A1A", SystemColors.WindowTextBrush);
@@ -99,17 +107,14 @@ namespace NoTFS.Setup
             SetBrush("Edge", dark ? "#404040" : "#D4D4D4", SystemColors.WindowTextBrush);
             SetBrush("Accent", dark ? "#75CAFF" : "#005FB8", SystemColors.HighlightBrush);
             SetBrush("OnAccent", dark ? "#101010" : "#FFFFFF", SystemColors.HighlightTextBrush);
+            SetBrush("Error", dark ? "#FF99A4" : "#C42B1C", SystemColors.HighlightBrush);
             SetBrush("Green", dark ? "#75DC97" : "#107C41", SystemColors.HighlightBrush);
-        }
-
-        private void SetBrush(string name, string color, Brush highContrast)
-        {
-            Resources[name] = SystemParameters.HighContrast ? highContrast :
-                new SolidColorBrush((Color)ColorConverter.ConvertFromString(color));
         }
 
         private void PrimaryClick(object sender, RoutedEventArgs e)
         {
+            if (question != null) { Answer(true); return; }
+            if (running || Primary.Visibility != Visibility.Visible) return;
             if (finished)
             {
                 var folder = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
@@ -130,10 +135,19 @@ namespace NoTFS.Setup
             running = true;
             Welcome.Visibility = Visibility.Collapsed;
             Status.Visibility = Visibility.Visible;
-            Heading.Text = labels[repair ? "Repairing" : "Title"];
-            CenterSecondary();
+            ShowProgress();
             UpdateProgress(0, "Prepare");
             begin();
+        }
+
+        private void ShowProgress()
+        {
+            Heading.Text = labels[repair ? "Repairing" : "Title"];
+            Owners.Visibility = Visibility.Collapsed;
+            Detail.Text = "";
+            Meter.Visibility = Visibility.Visible;
+            Secondary.Content = labels["Cancel"];
+            CenterSecondary();
         }
 
         private void CenterSecondary()
@@ -152,33 +166,84 @@ namespace NoTFS.Setup
             ActionText.Text = labels[action];
         }
 
-        internal void Complete(bool success, bool canceled)
+        private void ShowActions(string primary)
+        {
+            Grid.SetColumn(Secondary, 2);
+            Grid.SetColumnSpan(Secondary, 1);
+            Secondary.Width = double.NaN;
+            Primary.Content = labels[primary];
+            Primary.Visibility = Visibility.Visible;
+        }
+
+        internal void Complete(bool success, bool canceled, bool newer)
         {
             running = false;
             finished = true;
-            Meter.Visibility = Visibility.Collapsed;
+            question?.TrySetResult(false);
+            question = null;
+            Meter.Visibility = Owners.Visibility = Visibility.Collapsed;
+            Detail.Text = "";
+            Check.Visibility = success ? Visibility.Visible : Visibility.Collapsed;
+            Problem.Visibility = !success && !canceled && !newer ? Visibility.Visible : Visibility.Collapsed;
             Secondary.IsEnabled = true;
             Secondary.Content = labels["Close"];
             if (success)
             {
                 Heading.Text = labels[repair ? "Repaired" : "Done"];
-                Detail.Text = labels["Start"];
-                Check.Visibility = Visibility.Visible;
-                Grid.SetColumn(Secondary, 2);
-                Grid.SetColumnSpan(Secondary, 1);
-                Secondary.Width = double.NaN;
-                Primary.Content = labels["Open"];
-                Primary.Visibility = Visibility.Visible;
+                ShowActions("Open");
             }
             else
             {
-                Heading.Text = labels[canceled ? "Canceled" : "Failed"];
-                Detail.Text = canceled ? "" : labels["Retry"];
+                Heading.Text = labels[newer ? "Newer" : canceled ? "Canceled" : "Failed"];
+                CenterSecondary();
             }
             Secondary.Focus();
         }
 
-        private void CloseClick(object sender, RoutedEventArgs e) => Close();
+        internal Task<bool> AskRetry(string[] names)
+        {
+            if (finished || CancelRequested) return Task.FromResult(false);
+            if (question != null) return question.Task;
+            bool tray = Array.IndexOf(names, "NoTFS") >= 0;
+            Owners.Text = string.Join(", ", names);
+            Owners.Visibility = names.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
+            Detail.Text = labels[tray ? "Tray" : names.Length > 0 ? "Other" : "Unknown"];
+            return Ask(true);
+        }
+
+        private Task<bool> Ask(bool retry)
+        {
+            filesInUse = retry;
+            question = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            Heading.Text = labels[retry ? "InUse" : "Confirm"];
+            Meter.Visibility = Visibility.Collapsed;
+            ShowActions(retry ? "Retry" : "Continue");
+            Secondary.Content = labels[retry ? "Cancel" : "Stop"];
+            Primary.Focus();
+            return question.Task;
+        }
+
+        private void Answer(bool proceed)
+        {
+            var pending = question;
+            if (!proceed) CancelRequested = true;
+            question = null;
+            ShowProgress();
+            if (proceed) Secondary.Focus();
+            else
+            {
+                Secondary.IsEnabled = false;
+                Heading.Text = labels["Stopping"];
+                ActionText.Text = "";
+            }
+            pending.TrySetResult(proceed);
+        }
+
+        private void CloseClick(object sender, RoutedEventArgs e)
+        {
+            if (sender == Secondary && question != null) Answer(false);
+            else Close();
+        }
 
         protected override void OnPreviewKeyDown(KeyEventArgs e)
         {
@@ -195,10 +260,11 @@ namespace NoTFS.Setup
             if (running)
             {
                 e.Cancel = true;
-                CancelRequested = true;
-                Secondary.IsEnabled = false;
-                Heading.Text = labels["Stopping"];
-                ActionText.Text = "";
+                if (!CancelRequested)
+                {
+                    if (question == null) Ask(false);
+                    else Answer(!filesInUse);
+                }
             }
             base.OnClosing(e);
         }

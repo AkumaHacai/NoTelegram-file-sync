@@ -3,7 +3,8 @@
 # Render the real WPF controls off screen. Never open an MSI or change the Windows theme.
 param(
     [ValidateSet('x64','arm64')][string]$Arch='x64',
-    [string]$Screenshots
+    [string]$Screenshots,
+    [ValidateSet(96,144,192)][int]$Dpi=96
 )
 $ErrorActionPreference='Stop'
 if ($PSVersionTable.PSEdition -ne 'Desktop' -or [Threading.Thread]::CurrentThread.ApartmentState -ne 'STA') {
@@ -34,13 +35,26 @@ function Test-Layout([string]$state) {
         if ($window.FindName('Bar').Value -ne 64 -or $window.FindName('Percent').Text -ne '64 %' -or
             $primary.Visibility -ne 'Collapsed' -or $secondary.ActualWidth -ne 222) { throw 'Progress layout' }
     }
-    if ($state -in 'done','failed','canceled') {
+    if ($state -in 'busy','confirm') {
+        if ($primary.Visibility -ne 'Visible' -or $secondary.Visibility -ne 'Visible' -or
+            ($window.FindName('Owners').Visibility -eq 'Visible') -ne ($state -eq 'busy') -or
+            $window.FindName('Meter').Visibility -ne 'Collapsed') { throw 'Invalid installer question' }
+    }
+    if ($state -in 'done','failed','canceled','newer') {
         if ($window.FindName('Meter').Visibility -ne 'Collapsed' -or
             ($primary.Visibility -eq 'Visible') -ne ($state -eq 'done') -or
-            ($window.FindName('Check').Visibility -eq 'Visible') -ne ($state -eq 'done')) { throw 'Invalid final controls' }
+            ($window.FindName('Check').Visibility -eq 'Visible') -ne ($state -eq 'done') -or
+            ($window.FindName('Problem').Visibility -eq 'Visible') -ne ($state -eq 'failed') -or
+            $window.FindName('Detail').Text) { throw 'Invalid final controls' }
+    }
+    if ($state -ne 'start' -and ($heading.DesiredSize.Width -ge 508 -or
+        $status.ActualHeight -gt 258)) { throw "Status clipped: $language $state" }
+    if (!$primary.FocusVisualStyle -or !$secondary.FocusVisualStyle) { throw 'Missing keyboard focus outline' }
+    if ($theme -eq 'contrast' -and $primary.Background -ne [Windows.SystemColors]::HighlightBrush) {
+        throw 'High contrast must use system colors'
     }
     if (!$Screenshots) { return }
-    $bitmap=[Windows.Media.Imaging.RenderTargetBitmap]::new(508,369,96,96,[Windows.Media.PixelFormats]::Pbgra32)
+    $bitmap=[Windows.Media.Imaging.RenderTargetBitmap]::new([math]::Ceiling(508*$Dpi/96),[math]::Ceiling(369*$Dpi/96),$Dpi,$Dpi,[Windows.Media.PixelFormats]::Pbgra32)
     $bitmap.Render($root)
     $encoder=[Windows.Media.Imaging.PngBitmapEncoder]::new()
     $encoder.Frames.Add([Windows.Media.Imaging.BitmapFrame]::Create($bitmap))
@@ -55,20 +69,35 @@ $previous=[Threading.Thread]::CurrentThread.CurrentUICulture
 try {
     foreach ($language in 'ru','en','zh-Hans','fa') {
         [Threading.Thread]::CurrentThread.CurrentUICulture=[Globalization.CultureInfo]::GetCultureInfo($language)
-        foreach ($theme in 'light','dark') {
+        foreach ($theme in 'light','dark','contrast') {
             $window=$type.GetConstructors($flags)[0].Invoke(@($version,$Arch,$false,[Action]{}))
             try {
-                $type.GetMethod('ApplyPalette',$flags).Invoke($window,@(($theme -eq 'dark')))
+                $type.GetMethod('ApplyPalette',$flags).Invoke($window,@(($theme -eq 'dark'),($theme -eq 'contrast')))
                 Test-Layout start
                 $type.GetMethod('PrimaryClick',$flags).Invoke($window,@($null,$null))
                 $type.GetMethod('UpdateProgress',$flags).Invoke($window,@(64,'Copy'))
                 Test-Layout progress
-                foreach ($outcome in 'failed','canceled','done') {
-                    $type.GetMethod('Complete',$flags).Invoke($window,@(($outcome -eq 'done'),($outcome -eq 'canceled')))
+                $answer=$type.GetMethod('AskRetry',$flags).Invoke($window,@(,[string[]]@('NoTFS')))
+                Test-Layout busy
+                $type.GetMethod('PrimaryClick',$flags).Invoke($window,@($null,$null))
+                if (!$answer.IsCompleted -or !$answer.Result) { throw 'Busy retry did not resume' }
+                $window.Close()
+                Test-Layout confirm
+                $window.Close()
+                Test-Layout progress
+                foreach ($outcome in 'failed','newer','canceled','done') {
+                    $type.GetMethod('Complete',$flags).Invoke($window,@(($outcome -eq 'done'),($outcome -eq 'canceled'),($outcome -eq 'newer')))
                     Test-Layout $outcome
                 }
             } finally { $window.Close() }
         }
     }
 } finally { [Threading.Thread]::CurrentThread.CurrentUICulture=$previous }
-'PASS 4 languages, 2 palettes, 5 setup states'
+'PASS 4 languages, 3 palettes, 8 setup states'
+
+$bin=Split-Path $assembly.Location
+$dtf=[Reflection.Assembly]::LoadFrom("$bin/WixToolset.Dtf.WindowsInstaller.dll")
+Add-Type -Path "$PSScriptRoot/../setup-tests/SetupMessages.cs" -ReferencedAssemblies @(
+    $assembly.Location, $dtf.Location, 'WindowsBase', 'PresentationCore', 'PresentationFramework', 'System.Xaml')
+[SetupMessages]::Run($Arch)
+'PASS DTF progress resets, product identity, file owners, cancel, busy STA and shutdown'
