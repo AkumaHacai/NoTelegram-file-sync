@@ -3,7 +3,7 @@
 using namespace System.Windows.Automation
 param(
     [Parameter(Mandatory)][string]$Package,
-    [Parameter(Mandatory)][ValidateSet('WelcomeCancel','CopyCancel','Install','InUse','Repair','Newer','Open')][string]$Scenario
+    [Parameter(Mandatory)][ValidateSet('WelcomeCancel','CopyCancel','Install','BusyCancel','InUse','Repair','Newer','Open')][string]$Scenario
 )
 $ErrorActionPreference='Stop'
 if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or $env:GITHUB_ACTIONS -ne 'true' -or !$env:NOTFS_QA) {
@@ -59,24 +59,71 @@ function Wait-NoTFSFileCopy {
         $deadline=[DateTime]::UtcNow.AddMinutes(4)
         do {
             $tail+=$reader.ReadToEnd()
-            if ($tail.Contains('Executing op: FileCopy(')) { Write-Host 'Observed execution of FileCopy'; return }
+            if ($tail.Contains('Executing op: FileCopy(')) {
+                $phase=(Find-NoTFSItem $wizard 'ActionText').Current.Name
+                $percent=(Find-NoTFSItem $wizard 'Percent').Current.Name
+                Write-Host "Observed execution of FileCopy, UI $phase $percent"
+                return
+            }
             if ($tail.Length -gt 100) { $tail=$tail.Substring($tail.Length-100) }
             Start-Sleep -Milliseconds 10
         } while (!$client.HasExited -and [DateTime]::UtcNow -lt $deadline)
         throw 'Install did not reach actual file copying'
     } finally { $reader.Dispose() }
 }
+function Open-NoTFSNotification {
+    # Only use pointer input over the installed test icon in Explorer's own
+    # notification area on this disposable VM. Never click arbitrary coordinates.
+    $shell=$root.FindFirst([TreeScope]::Children,[PropertyCondition]::new(
+        [AutomationElement]::ClassNameProperty,'Shell_TrayWnd'))
+    if (!$shell -or (Get-Process -Id $shell.Current.ProcessId).Name -ne 'explorer') { return $false }
+    $ownerId=$shell.Current.ProcessId
+    $buttons=[PropertyCondition]::new([AutomationElement]::ControlTypeProperty,[ControlType]::Button)
+    foreach ($container in 'Shell_TrayWnd','NotifyIconOverflowWindow') {
+        $chevron=$null
+        foreach ($item in $shell.FindAll([TreeScope]::Descendants,$buttons)) {
+            if ($item.Current.ProcessId -ne $ownerId -or $item.Current.IsOffscreen) { continue }
+            if ($item.Current.Name -eq 'Show hidden icons') { $chevron=$item; continue }
+            if ($item.Current.Name -notmatch '^NoTFS(?:\s|$)') { continue }
+            $point=[Windows.Point]::new(0,0)
+            if (!$item.TryGetClickablePoint([ref]$point) -or
+                ![NoTFSFixture.Tray]::SetCursorPos([int]$point.X,[int]$point.Y)) { continue }
+            $target=[AutomationElement]::FromPoint($point)
+            if ($target.Current.ProcessId -ne $ownerId -or $target.Current.Name -notmatch '^NoTFS(?:\s|$)') { continue }
+            [NoTFSFixture.Tray]::mouse_event(8,0,0,0,0)
+            [NoTFSFixture.Tray]::mouse_event(16,0,0,0,0)
+            Write-Host "Right-click on NoTFS in $container"
+            return $true
+        }
+        if (!$chevron -or $container -ne 'Shell_TrayWnd') { break }
+        $invoke=$null
+        if (!$chevron.TryGetCurrentPattern([InvokePattern]::Pattern,[ref]$invoke)) { break }
+        $invoke.Invoke()
+        Start-Sleep -Milliseconds 500
+        $shell=$root.FindFirst([TreeScope]::Children,[PropertyCondition]::new(
+            [AutomationElement]::ClassNameProperty,'NotifyIconOverflowWindow'))
+        if (!$shell -or $shell.Current.ProcessId -ne $ownerId) { break }
+    }
+    return $false
+}
 function Stop-NoTFSFixture {
     if (!$tray) {
         if (!$holder.CloseMainWindow()) { throw 'No foreground fixture window' }
     } else {
-        # Dispatch the notification icon's right-button release to our own test
-        # window, then invoke the visible Quit action via UI Automation.
+        # Some hosted shells accept NIM_ADD without exposing an interactive
+        # taskbar. Distinguish an Explorer click from a callback-only check.
         Add-Type -Namespace NoTFSFixture -Name Tray -MemberDefinition @'
+[System.Runtime.InteropServices.DllImport("user32.dll")]
+public static extern bool SetCursorPos(int x, int y);
+[System.Runtime.InteropServices.DllImport("user32.dll")]
+public static extern void mouse_event(uint flags,uint x,uint y,uint data,System.UIntPtr info);
 [System.Runtime.InteropServices.DllImport("user32.dll")]
 public static extern bool PostMessageW(System.IntPtr hwnd,uint msg,System.UIntPtr id,System.IntPtr action);
 '@
-        if (![NoTFSFixture.Tray]::PostMessageW($handle,0x805b,1,0x205)) { throw 'Tray callback was not delivered' }
+        if (!(Open-NoTFSNotification)) {
+            Write-Host 'No clickable Explorer icon exposed, testing right-button callback directly'
+            if (![NoTFSFixture.Tray]::PostMessageW($handle,0x805b,1,0x205)) { throw 'Tray callback was not delivered' }
+        }
         $quit=Wait-NoTFSControl {
             $owned=$root.FindAll([TreeScope]::Children,[PropertyCondition]::new(
                 [AutomationElement]::ProcessIdProperty,$holder.Id))
@@ -93,12 +140,12 @@ public static extern bool PostMessageW(System.IntPtr hwnd,uint msg,System.UIntPt
 $client=$holder=$wizard=$null
 $tray=$Scenario -eq 'InUse' -and $env:INITIAL_TRAY -eq '0'
 $log=Join-Path $env:NOTFS_QA "full-$Scenario.log"
-$expected=switch ($Scenario) { 'CopyCancel' {1602} 'WelcomeCancel' {1602} 'Newer' {1603} default {0} }
+$expected=switch ($Scenario) { 'CopyCancel' {1602} 'BusyCancel' {1602} 'WelcomeCancel' {1602} 'Newer' {1603} default {0} }
 try {
-    if ($Scenario -in 'InUse','Open' -and (Get-Process TfsDesktop -ErrorAction SilentlyContinue)) {
+    if ($Scenario -in 'InUse','BusyCancel','Open' -and (Get-Process TfsDesktop -ErrorAction SilentlyContinue)) {
         throw 'Unexpected NoTFS instance before UI launch'
     }
-    if ($Scenario -eq 'InUse') {
+    if ($Scenario -in 'InUse','BusyCancel') {
         if ($tray) {
             $settings=[Microsoft.Win32.Registry]::CurrentUser.CreateSubKey('Software\NoTFS')
             if ($null -ne $settings.GetValue('Background')) { throw 'Unexpected background setting' }
@@ -136,16 +183,20 @@ try {
             $null=Get-NoTFSControl 'Heading' 'Confirm'
             Invoke-NoTFSButton (Get-NoTFSControl 'Secondary' 'Stop')
         }
-        if ($Scenario -eq 'InUse') {
+        if ($Scenario -in 'InUse','BusyCancel') {
             $null=Get-NoTFSControl 'Heading' 'InUse'
             $names=Get-NoTFSControl 'Owners' ''
             if ($names.Current.Name -notmatch 'NoTFS' -or (Get-NoTFSControl 'Detail' '').Current.Name -notin $labels.Tray) {
                 throw 'No tray exit guidance for the installed application'
             }
-            Stop-NoTFSFixture
-            Invoke-NoTFSButton (Get-NoTFSControl 'Primary' 'Retry')
+            if ($Scenario -eq 'BusyCancel') {
+                Invoke-NoTFSButton (Get-NoTFSControl 'Secondary' 'Cancel')
+            } else {
+                Stop-NoTFSFixture
+                Invoke-NoTFSButton (Get-NoTFSControl 'Primary' 'Retry')
+            }
         }
-        $final=switch ($Scenario) { 'CopyCancel' {'Canceled'} 'Newer' {'Newer'} 'Repair' {'Repaired'} default {'Done'} }
+        $final=switch ($Scenario) { 'CopyCancel' {'Canceled'} 'BusyCancel' {'Canceled'} 'Newer' {'Newer'} 'Repair' {'Repaired'} default {'Done'} }
         $null=Get-NoTFSControl 'Heading' $final
         if ($Scenario -eq 'Open') { Invoke-NoTFSButton (Get-NoTFSControl 'Primary' 'Open') }
         else { Invoke-NoTFSButton (Get-NoTFSControl 'Secondary' 'Close') }
@@ -157,6 +208,12 @@ try {
         throw 'Windows Installer rejected the embedded UI level'
     }
     $client=$null
+    if ($Scenario -eq 'BusyCancel') {
+        if ($holder.HasExited -or (Select-String -Quiet -SimpleMatch 'Doing action: InstallInitialize' -LiteralPath $log)) {
+            throw 'The busy upgrade touched the client or entered the transaction'
+        }
+        Stop-NoTFSFixture
+    }
     if ($Scenario -eq 'Open') {
         $app=Wait-NoTFSApp
         if (!$app.CloseMainWindow() -or !$app.WaitForExit(20000) -or $app.ExitCode) { throw 'Failed to close launched client' }

@@ -71,6 +71,26 @@ jobs:
               $policy = Get-ItemProperty -LiteralPath "$hive\Software\Microsoft\Windows\CurrentVersion\Policies\Explorer" -ErrorAction SilentlyContinue
               Write-Host "Native tray policy $hive hidden=$($policy.NoTrayItemsDisplay -eq 1)"
             }
+            # A tray window can be present without an interactive Explorer
+            # surface. Record only counts and system status, never window titles.
+            Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes
+            Add-Type -Namespace NoTFSFixture -Name Desktop -MemberDefinition @'
+          [System.Runtime.InteropServices.DllImport("shell32.dll")]
+          public static extern int SHQueryUserNotificationState(out int state);
+          [System.Runtime.InteropServices.DllImport("user32.dll", CharSet=System.Runtime.InteropServices.CharSet.Unicode)]
+          public static extern System.IntPtr FindWindow(string cls, System.IntPtr title);
+          '@
+            $state = 0
+            $hr = [NoTFSFixture.Desktop]::SHQueryUserNotificationState([ref]$state)
+            $bar = [NoTFSFixture.Desktop]::FindWindow('Shell_TrayWnd', [IntPtr]::Zero)
+            if ($bar -ne [IntPtr]::Zero) {
+              $surface = [Windows.Automation.AutomationElement]::FromHandle($bar)
+              try {
+                $elements = $surface.FindAll([Windows.Automation.TreeScope]::Descendants, [Windows.Automation.Condition]::TrueCondition)
+                $buttons = @($elements | Where-Object { $_.Current.ClassName -like '*SystemTray*' }).Count
+                Write-Host "Explorer elements=$($elements.Count), system tray controls=$buttons, notification state=$state, result=$hr"
+              } catch [Windows.Automation.ElementNotAvailableException] { Write-Host 'Explorer is still loading' }
+            }
           }
           exit 0
       - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
@@ -133,11 +153,16 @@ jobs:
           }
           $releases = gh release list --repo "$env:GITHUB_REPOSITORY" --exclude-drafts --json tagName,isPrerelease | ConvertFrom-Json
           if ($LASTEXITCODE) { throw 'Cannot list releases' }
-          $older = ($releases | Where-Object { !$_.isPrerelease }).tagName | Where-Object { $_ -cmatch '^v[0-9]+\.[0-9]+\.[0-9]+$' -and [version]$_.Substring(1) -lt [version]$version } |
-            Sort-Object { [version]$_.Substring(1) } -Descending | Select-Object -First 1
+          $stable = @(($releases | Where-Object { !$_.isPrerelease }).tagName | Where-Object { $_ -cmatch '^v[0-9]+\.[0-9]+\.[0-9]+$' -and [version]$_.Substring(1) -lt [version]$version } |
+            Sort-Object { [version]$_.Substring(1) } -Descending)
+          $older = $stable | Select-Object -First 1
           if ($older) { Save-NoTFSRelease $older previous }
           if (!$env:TAG) {
             if (!$older) { throw 'No previous stable release found' }
+            if ($stable.Count -gt 1 -and [version]$stable[1].Substring(1) -ge [version]'0.7.3') {
+              Save-NoTFSRelease $stable[1] earlier
+              "EARLIER_TAG=$($stable[1])" >> $env:GITHUB_ENV
+            }
             . ./tools/msi-version.ps1
             $candidate = [version](Get-NoTFSMsiVersion $version $project.VersionSuffix)
             # Consecutive patches may have no preview. Keep checking upgrades
@@ -214,6 +239,19 @@ jobs:
             }
             Write-Host "PASS all $($expected.Count) expected files match SHA256 on $env:ARCH"
           }
+          function Test-NoTFSRollback([string]$from, [string]$profilePath) {
+            $original = Get-NoTFSProductCode
+            $prior = Get-NoTFSChecksums $app
+            $profile = Get-NoTFSChecksums $profilePath
+            ./tools/setup-tests/Test-MsiWindow.ps1 -Package $msi -Scenario CopyCancel
+            if ((Get-NoTFSProductCode) -ne $original -or !(Test-Path "$([Environment]::GetFolderPath('Programs'))\NoTFS.lnk")) {
+              throw 'Rollback did not restore the registration and shortcut'
+            }
+            Confirm-NoTFSPayload $app $prior
+            Confirm-NoTFSPayload $profilePath $profile
+            Test-NoTFSStartup $app
+            Write-Host "PASS rollback to working $from, one registration, profile intact"
+          }
           function Confirm-NoTFSApp([string]$folder) {
             if (!$env:TAG -and $folder -eq $app) {
               $null = Get-NoTFSProductCode
@@ -255,21 +293,10 @@ jobs:
               if ($LASTEXITCODE) { throw 'Could not write the synthetic previous-version profile' }
               dotnet run --project desktop/tests/AdapterSmoke.csproj -c Release --no-build -- --explorer-installed upgrade-start
               if ($LASTEXITCODE) { throw 'Could not prepare the pre-upgrade Explorer fixture' }
-            }
-            if ($testUpgrade) {
               $original = Get-NoTFSProductCode
-              $prior = Get-NoTFSChecksums $app
-              $profile = Get-NoTFSChecksums $store
               ./tools/setup-tests/Test-MsiWindow.ps1 -Package $msi -Scenario WelcomeCancel
               if ((Get-NoTFSProductCode) -ne $original) { throw 'Welcome cancel changed registration' }
-              ./tools/setup-tests/Test-MsiWindow.ps1 -Package $msi -Scenario CopyCancel
-              if ((Get-NoTFSProductCode) -ne $original -or !(Test-Path "$([Environment]::GetFolderPath('Programs'))\NoTFS.lnk")) {
-                throw 'Rollback did not restore the registration and shortcut'
-              }
-              Confirm-NoTFSPayload $app $prior
-              Confirm-NoTFSPayload $store $profile
-              Test-NoTFSStartup $app
-              Write-Host "PASS rollback to working $oldVersion, one registration, profile intact"
+              Test-NoTFSRollback $oldVersion $store
               ./tools/setup-tests/Test-MsiWindow.ps1 -Package $msi -Scenario Install
               if ((Get-NoTFSProductCode) -eq $original) { throw 'Full UI did not replace previous product' }
             } else { Invoke-NoTFSInstaller i $msi '/passive' }
@@ -334,11 +361,26 @@ jobs:
               ./tools/setup-tests/Test-MsiWindow.ps1 -Package $msi -Scenario Repair
               Confirm-NoTFSPayload $app $payload
             } finally { Invoke-NoTFSInstaller x }
+            if ($env:EARLIER_TAG) {
+              Invoke-NoTFSInstaller i (Get-Item earlier/*.msi).FullName
+              $before = Get-NoTFSProductCode
+              $source = (Get-Item "$app\TfsDesktop.dll").VersionInfo.ProductVersion.Split('+')[0]
+              if ("v$source" -cne $env:EARLIER_TAG) { throw 'Unexpected earlier release' }
+              Test-NoTFSRollback $source (Join-Path $env:LOCALAPPDATA 'TFS-Desktop')
+              ./tools/setup-tests/Test-MsiWindow.ps1 -Package $msi -Scenario Open
+              try {
+                if ((Get-NoTFSProductCode) -eq $before) { throw 'Earlier registration was not replaced' }
+                Confirm-NoTFSPayload $app $payload
+                Write-Host "PASS interactive $source upgrade and Open on $env:ARCH"
+              } finally { Invoke-NoTFSInstaller x }
+            }
             Invoke-NoTFSInstaller i (Get-Item target/same-test.msi).FullName
             $same = Get-NoTFSProductCode
             if ((Get-FileHash "$app/THIRD_PARTY_NOTICES.md").Hash -eq $payload['THIRD_PARTY_NOTICES.md']) {
               throw 'Same-version fixture did not contain alternate payload'
             }
+            ./tools/setup-tests/Test-MsiWindow.ps1 -Package $msi -Scenario BusyCancel
+            if ((Get-NoTFSProductCode) -ne $same) { throw 'Cancel while in use changed the product' }
             ./tools/setup-tests/Test-MsiWindow.ps1 -Package $msi -Scenario InUse
             try {
               if ((Get-NoTFSProductCode) -eq $same) { throw 'Same-version product was not replaced' }

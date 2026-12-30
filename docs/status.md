@@ -6,9 +6,9 @@
 
 ## 0.9.5-pre.1 tray and setup
 
-The [installer checks](../.github/workflows/installer.yml) exercise both architectures on disposable Windows runners. The [full UI test](../tools/setup-tests/Test-MsiWindow.ps1) drives the MSI with Windows UI Automation. It waits for a real file copy during an upgrade, cancels and checks that the original client still starts. It also checks a second build with the same MSI version, repair, files in use and downgrade refusal. Silent and passive installs are separate cases.
+The [installer checks](../.github/workflows/installer.yml) exercise both architectures on disposable Windows runners. The [full UI test](../tools/setup-tests/Test-MsiWindow.ps1) drives the MSI with Windows UI Automation. It waits for a real file copy during upgrades from 0.9.3 and 0.9.4, cancels and checks that the original client still starts. It also checks a second build with the same MSI version, repair, files in use and downgrade refusal. Canceling at the busy prompt must leave the running application alone. Silent and passive installs are separate cases.
 
-The [tray tests](../desktop/TrayMenuChecks.cs) use the actual WinUI window and the Win32 fallback menu. The [native probe](../tools/tray-probe.cpp) tries a stock Windows icon before installation. If the system rejects both icons, testing the menu alone cannot establish that the notification area works. See the [preview release](https://github.com/AkumaHacai/NoTelegram-file-sync/releases/tag/v0.9.5-pre.1) for results by architecture.
+The [tray tests](../desktop/TrayMenuChecks.cs) use the actual WinUI window and the Win32 fallback menu. The [native probe](../tools/tray-probe.cpp) tries a stock Windows icon before installation. If the system rejects both icons, testing the menu alone cannot establish that the notification area works. When Windows registers the icon, the test log distinguishes a right click in Explorer from a simulated callback. See the [preview release](https://github.com/AkumaHacai/NoTelegram-file-sync/releases/tag/v0.9.5-pre.1) for results by architecture.
 
 ## 0.9.4 window resizing
 
