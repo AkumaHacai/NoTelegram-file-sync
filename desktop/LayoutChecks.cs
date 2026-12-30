@@ -1020,6 +1020,21 @@ public sealed partial class MainWindow
         App.Record("Offline save dispatch, pinned selection, removal guard, transfer contention and stop ready");
     }
 
+    // Give each offline operation its own deadline. A previous DPAPI write or
+    // restart must not consume the next job's timeout. The process watchdog
+    // still bounds the complete startup check.
+    private async Task DrainOfflineSync(long? chat=null,[System.Runtime.CompilerServices.CallerLineNumber] int line=0)
+    {
+        bool Active()=>chat is long id ? _syncJobs.GetValueOrDefault(id) is {Active:true} : _transfers.Active;
+        if(!Active()) return;
+        var done=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        void Changed() { if(!Active()) done.TrySetResult(); }
+        _transfers.Changed+=Changed;
+        try { await done.Task.WaitAsync(TimeSpan.FromSeconds(10)); }
+        catch(TimeoutException ex) { throw new TimeoutException($"Offline sync still active at LayoutChecks.cs line {line}",ex); }
+        finally { _transfers.Changed-=Changed; }
+    }
+
     private async Task CheckScheduledLimit(Target target,string path)
     {
         var storage=Directory.CreateTempSubdirectory("NoTFS-timed-limit-");
@@ -1030,11 +1045,6 @@ public sealed partial class MainWindow
         const string known="""{"ok":true,"state":"known"}""";
         const string success="""{"ok":true,"uploaded":1,"downloaded":0,"conflicts":0,"skipped":0}""";
         using var wire=new StringWriter();
-        using var timeout=new CancellationTokenSource(TimeSpan.FromSeconds(10));
-        async Task Drain()
-        {
-            while(_transfers.Active) await Task.Delay(10,timeout.Token);
-        }
         try
         {
             _client?.Dispose();
@@ -1045,16 +1055,16 @@ public sealed partial class MainWindow
             _history=new JobHistory(storage.FullName,"offline");
             await _history.Load();
             CheckSchedules(DispatcherQueue.CreateTimer(),this);
-            await Drain();
+            await DrainOfflineSync();
             var failed=_history.Items.Single();
             if(failed.Reason!=JobReason.Throttled || failed.RetryAt-failed.Finished!=TimeSpan.FromMinutes(15))
                 throw new InvalidDataException("A limited access check lost its retry time");
             await Recheck();
-            await Drain();
+            await DrainOfflineSync();
             _history=new JobHistory(storage.FullName,"offline");
             await _history.Load();
             await Recheck();
-            await Drain();
+            await DrainOfflineSync();
             int Checks()=>wire.ToString().Split("\"op\":\"checktarget\"").Length-1;
             if(Checks()!=1 || _syncRules[id]!=rule || _history.Items.Count!=1)
                 throw new InvalidDataException($"Scheduled access before the retry deadline: {Checks()} checks");
@@ -1063,9 +1073,9 @@ public sealed partial class MainWindow
                 .Save([failed with {Reason=JobReason.Offline,RetryAt=DateTimeOffset.UtcNow.AddSeconds(-1)}]);
             await _history.Load();
             await Recheck();
-            await Drain();
+            await DrainOfflineSync();
             await Recheck();
-            await Drain();
+            await DrainOfflineSync();
             if(Checks()!=2 || _history.Items[0].Status!=JobStatus.Completed || _syncRules[id].DueAt<=DateTimeOffset.UtcNow)
                 throw new InvalidDataException("The deferred slot must run exactly once after the deadline");
             App.Record("Offline scheduled sync honors the rate limit through wake and restart");
@@ -1092,7 +1102,6 @@ public sealed partial class MainWindow
         var binding=Binding(new(target,path,plain))??throw new InvalidDataException("No saved binding");
         const string known="""{"ok":true,"state":"known"}""";
         const string success="""{"ok":true,"uploaded":1,"downloaded":0,"conflicts":0,"skipped":0}""";
-        using var limit=new CancellationTokenSource(TimeSpan.FromSeconds(30));
         using var wire=new StringWriter();
         int Requests()=>wire.ToString().Count(c=>c=='\n');
         async Task Reopen()
@@ -1118,7 +1127,7 @@ public sealed partial class MainWindow
             var watch=_watches[id]=new(target,path);
             watch.Changes.Record("report.txt",tick);
             DispatchChanges(tick+FolderChanges.MaxWaitMs,DateTimeOffset.UtcNow);
-            while(_syncJobs.GetValueOrDefault(id) is {Active:true}) await Task.Delay(10,limit.Token);
+            await DrainOfflineSync(id);
             StopWatches();
         }
         async Task Refused(string step)
@@ -1174,7 +1183,7 @@ public sealed partial class MainWindow
                 throw new InvalidDataException("The pause was not saved after the lock ended");
             // One approval is enough, also after a restart.
             await FinishMassReview(new(target,path,_syncRules[id]),binding,ContentDialogResult.Primary);
-            while(_syncJobs[id].Active) await Task.Delay(10,limit.Token);
+            await DrainOfflineSync(id);
             await Reopen();
             await RestoreScheduledFolder(_syncRules[id]);
             await Edit();
@@ -1202,13 +1211,12 @@ public sealed partial class MainWindow
         var comparison=_comparisonFolder;
         const string known="""{"ok":true,"state":"known"}""";
         const string success="""{"ok":true,"uploaded":2,"downloaded":0,"conflicts":0,"skipped":0}""";
-        using var limit=new CancellationTokenSource(TimeSpan.FromSeconds(10));
         long tick=Environment.TickCount64;
         async Task Dispatch()
         {
             tick=Math.Max(tick,Environment.TickCount64)+FolderChanges.MaxWaitMs;
             DispatchChanges(tick,DateTimeOffset.UtcNow);
-            while(_syncJobs.GetValueOrDefault(id) is {Active:true}) await Task.Delay(10,limit.Token);
+            await DrainOfflineSync(id);
         }
         try
         {
@@ -1337,7 +1345,7 @@ public sealed partial class MainWindow
             _destination=active;
             Status.IsOpen=false;
             await FinishMassReview(item,binding,ContentDialogResult.Primary);
-            while(_syncJobs[id].Active) await Task.Delay(10,limit.Token);
+            await DrainOfflineSync(id);
             var sent=paused.ToString().Split('\n',StringSplitOptions.RemoveEmptyEntries);
             using var confirmed=System.Text.Json.JsonDocument.Parse(sent[^1]);
             if(sent.Length!=4 || !confirmed.RootElement.GetProperty("repair").GetBoolean() ||
@@ -1375,7 +1383,7 @@ public sealed partial class MainWindow
             await RestoreScheduledFolder(_syncRules[id]);
             if(!MassPaused(id)) throw new InvalidDataException("History-only pause ignored");
             await FinishMassReview(new(target,watch.Root,_syncRules[id]),binding,ContentDialogResult.Primary);
-            while(_syncJobs[id].Active) await Task.Delay(10,limit.Token);
+            await DrainOfflineSync(id);
             DisconnectSync(id);
             _history=oldHistory;
             _destination=target;
