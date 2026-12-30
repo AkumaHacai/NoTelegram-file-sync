@@ -101,3 +101,4 @@ Add-Type -Path "$PSScriptRoot/../setup-tests/SetupMessages.cs" -ReferencedAssemb
     $assembly.Location, $dtf.Location, 'WindowsBase', 'PresentationCore', 'PresentationFramework', 'System.Xaml')
 [SetupMessages]::Run($Arch)
 'PASS DTF progress resets, product identity, file owners, cancel, busy STA and shutdown'
+'PASS InstallEnd after cancel request shows the actual failure, cancellation or success'

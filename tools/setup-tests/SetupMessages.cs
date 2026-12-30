@@ -64,7 +64,7 @@ public static class SetupMessages
         return ((TextBlock)window.FindName(name)).Text;
     }
 
-    static void TestFlow(string arch, bool repair)
+    static void TestFlow(string arch, bool repair, int result, string heading)
     {
         var ui = new EmbeddedUI();
         int begins = 0;
@@ -143,9 +143,14 @@ public static class SetupMessages
         Click(window, "Secondary");
         Check(cancel.Wait(5000) && cancel.Result == MessageResult.Cancel, "cancel ignored");
         Check(Send(ui, InstallMessage.ActionData, "ignored") == MessageResult.None, "cancel sent twice");
-        Send(ui, InstallMessage.InstallEnd, "NoTFS", Product.ToLowerInvariant(), repair ? 2 : 1);
-        Check((bool)Field(ui, "success") != repair, "wrong final product result");
-        window.GetType().GetMethod("Complete", Hidden).Invoke(window, new object[] { !repair, repair, false });
+        Send(ui, InstallMessage.InstallEnd, "NoTFS", Guid.NewGuid().ToString("B"), 1);
+        Check((bool)Field(ui, "canceled") && !(bool)Field(ui, "success"), "foreign result changed cancellation");
+        Send(ui, InstallMessage.InstallEnd, "NoTFS", Product.ToLowerInvariant(), result);
+        bool success = (bool)Field(ui, "success"), canceled = (bool)Field(ui, "canceled");
+        window.GetType().GetMethod("Complete", Hidden).Invoke(window, new object[] { success, canceled, false });
+        Check(Text(window, "Heading") == heading, "InstallEnd " + result + " showed: " + Text(window, "Heading"));
+        Check(success == (result == 1) && canceled == (result == 2), "wrong final product result");
+        Check((((UIElement)window.FindName("Problem")).Visibility == Visibility.Visible) == (result == 3), "wrong failure icon");
         window.Close();
 
         // Simulate an STA that exits after dispatch, before it processes the request.
@@ -165,8 +170,9 @@ public static class SetupMessages
                 var level = (InstallUIOptions)value;
                 Check(!new EmbeddedUI().Initialize(null, null, ref level) && (int)level == value, "unexpected UI");
             }
-            TestFlow(arch, false);
-            TestFlow(arch, true);
+            TestFlow(arch, false, 3, "Could not install NoTFS");
+            TestFlow(arch, true, 2, "Installation canceled");
+            TestFlow(arch, false, 1, "NoTFS is installed");
         }
         finally { Thread.CurrentThread.CurrentUICulture = culture; }
     }
