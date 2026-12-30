@@ -28,6 +28,32 @@ if ($env:ARCH -eq 'arm64') {
     }
 }
 $proof=New-Item -ItemType Directory -Force -Path proof
+function Close-TestStart {
+    # A new Windows 11 account may still be showing the initial Start menu.
+    # Only dismiss that shell surface on our hosted test desktop.
+    $front=[TestDesktop.Shell]::GetForegroundWindow()
+    $active=[uint32]0
+    $null=[TestDesktop.Shell]::GetWindowThreadProcessId($front,[ref]$active)
+    if ($active) {Write-Host "Foreground process=$((Get-Process -Id $active -ErrorAction SilentlyContinue).Name)"}
+    foreach ($start in Get-Process -Name StartMenuExperienceHost -ErrorAction SilentlyContinue) {
+        $family=[Text.StringBuilder]::new(128)
+        $len=[uint32]$family.Capacity
+        if ($start.SessionId -ne (Get-Process -Id $PID).SessionId -or
+            [TestDesktop.Shell]::GetPackageFamilyName($start.Handle,[ref]$len,$family) -ne 0 -or
+            $family.ToString() -cne 'Microsoft.Windows.StartMenuExperienceHost_cw5n1h2txyewy') {continue}
+        if ($active -eq $start.Id -and [TestDesktop.Shell]::GetForegroundWindow() -eq $front) {
+            [TestDesktop.Shell]::keybd_event(27,0,0,0)
+            [TestDesktop.Shell]::keybd_event(27,0,2,0)
+            Start-Sleep -Milliseconds 800
+        }
+        $start.Refresh()
+        if ($start.MainWindowHandle -ne 0) {
+            Write-Host 'Hiding first Start menu on hosted Windows'
+            [void][TestDesktop.Shell]::ShowWindowAsync($start.MainWindowHandle,0)
+            Start-Sleep -Milliseconds 500
+        }
+    }
+}
 function Wait-For([scriptblock]$test,[string]$label,[int]$seconds=40) {
     $clock=[Diagnostics.Stopwatch]::StartNew()
     do {
@@ -50,6 +76,7 @@ function Click-Control($window,$id) {
 function Save-Window($window,[string]$label,[int]$owner) {
     Start-Sleep -Milliseconds 550
     $bounds=$window.Current.BoundingRectangle
+    Write-Host "Capture $label $bounds"
     if ($window.Current.ProcessId -ne $owner -or $bounds.IsEmpty -or $bounds.Width -gt 950 -or $bounds.Height -gt 820) {
         throw 'Unexpected window or bounds'
     }
@@ -104,7 +131,14 @@ function Click-Tray {
                     $match=[AutomationElement]::FromPoint($point)
                     for ($j=0; $match -and $j -lt 5; $j++){
                         if($match.Current.ProcessId -ne $shell) { break }
-                        if([Automation]::Compare($item,$match)){
+                        # On some builds the hit test ends at the XAML host. In that case
+                        # require both the named overflow item AND the exact shell HWND/ID rect.
+                        $exact=$hr -eq 0 -and $kind -ne 'Shell_TrayWnd' -and !$item.Current.IsOffscreen -and
+                            $match.Current.NativeWindowHandle -eq $hwnd.ToInt64() -and
+                            $rect.Left -eq $bounds.Left -and $rect.Top -eq $bounds.Top -and
+                            $rect.Right -eq $bounds.Right -and $rect.Bottom -eq $bounds.Bottom
+                        if([Automation]::Compare($item,$match) -or $exact){
+                            Write-Host "Confirmed click target; exact overflow HWND, ID and bounds=$exact"
                             [TestDesktop.Shell]::mouse_event(8,0,0,0,0)
                             [TestDesktop.Shell]::mouse_event(16,0,0,0,0)
                             Write-Host "Right-click via Explorer on NoTFS ($kind)"
@@ -150,6 +184,7 @@ function Show-Wizard {
     $script:client=Start-Process msiexec.exe -PassThru -WindowStyle Hidden -ArgumentList "/i `"$Package`" /norestart"
     $win=Wait-For {Get-Child $root 'NoTFSSetup' ([TreeScope]::Children)} 'embedded installer'
     if ((Get-Process -Id $win.Current.ProcessId).Name -ne 'msiexec') {throw 'Unexpected window'}
+    [void][TestDesktop.Shell]::SetForegroundWindow([IntPtr]$win.Current.NativeWindowHandle)
     return $win
 }
 function Confirm-WizardExit {
@@ -164,6 +199,7 @@ try {
     $contrast=[TestDesktop.Contrast]::new()
     $null=Wait-For { [TestDesktop.Contrast]::Enabled() } 'system contrast' 10
     Start-Sleep -Seconds 2
+    Close-TestStart
     Write-Host ('PASS Windows high contrast on, background={0:X6}, text={1:X6}' -f [TestDesktop.Contrast]::GetSysColor(5),[TestDesktop.Contrast]::GetSysColor(8))
     $wizard=Show-Wizard
     Save-Window $wizard 'welcome' $wizard.Current.ProcessId
@@ -188,6 +224,7 @@ try {
     Save-Window $wizard 'cancel' $wizard.Current.ProcessId
     Click-Control $wizard 'Secondary'
     Confirm-WizardExit
+    Close-TestStart
     $clicked=Click-Tray
     if (!$clicked) {
         Write-Host 'No mouse target exposed. Requesting the menu by callback for contrast only.'

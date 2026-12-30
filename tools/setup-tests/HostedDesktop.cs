@@ -80,6 +80,11 @@ namespace TestDesktop
         [DllImport("user32.dll",CharSet=CharSet.Unicode,ExactSpelling=true)]
         public static extern IntPtr FindWindowW(string cls, IntPtr title);
         [DllImport("user32.dll")] public static extern bool SetCursorPos(int x,int y);
+        [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+        [DllImport("user32.dll")] public static extern bool ShowWindowAsync(IntPtr hwnd,int mode);
+        [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hwnd);
+        [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr hwnd,out uint pid);
+        [DllImport("user32.dll")] public static extern void keybd_event(byte key,byte scan,uint flags,UIntPtr info);
         [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr window,out Rect bounds);
         [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr hwnd);
         [DllImport("user32.dll")] public static extern bool PostMessageW(IntPtr hwnd,uint msg,UIntPtr id,IntPtr code);
