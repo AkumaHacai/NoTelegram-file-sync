@@ -2,6 +2,10 @@ name: Check published NoTFS 0.9.5-pre.1
 on:
   push:
     branches: [codex/diagnose-095-pre1]
+    paths:
+      - 'tools/setup-tests/FixtureEditor.cs'
+      - 'tools/setup-tests/Observe-Live.ps1'
+      - 'tools/setup-tests/Inspect-Release.ps1'
   workflow_dispatch:
 permissions:
   contents: read

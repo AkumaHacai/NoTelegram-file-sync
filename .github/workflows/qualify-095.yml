@@ -1,0 +1,57 @@
+name: Check hosted desktop with NoTFS
+on:
+  push:
+    branches: [codex/diagnose-095-pre1]
+    paths:
+      - '.github/workflows/qualify-095.yml'
+      - 'tools/setup-tests/Check-Desktop.ps1'
+      - 'tools/setup-tests/HostedDesktop.cs'
+permissions:
+  contents: read
+  actions: read
+jobs:
+  contrast:
+    name: Windows desktop (${{ matrix.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: windows-2025, arch: x64 }
+          - { os: windows-11-arm, arch: arm64 }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 12
+    env:
+      ARCH: ${{ matrix.arch }}
+      CHECK_RUN: ''
+      CHECK_SHA: ''
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Fetch and verify the MSI on the native architecture
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if ([Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString() -ne $env:ARCH) {throw 'Wrong runner CPU'}
+          $name="NoTFS-0.9.5-win-$env:ARCH.msi"
+          if ($env:CHECK_RUN) {
+            $info=gh api "repos/$env:GITHUB_REPOSITORY/actions/runs/$env:CHECK_RUN" | ConvertFrom-Json
+            if ($info.head_branch -ne 'codex/tray-setup-095' -or $info.head_sha -cne $env:CHECK_SHA -or
+                $info.event -ne 'workflow_dispatch' -or $info.path -ne '.github/workflows/installer.yml') {throw 'Wrong source run'}
+            gh run download $env:CHECK_RUN -R $env:GITHUB_REPOSITORY -n "NoTFS-$env:ARCH-$env:CHECK_SHA" -D verify
+          } else {
+            gh release download v0.9.5-pre.1 -R $env:GITHUB_REPOSITORY -D verify -p $name -p SHA256SUMS.txt
+          }
+          if ($LASTEXITCODE) {throw 'Missing package'}
+          $sum=(Get-FileHash "verify/$name").Hash
+          if ((Get-Content 'verify/SHA256SUMS.txt') -cnotcontains "$sum  $name") {throw 'Wrong digest'}
+          Write-Host "MSI $name $sum $env:CHECK_SHA"
+      - name: Check system contrast, pointer and real tray commands
+        run: ./tools/setup-tests/Check-Desktop.ps1 -Package (Get-Item verify/*.msi).FullName
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: desktop-${{ matrix.arch }}-${{ github.sha }}
+          path: proof/*.png
+          retention-days: 1
+          if-no-files-found: warn
