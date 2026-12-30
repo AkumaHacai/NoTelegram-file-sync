@@ -74,7 +74,9 @@ namespace NoTFS.Setup
                 throw new InstallCanceledException();
             }
             if (repair) session["REINSTALL"] = "ALL";
-            level = InstallUIOptions.NoChange | InstallUIOptions.SourceResolutionOnly;
+            // MSI rejects NoChange (zero) here and falls back to its basic UI.
+            // Let the engine keep only its missing-source dialog.
+            level = InstallUIOptions.Silent | InstallUIOptions.SourceResolutionOnly;
             return true;
         }
 

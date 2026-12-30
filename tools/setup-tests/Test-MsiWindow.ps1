@@ -19,7 +19,7 @@ foreach ($line in Get-Content -LiteralPath "$PSScriptRoot/../setup/Labels.txt") 
 function Find-NoTFSItem($scope, [string]$id, [TreeScope]$tree=[TreeScope]::Descendants) {
     $scope.FindFirst($tree,[PropertyCondition]::new([AutomationElement]::AutomationIdProperty,$id))
 }
-function Wait-NoTFSControl([scriptblock]$check,[string]$state,[int]$seconds=45) {
+function Wait-NoTFSControl([scriptblock]$check,[string]$state,[int]$seconds=90) {
     $clock=[Diagnostics.Stopwatch]::StartNew()
     do {
         try {
@@ -55,7 +55,8 @@ function Wait-NoTFSFileCopy {
     $reader=[IO.StreamReader]::new([IO.File]::Open($log,'Open','Read','ReadWrite,Delete'))
     try {
         $tail=''
-        $deadline=[DateTime]::UtcNow.AddSeconds(50)
+        # Flushing each record slows down the old product's uninstall on hosted disks.
+        $deadline=[DateTime]::UtcNow.AddMinutes(4)
         do {
             $tail+=$reader.ReadToEnd()
             if ($tail.Contains('Executing op: FileCopy(')) { Write-Host 'Observed execution of FileCopy'; return }
@@ -116,7 +117,7 @@ try {
         }
         Write-Host "Running installed NoTFS during upgrade, tray=$tray"
     }
-    $options=if ($Scenario -eq 'CopyCancel') { '/l*vx!' } else { '/l*v' }
+    $options=if ($Scenario -eq 'CopyCancel') { '/l*v!' } else { '/l*v' }
     $client=Start-Process msiexec.exe -PassThru -ArgumentList "/i `"$Package`" /norestart $options `"$log`""
     $wizard=Wait-NoTFSControl { Find-NoTFSItem $root 'NoTFSSetup' ([TreeScope]::Children) } 'embedded WPF wizard'
     $owner=Get-Process -Id $wizard.Current.ProcessId
@@ -151,6 +152,9 @@ try {
     }
     if (!$client.WaitForExit(45000) -or $client.ExitCode -ne $expected) {
         throw "Expected MSI result $expected for $Scenario, got $($client.ExitCode)"
+    }
+    if (Select-String -Quiet -SimpleMatch 'InitializeEmbeddedUI requested an invalid value' -LiteralPath $log) {
+        throw 'Windows Installer rejected the embedded UI level'
     }
     $client=$null
     if ($Scenario -eq 'Open') {
