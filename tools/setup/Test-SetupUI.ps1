@@ -120,5 +120,6 @@ Add-Type -Path "$PSScriptRoot/../setup-tests/SetupMessages.cs" -ReferencedAssemb
     $assembly.Location, $dtf.Location, 'WindowsBase', 'PresentationCore', 'PresentationFramework', 'System.Xaml')
 [SetupMessages]::Run($Arch)
 'PASS automatic update starts once, animates, honors reduced motion and closes without prompts'
+'PASS progress stays monotonic across upgrade, first install and final MSI reset'
 'PASS DTF progress resets, product identity, file owners, cancel, busy STA and shutdown'
 'PASS InstallEnd after cancel request shows the actual failure, cancellation or success'

@@ -258,12 +258,16 @@ try {
                 $percent=Find-NoTFSItem $wizard 'Percent'
                 if ($heading -and !$heading.Current.IsOffscreen -and $heading.Current.Name -in $labels.Updating -and
                     $percent -and !$percent.Current.IsOffscreen -and $percent.Current.Name -match '^([0-9]{1,2}) %$') {
+                    $number=[int]$Matches[1]
+                    if ($meter.Count -and $number -lt [int]$meter[-1]) {
+                        throw "Update progress moved backwards: $($meter -join ',') to $number"
+                    }
                     if (!$meter.Count -or $meter[-1] -ne $Matches[1]) { $meter.Add($Matches[1]) }
                 }
             } catch [ElementNotAvailableException] { break }
             if ($clock.Elapsed.TotalSeconds -gt 90) { throw 'Update did not close automatically' }
         } until ($client.WaitForExit(60))
-        if (!$client.WaitForExit(15000) -or $client.ExitCode -ne 0 -or !$meter.Count -or
+        if (!$client.WaitForExit(15000) -or $client.ExitCode -ne 0 -or $meter.Count -lt 2 -or [int]$meter[-1] -le 50 -or
             (Select-String -Quiet -SimpleMatch 'InitializeEmbeddedUI requested an invalid value' -LiteralPath $log)) {
             throw "No visible update progress or MSI failed with code $($client.ExitCode)"
         }

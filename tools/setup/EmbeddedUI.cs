@@ -26,6 +26,9 @@ namespace NoTFS.Setup
         private int percent = -1;
         private string reportedAction;
         private bool backwards, estimating;
+        private enum UpdatePhase { Single, Preparing, Installing }
+        private UpdatePhase updatePhase;
+        private int updatePercent;
 
         // Existing clients already pass /passive /norestart. Leave /quiet,
         // ordinary cancellable /qb and administrative operations to Windows.
@@ -257,7 +260,11 @@ namespace NoTFS.Setup
                             ticks = perItem = 0;
                             // Each execution phase has its own total. Keep monotonic
                             // progress within a phase, not across remove and install.
-                            if (!estimating && !backwards) percent = -1;
+                            if (!estimating && !backwards)
+                            {
+                                percent = -1;
+                                if (updatePhase == UpdatePhase.Preparing) updatePhase = UpdatePhase.Installing;
+                            }
                             break;
                         case 1:
                             perItem = record.GetInteger(3) == 1 ? record.GetInteger(2) : 0;
@@ -284,6 +291,23 @@ namespace NoTFS.Setup
             reportedAction = action;
             percent = value;
             string label = action;
+            if (window.ProgressOnly)
+            {
+                // A major upgrade runs two separate forward passes. Split the bar
+                // only when MSI reports work before the new files are installed.
+                // A portable client may go straight to the single install pass.
+                if (updatePhase == UpdatePhase.Single && action == "Prepare" && value > 0)
+                    updatePhase = UpdatePhase.Preparing;
+                if (updatePhase == UpdatePhase.Preparing)
+                {
+                    value /= 2;
+                    label = "Prepare";
+                }
+                else if (updatePhase == UpdatePhase.Installing) value = 50 + value / 2;
+                // Publishing the product can send a final reset just before exit.
+                updatePercent = Math.Max(updatePercent, value);
+                value = updatePercent;
+            }
             window.Dispatcher.InvokeAsync(() => window.UpdateProgress(value, label));
         }
 

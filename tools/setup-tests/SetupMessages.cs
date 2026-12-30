@@ -181,11 +181,32 @@ public static class SetupMessages
         Check(!closed && Text(window, "Heading") == "Updating NoTFS", "unexpected cancel prompt");
         foreach (var message in new[] { InstallMessage.FilesInUse, InstallMessage.RMFilesInUse, InstallMessage.Error })
             Check(Send(ui, message, "file", "NoTFS") == MessageResult.None, "interactive update message");
+        bool upgrade = result == 1;
+        if (upgrade)
+        {
+            Send(ui, InstallMessage.ActionStart, "RemoveExistingProducts");
+            Send(ui, InstallMessage.Progress, 0, 100, 0, 0);
+            Send(ui, InstallMessage.Progress, 2, 50);
+            Drain();
+            Check(Text(window, "Percent") == "25 %", "preparation used the full update range");
+            Send(ui, InstallMessage.Progress, 2, 50);
+            Send(ui, InstallMessage.ActionStart, "InstallFiles");
+            Send(ui, InstallMessage.Progress, 2, 0);
+            Drain();
+            Check(Text(window, "Percent") == "49 %" && Text(window, "ActionText") == "Preparing", "early copy label");
+        }
         Send(ui, InstallMessage.ActionStart, "InstallFiles");
         Send(ui, InstallMessage.Progress, 0, 100, 0, 0);
         Send(ui, InstallMessage.Progress, 2, 64);
         Drain();
-        Check(Text(window, "ActionText") == "Copying files" && Text(window, "Percent") == "64 %", "stale update");
+        Check(Text(window, "ActionText") == "Copying files" && Text(window, "Percent") == (upgrade ? "82 %" : "64 %"),
+            "wrong progress with or without a previous version");
+        Send(ui, InstallMessage.Progress, 2, 36);
+        Send(ui, InstallMessage.ActionStart, "PublishProduct");
+        Send(ui, InstallMessage.Progress, 0, 100, 0, 0);
+        Drain();
+        Check(Text(window, "Percent") == "99 %" && Text(window, "ActionText") == "Finishing installation",
+            "final MSI reset moved the update bar backwards");
         var type = window.GetType();
         var sheet = (TranslateTransform)window.FindName("Sheet");
         var outgoing = (TranslateTransform)window.FindName("Outgoing");
