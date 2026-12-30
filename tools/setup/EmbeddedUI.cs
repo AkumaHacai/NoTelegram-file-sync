@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.ComponentModel;
 using System.Diagnostics;
+using System.IO;
 using System.Runtime.InteropServices;
 using System.Threading;
 using System.Threading.Tasks;
@@ -73,6 +74,14 @@ namespace NoTFS.Setup
                 }
                 throw new InstallCanceledException();
             }
+            // A nested removal can close a hidden client without sending the
+            // parent MSI a FilesInUse message. Ask before starting that transaction.
+            if (!WaitForClient(SetupWindow.ClientPath))
+            {
+                canceled = true;
+                Shutdown();
+                throw new InstallCanceledException();
+            }
             if (repair) session["REINSTALL"] = "ALL";
             // MSI rejects NoChange (zero) here and falls back to its basic UI.
             // Let the engine keep only its missing-source dialog.
@@ -87,6 +96,40 @@ namespace NoTFS.Setup
             if (Task.WhenAny(task, stopped.Task).GetAwaiter().GetResult() != task || task.IsCanceled)
                 return fallback;
             return task.GetAwaiter().GetResult();
+        }
+
+        private bool WaitForClient(string path)
+        {
+            while (ClientRunning(path))
+                if (!Retry(new[] { "NoTFS" })) return false;
+            return !stopped.Task.IsCompleted && !window.CancelRequested;
+        }
+
+        private static bool ClientRunning(string path)
+        {
+            bool running = false;
+            foreach (var process in Process.GetProcessesByName(Path.GetFileNameWithoutExtension(path)))
+            {
+                using (process)
+                {
+                    // A portable copy or another user's installation is unrelated.
+                    // Leave other file owners and access errors to Windows Installer.
+                    try
+                    {
+                        if (string.Equals(process.MainModule?.FileName, path, StringComparison.OrdinalIgnoreCase))
+                            running = true;
+                    }
+                    catch (Exception ex) when (ex is InvalidOperationException || ex is Win32Exception) { }
+                }
+            }
+            return running;
+        }
+
+        private bool Retry(string[] names)
+        {
+            if (stopped.Task.IsCompleted) return false;
+            var answer = window.Dispatcher.InvokeAsync(() => window.AskRetry(names)).Task.Unwrap();
+            return WhileOpen(answer, false);
         }
 
         // FilesInUse contains (file, PID or title) pairs. Restart Manager sends
@@ -154,9 +197,7 @@ namespace NoTFS.Setup
                         retryFromRestartManager = false;
                         return MessageResult.Retry;
                     }
-                    var owners = Owners(record, rm);
-                    var answer = window.Dispatcher.InvokeAsync(() => window.AskRetry(owners)).Task.Unwrap();
-                    if (!WhileOpen(answer, false))
+                    if (!Retry(Owners(record, rm)))
                     {
                         canceled = true;
                         return MessageResult.Cancel;

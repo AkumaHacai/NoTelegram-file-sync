@@ -23,7 +23,7 @@ Stop|Отменить установку|Cancel installation|لغو نصب|取�
 Done|NoTFS установлен|NoTFS is installed|NoTFS نصب شد|NoTFS 已安装
 Repaired|NoTFS восстановлен|NoTFS repaired|NoTFS تعمیر شد|NoTFS 已修复
 InUse|Файлы заняты|Files in use|فایل‌ها در حال استفاده‌اند|文件正在使用中
-Tray|В трее откройте меню NoTFS и выберите «Завершить работу».|Open the NoTFS tray menu and choose Quit.|از منوی NoTFS کنار ساعت، «خروج» را انتخاب کنید.|打开 NoTFS 的系统托盘菜单，选择“退出”。
+Tray|Закройте окно или выберите «Завершить работу» в трее.|Close the window or choose Quit from the NoTFS tray menu.|پنجره را ببندید یا از منوی NoTFS کنار ساعت، «خروج» را انتخاب کنید.|请关闭窗口或在 NoTFS 系统托盘菜单中选择“退出”。
 Other|Закройте указанные программы и нажмите «Повторить».|Close the listed apps and select Retry.|برنامه‌های بالا را ببندید و «تلاش دوباره» را بزنید.|请关闭列出的应用并选择“重试”。
 Unknown|Если NoTFS работает в фоне, завершите его через трей.|If NoTFS is running in the background, quit it from the tray.|اگر NoTFS در پس‌زمینه اجرا می‌شود، از منوی کنار ساعت خارج شوید.|如果 NoTFS 正在后台运行，请从系统托盘退出。
 LaunchError|Не удалось открыть NoTFS|Could not open NoTFS|باز کردن NoTFS ممکن نبود|无法打开 NoTFS

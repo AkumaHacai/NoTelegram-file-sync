@@ -76,6 +76,15 @@ public static class SetupMessages
         Click(window, "Primary");
         Click(window, "Primary");
         Check(begins == 1, "double start");
+        var client = typeof(EmbeddedUI).GetMethod("ClientRunning", BindingFlags.Static | BindingFlags.NonPublic);
+        using (var self = Process.GetCurrentProcess())
+        {
+            var exe = self.MainModule.FileName;
+            var elsewhere = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "NoTFS-portable-fixture",
+                System.IO.Path.GetFileName(exe));
+            Check((bool)client.Invoke(null, new object[] {exe.ToUpperInvariant()}), "running installed path not found");
+            Check(!(bool)client.Invoke(null, new object[] {elsewhere}), "unrelated portable path blocked setup");
+        }
         foreach (var reset in new[] { new object[]{0,100,1,0}, new object[]{0,100,0,1} })
         {
             Send(ui, InstallMessage.Progress, reset);

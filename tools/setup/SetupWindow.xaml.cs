@@ -28,6 +28,9 @@ namespace NoTFS.Setup
         private volatile TaskCompletionSource<bool> question;
         private bool filesInUse;
         internal Task<bool> Question => question?.Task;
+        internal static string ClientPath => Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+            "Programs", "NoTFS", "TfsDesktop.exe");
 
         internal SetupWindow(string version, string arch, bool repair, Action begin)
         {
@@ -117,13 +120,12 @@ namespace NoTFS.Setup
             if (running || Primary.Visibility != Visibility.Visible) return;
             if (finished)
             {
-                var folder = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-                                          "Programs", "NoTFS");
+                var exe = ClientPath;
                 try
                 {
-                    Process.Start(new ProcessStartInfo(Path.Combine(folder, "TfsDesktop.exe"))
+                    Process.Start(new ProcessStartInfo(exe)
                     {
-                        WorkingDirectory = folder,
+                        WorkingDirectory = Path.GetDirectoryName(exe),
                         UseShellExecute = false
                     });
                     Close();
