@@ -1,6 +1,6 @@
 #Requires -Version 7.2
 using namespace System.Windows.Automation
-param([switch]$OtherOwner)
+param([switch]$OtherOwner,[switch]$NoShutdown)
 $ErrorActionPreference='Stop'
 if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or $env:GITHUB_ACTIONS -ne 'true' -or $env:ARCH -notin 'x64','arm64') {
     throw 'Only use disposable Windows runners'
@@ -48,6 +48,7 @@ function Start-ReviewWizard([string]$scenario) {
     # Double-click equivalent only on a fresh machine with no prior product.
     # All tests which intentionally hold files must suppress restarts.
     $flags=if ($scenario -eq 'Clean') { '' } else { '/norestart' }
+    if ($NoShutdown) { $flags+=' MSIRESTARTMANAGERCONTROL=DisableShutdown' }
     $client=Start-Process msiexec.exe -PassThru -WindowStyle Hidden -ArgumentList "/i `"$pkg`" $flags /l*v `"$log`""
     $events=$null
     try {
@@ -68,6 +69,10 @@ function Start-ReviewWizard([string]$scenario) {
                     if (!$editor.CloseMainWindow() -or !$editor.WaitForExit(7000)) {throw 'Editor did not exit'}
                 }
                 Invoke-Control 'Primary'
+            }
+            if ($NoShutdown -and $timer.Elapsed.TotalSeconds -gt 45 -and !$editor.HasExited) {
+                Write-Host "Releasing test lock after timeout at $header"
+                $null=$editor.CloseMainWindow()
             }
             if ($timer.Elapsed.TotalSeconds -gt 90) {throw "Wizard stalled: $header"}
             Start-Sleep -Milliseconds 80

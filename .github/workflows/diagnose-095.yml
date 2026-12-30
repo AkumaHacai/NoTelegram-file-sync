@@ -39,4 +39,4 @@ jobs:
         run: ./tools/setup-tests/Inspect-Release.ps1
       - name: Check an unrelated owner during upgrade
         if: success() || failure()
-        run: ./tools/setup-tests/Inspect-Release.ps1 -OtherOwner
+        run: ./tools/setup-tests/Inspect-Release.ps1 -OtherOwner -NoShutdown
