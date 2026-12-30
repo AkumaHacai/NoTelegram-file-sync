@@ -57,6 +57,33 @@ function Get-NoTFSControl([string]$id,[string]$key) {
             (!$key -or $element.Current.Name -in $labels[$key])) { $element }
     } "$id ($key)"
 }
+function Read-NoTFSUpdate($wizard) {
+    # The MSI host unloads the WPF AppDomain as soon as the update finishes.
+    # Cache one UIA snapshot. Reading Current separately after FindAll can
+    # yield default values from a detached button or an unloaded provider.
+    $cache=[CacheRequest]::new()
+    $cache.AutomationElementMode=[AutomationElementMode]::None
+    $cache.TreeScope=[TreeScope]::Element
+    foreach ($property in @([AutomationElement]::AutomationIdProperty,[AutomationElement]::NameProperty,
+        [AutomationElement]::ControlTypeProperty,[AutomationElement]::IsOffscreenProperty,
+        [AutomationElement]::BoundingRectangleProperty)) { $cache.Add($property) }
+    $active=$cache.Activate()
+    try { $items=$wizard.FindAll([TreeScope]::Descendants,[Condition]::TrueCondition) }
+    finally { $active.Dispose() }
+    $frame=@{}
+    foreach ($item in $items) {
+        $info=$item.Cached
+        $box=$info.BoundingRectangle
+        if ($info.IsOffscreen -or $box.IsEmpty -or $box.Width -le 0 -or $box.Height -le 0) { continue }
+        if ($info.ControlType -eq [ControlType]::Button) {
+            throw "Unexpected update button: $($info.AutomationId) $($info.Name) ($box)"
+        }
+        if ($info.AutomationId -in 'Heading','Percent','ActionText') {
+            $frame[$info.AutomationId]=$info.Name
+        }
+    }
+    $frame
+}
 function Invoke-NoTFSButton($button) {
     Write-Host "Invoke $($button.Current.AutomationId) $($button.Current.Name)"
     $button.GetCurrentPattern([InvokePattern]::Pattern).Invoke()
@@ -249,23 +276,17 @@ try {
         if ($owner.Name -ne 'msiexec' -or $owner.SessionId -ne $client.SessionId) { throw 'Unexpected installer process' }
         $preparing=[Collections.Generic.HashSet[int]]::new()
         $copying=[Collections.Generic.HashSet[int]]::new()
-        $buttons=[PropertyCondition]::new([AutomationElement]::ControlTypeProperty,[ControlType]::Button)
         $clock=[Diagnostics.Stopwatch]::StartNew()
         do {
             try {
-                foreach ($button in $wizard.FindAll([TreeScope]::Descendants,$buttons)) {
-                    if (!$button.Current.IsOffscreen) { throw "Unexpected update button: $($button.Current.Name)" }
-                }
-                $heading=Find-NoTFSItem $wizard 'Heading'
-                $percent=Find-NoTFSItem $wizard 'Percent'
-                if ($heading -and !$heading.Current.IsOffscreen -and $heading.Current.Name -in $labels.Updating -and
-                    $percent -and !$percent.Current.IsOffscreen -and $percent.Current.Name -match '^([0-9]{1,2}) %$') {
+                $frame=Read-NoTFSUpdate $wizard
+                if ($frame.Heading -in $labels.Updating -and $frame.Percent -match '^([0-9]{1,2}) %$') {
                     $number=[int]$Matches[1]
                     if ($meter.Count -and $number -lt [int]$meter[-1]) {
                         throw "Update progress moved backwards: $($meter -join ',') to $number"
                     }
                     if (!$meter.Count -or $meter[-1] -ne $Matches[1]) { $meter.Add($Matches[1]) }
-                    $stage=(Find-NoTFSItem $wizard 'ActionText').Current.Name
+                    $stage=$frame.ActionText
                     if ($stage -in $labels.Prepare -and $number -gt 0 -and $number -lt 50) { [void]$preparing.Add($number) }
                     if ($stage -in $labels.Copy -and $number -gt 0 -and $number -lt 99) { [void]$copying.Add($number) }
                 }
