@@ -107,7 +107,7 @@ public static extern System.IntPtr GetDlgItem(System.IntPtr dlg,int id);
 [System.Runtime.InteropServices.DllImport("user32.dll")]
 public static extern bool PostMessageW(System.IntPtr window,uint msg,System.IntPtr w,System.IntPtr l);
 '@
-$app=Start-Process msiexec.exe -PassThru -WindowStyle Hidden -ArgumentList "/i `"$short`" /norestart /l*v shortage.log"
+$app=Start-Process msiexec.exe -PassThru -WindowStyle Hidden -ArgumentList "/i `"$short`" /norestart /l*v! shortage.log"
 $root=[Windows.Automation.AutomationElement]::RootElement
 function Find-UIItem($scope,$id) {
     $scope.FindFirst([Windows.Automation.TreeScope]::Descendants,[Windows.Automation.PropertyCondition]::new(
@@ -117,6 +117,7 @@ function Click-UIItem($item){$item.GetCurrentPattern([Windows.Automation.InvokeP
 $clock=[Diagnostics.Stopwatch]::StartNew()
 $started=$false
 $heading=''
+$seen=@{}
 while (!$app.HasExited -and $clock.Elapsed.TotalSeconds -lt 50) {
     Start-Sleep -Milliseconds 180
     try {
@@ -124,6 +125,10 @@ while (!$app.HasExited -and $clock.Elapsed.TotalSeconds -lt 50) {
           [Windows.Automation.AutomationElement]::AutomationIdProperty,'NoTFSSetup'))
         if (!$wizard) {continue}
         if ((Get-Process -Id $wizard.Current.ProcessId).Name -ne 'msiexec') {throw 'Not a wizard'}
+        $status=(Find-UIItem $wizard 'Heading').Current.Name
+        $label=(Find-UIItem $wizard 'Secondary').Current.Name
+        $state="HOST state=[$status] actions=[$label]"
+        if (!$seen[$state]) {Write-Host $state; $seen[$state]=$true}
         if (!$started) {
             $primary=Find-UIItem $wizard 'Primary'
             if (!$primary -or $primary.Current.Name -ne 'Install') {continue}
@@ -131,13 +136,16 @@ while (!$app.HasExited -and $clock.Elapsed.TotalSeconds -lt 50) {
             $started=$true
             continue
         }
-        $dialogs=$wizard.FindAll([Windows.Automation.TreeScope]::Descendants,[Windows.Automation.PropertyCondition]::new(
+        $dialogs=$root.FindAll([Windows.Automation.TreeScope]::Descendants,[Windows.Automation.PropertyCondition]::new(
             [Windows.Automation.AutomationElement]::ClassNameProperty,'#32770'))
         foreach($dlg in $dialogs) {
             if ($dlg.Current.ProcessId -ne $wizard.Current.ProcessId) {continue}
-            foreach ($id in '2','1') {
+            $controls=$dlg.FindAll([Windows.Automation.TreeScope]::Descendants,[Windows.Automation.Condition]::TrueCondition)
+            $summary=($controls|ForEach-Object {"$($_.Current.AutomationId)=$($_.Current.Name)"}) -join ','
+            if (!$seen[$summary]){Write-Host "HOST modal $summary";$seen[$summary]=$true}
+            foreach ($id in '2','1','3','7') {
                 $button=Find-UIItem $dlg $id
-                if (!$button -or !$button.Current.IsEnabled -or $button.Current.Name -notin 'Cancel','OK') {continue}
+                if (!$button -or !$button.Current.IsEnabled -or $button.Current.Name -notin 'Cancel','OK','Abort','No') {continue}
                 Write-Host "DISK dialog $($button.Current.Name) class=$($button.Current.ClassName)"
                 $pattern=$null
                 if ($button.TryGetCurrentPattern([Windows.Automation.InvokePattern]::Pattern,[ref]$pattern)) {
@@ -160,6 +168,7 @@ while (!$app.HasExited -and $clock.Elapsed.TotalSeconds -lt 50) {
     } catch [Windows.Automation.ElementNotAvailableException] { }
 }
 $null=$app.WaitForExit(3000)
+Get-Content shortage.log -Tail 10|Where-Object {$_ -match 'MSI|Action'} |ForEach-Object {Write-Host $_.Substring(0,[Math]::Min(180,$_.Length))}
 Get-Content shortage.log | Where-Object {$_ -match '^Property\(S\): (OutOfDiskSpace|PrimaryVolumeSpace)|[Aa]ction ended.*(InstallValidate|InstallFiles)|[Ee]rror 1307|MainEngineThread is returning|[Nn]ot enough disk|[Ii]nsufficient disk'} | Select-Object -Last 12
 $written=Test-Path "$install/TfsDesktop.dll"
 Write-Host "DISK requestedGiB=$units free=$free code=$($app.ExitCode) heading=[$heading] wroteFiles=$written"
