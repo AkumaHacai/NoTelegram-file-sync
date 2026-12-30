@@ -1,4 +1,5 @@
 using System.Runtime.InteropServices;
+using Windows.Graphics;
 
 namespace TfsDesktop;
 
@@ -23,11 +24,33 @@ internal sealed class TrayHost : IDisposable
         internal nint Balloon;
     }
 
+    [StructLayout(LayoutKind.Sequential)]
+    private struct IconIdentifier
+    {
+        internal uint Size;
+        internal nint Window;
+        internal uint Id;
+        internal Guid Guid;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    internal struct IconRect
+    {
+        internal int Left,Top,Right,Bottom;
+
+        internal readonly PointInt32 Anchor(PointInt32? cursor,out bool keyboard)
+        {
+            keyboard=cursor is not {} p || p.X<Left || p.X>=Right || p.Y<Top || p.Y>=Bottom;
+            return keyboard ? new((Left+Right)/2,(Top+Bottom)/2) : cursor.GetValueOrDefault();
+        }
+    }
+
     private delegate nint Proc(nint window,uint message,nuint w,nint l,nuint id,nuint data);
     [DllImport("comctl32.dll",SetLastError=true)] private static extern bool SetWindowSubclass(nint window,Proc proc,nuint id,nuint data);
     [DllImport("comctl32.dll")] private static extern bool RemoveWindowSubclass(nint window,Proc proc,nuint id);
     [DllImport("comctl32.dll")] private static extern nint DefSubclassProc(nint window,uint message,nuint w,nint l);
     [DllImport("shell32.dll",CharSet=CharSet.Unicode,SetLastError=true)] private static extern bool Shell_NotifyIcon(uint action,ref IconData icon);
+    [DllImport("shell32.dll")] private static extern int Shell_NotifyIconGetRect(in IconIdentifier id,out IconRect rect);
     [DllImport("user32.dll",CharSet=CharSet.Unicode)] private static extern uint RegisterWindowMessage(string name);
     [DllImport("user32.dll",CharSet=CharSet.Unicode,SetLastError=true)] private static extern nint LoadImage(nint instance,string file,uint type,int x,int y,uint flags);
     [DllImport("user32.dll")] private static extern bool DestroyIcon(nint icon);
@@ -35,7 +58,7 @@ internal sealed class TrayHost : IDisposable
     [DllImport("user32.dll")] private static extern bool DestroyMenu(nint menu);
     [DllImport("user32.dll",CharSet=CharSet.Unicode)] private static extern bool AppendMenu(nint menu,uint flags,nuint id,string text);
     [DllImport("user32.dll")] private static extern int TrackPopupMenu(nint menu,uint flags,int x,int y,int reserved,nint owner,nint rect);
-    [DllImport("user32.dll")] private static extern bool GetCursorPos(out Windows.Graphics.PointInt32 position);
+    [DllImport("user32.dll")] private static extern bool GetCursorPos(out PointInt32 position);
     [DllImport("user32.dll")] internal static extern bool SetForegroundWindow(nint window);
     [DllImport("user32.dll")] private static extern bool PostMessage(nint window,uint message,nuint w,nint l);
 
@@ -44,6 +67,7 @@ internal sealed class TrayHost : IDisposable
     private readonly Proc proc;
     private readonly Func<bool> wanted;
     private IconData icon;
+    private TrayMenu? _menu;
     internal bool Visible {get;private set;}
     internal event Action<int>? Command;
     internal event Action<bool>? Changed;
@@ -70,6 +94,7 @@ internal sealed class TrayHost : IDisposable
 
     internal bool Show(bool show)
     {
+        if(!show) _menu?.Dismiss();
         if(show==Visible) return true;
         if(show && icon.Icon==0) return false;
         if(show && !Shell_NotifyIcon(0,ref icon))
@@ -82,8 +107,14 @@ internal sealed class TrayHost : IDisposable
         return true;
     }
 
-    internal void Update(string tip)
+    internal void Update(TrayStatus status)
     {
+        if(_menu!=null)
+        {
+            try { _menu.Refresh(status); }
+            catch(Exception ex) when(MenuUnavailable(ex)) { ReleaseMenu(); }
+        }
+        var tip=string.Join("\n",status.Lines());
         if(tip.Length>127) tip=tip[..126]+"…";
         if(tip==icon.Tip) return;
         icon.Tip=tip;
@@ -94,6 +125,7 @@ internal sealed class TrayHost : IDisposable
     {
         bool wasVisible=Visible;
         Visible=false;
+        _menu?.Dismiss();
         if(wanted() && !Show(true) && wasVisible) Lost?.Invoke();
     }
 
@@ -114,18 +146,64 @@ internal sealed class TrayHost : IDisposable
         return DefSubclassProc(window,message,w,l);
     }
 
-    internal int Menu(IEnumerable<string> lines,bool paused)
+    private static bool MenuUnavailable(Exception ex)=>ex is COMException or InvalidOperationException or
+        NotImplementedException or NotSupportedException or UnauthorizedAccessException or ArgumentException;
+
+    private void ReleaseMenu()
+    {
+        var old=_menu;
+        _menu=null;
+        try { old?.Shutdown(); }
+        catch(Exception ex) when(MenuUnavailable(ex)) { if(App.Smoke) App.Record($"Tray menu closed: {ex.GetType().Name}"); }
+    }
+
+    private PointInt32 MenuPoint(out bool keyboard)
+    {
+        // A keyboard invocation can leave the pointer on a different monitor.
+        bool pointer=GetCursorPos(out var point);
+        var id=new IconIdentifier {Size=(uint)Marshal.SizeOf<IconIdentifier>(),Window=icon.Window,Id=icon.Id};
+        if(Shell_NotifyIconGetRect(id,out var r)>=0 && r.Right>r.Left && r.Bottom>r.Top)
+            return r.Anchor(pointer ? point : null,out keyboard);
+        keyboard=!pointer;
+        if(pointer) return point;
+        var work=Microsoft.UI.Windowing.DisplayArea.Primary.WorkArea;
+        return new(work.X+work.Width-1,work.Y+work.Height-1);
+    }
+
+    internal void Menu(TrayStatus status)
+    {
+        if(!Visible) return;
+        PointInt32 point=default;
+        try
+        {
+            point=MenuPoint(out bool keyboard);
+            if(_menu==null)
+            {
+                _menu=new();
+                _menu.Chosen+=choice=>Command?.Invoke(choice);
+            }
+            _menu.ShowAt(point,status,keyboard);
+        }
+        catch(Exception ex) when(MenuUnavailable(ex))
+        {
+            // Keep the original system menu usable if the extra XAML window is unavailable.
+            ReleaseMenu();
+            int choice=SystemMenu(status,point);
+            if(choice!=0) Command?.Invoke(choice);
+        }
+    }
+
+    private int SystemMenu(TrayStatus status,PointInt32 point)
     {
         var menu=CreatePopupMenu();
         if(menu==0) return 0;
         try
         {
-            foreach(var line in lines) AppendMenu(menu,1,0,line.Replace("&","&&"));
+            foreach(var line in status.Lines()) AppendMenu(menu,1,0,line.Replace("&","&&"));
             AppendMenu(menu,0x800,0,"");
             AppendMenu(menu,0,1,Locale.T("Открыть NoTFS"));
-            AppendMenu(menu,0,2,Locale.T(paused?"Продолжить задания":"Приостановить задания"));
+            AppendMenu(menu,0,2,status.PauseCommand);
             AppendMenu(menu,0,3,Locale.T("Завершить работу NoTFS"));
-            GetCursorPos(out var point);
             SetForegroundWindow(icon.Window);
             int choice=TrackPopupMenu(menu,0x102,point.X,point.Y,0,icon.Window,0);
             PostMessage(icon.Window,0,0,0);
@@ -137,6 +215,7 @@ internal sealed class TrayHost : IDisposable
     public void Dispose()
     {
         Show(false);
+        ReleaseMenu();
         RemoveWindowSubclass(icon.Window,proc,1);
         DestroyIcon(icon.Icon);
     }

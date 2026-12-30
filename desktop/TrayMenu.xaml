@@ -1,0 +1,64 @@
+<Window x:Class="TfsDesktop.TrayMenu"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:local="using:TfsDesktop"
+    Title="NoTFS">
+    <Border x:Name="Surface" Background="{ThemeResource PanelBrush}"
+            BorderThickness="1" BorderBrush="{ThemeResource PanelEdge}" CornerRadius="8"
+            Padding="4" PreviewKeyDown="MenuKey" TabFocusNavigation="Cycle">
+        <Border.Resources>
+            <Style x:Key="TrayAction" TargetType="Button" BasedOn="{StaticResource SubtleButtonStyle}">
+                <Setter Property="HorizontalAlignment" Value="Stretch"/>
+                <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+                <Setter Property="MinHeight" Value="34"/>
+                <Setter Property="BorderThickness" Value="0"/>
+                <Setter Property="Padding" Value="8,6"/>
+                <Setter Property="CornerRadius" Value="4"/>
+            </Style>
+            <Style x:Key="TrayCaption" TargetType="TextBlock">
+                <Setter Property="FontSize" Value="12"/>
+                <Setter Property="TextWrapping" Value="Wrap"/>
+                <Setter Property="Foreground" Value="{ThemeResource SubtleBrush}"/>
+            </Style>
+        </Border.Resources>
+        <StackPanel>
+            <Button x:Name="OpenWindow" AutomationProperties.AutomationId="TrayOpen"
+                    Style="{StaticResource TrayAction}" Padding="8,7,12,7" Click="CommandClicked">
+                <Grid ColumnDefinitions="28,*" ColumnSpacing="11">
+                    <local:BrandSymbol x:Name="Mark" Width="28" Height="28" VerticalAlignment="Top" Margin="0,4,0,0"
+                                       IsHitTestVisible="False" AutomationProperties.AccessibilityView="Raw"/>
+                    <StackPanel Grid.Column="1" Spacing="1">
+                        <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
+                            <TextBlock x:Name="OpenText" TextWrapping="Wrap" FontWeight="SemiBold"/>
+                            <FontIcon Grid.Column="1" Glyph="&#xE8A7;" FontSize="15" VerticalAlignment="Center"
+                                      Foreground="{ThemeResource SubtleBrush}" AutomationProperties.AccessibilityView="Raw"/>
+                        </Grid>
+                        <Grid x:Name="StatusLine" ColumnDefinitions="*,Auto" RowDefinitions="Auto,Auto" ColumnSpacing="6">
+                            <TextBlock x:Name="StatusText" Style="{StaticResource TrayCaption}"/>
+                            <TextBlock x:Name="QueueText" Grid.Column="1" Style="{StaticResource TrayCaption}"/>
+                        </Grid>
+                        <TextBlock x:Name="OfflineText" Style="{StaticResource TrayCaption}"
+                                   Foreground="{ThemeResource SystemFillColorCautionBrush}"/>
+                        <TextBlock x:Name="NoticeText" Style="{StaticResource TrayCaption}"
+                                   Foreground="{ThemeResource SystemFillColorCautionBrush}"/>
+                    </StackPanel>
+                </Grid>
+            </Button>
+            <Border Height="1" Margin="8,4" Background="{ThemeResource DividerStrokeColorDefaultBrush}"/>
+            <Button x:Name="PauseJobs" AutomationProperties.AutomationId="TrayPause"
+                    Style="{StaticResource TrayAction}" Click="CommandClicked">
+                <Grid ColumnDefinitions="28,*" ColumnSpacing="11">
+                    <FontIcon x:Name="PauseIcon" FontSize="16" AutomationProperties.AccessibilityView="Raw"/>
+                    <TextBlock x:Name="PauseText" Grid.Column="1" TextWrapping="Wrap"/>
+                </Grid>
+            </Button>
+            <Button x:Name="QuitApp" AutomationProperties.AutomationId="TrayQuit"
+                    Style="{StaticResource TrayAction}" Click="CommandClicked">
+                <Grid ColumnDefinitions="28,*" ColumnSpacing="11">
+                    <FontIcon Glyph="&#xE8BB;" FontSize="13" AutomationProperties.AccessibilityView="Raw"/>
+                    <TextBlock x:Name="QuitText" Grid.Column="1" TextWrapping="Wrap"/>
+                </Grid>
+            </Button>
+        </StackPanel>
+    </Border>
+</Window>

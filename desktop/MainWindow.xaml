@@ -50,20 +50,8 @@
         </Grid.Resources>
         <Grid ColumnDefinitions="*,Auto,154">
             <Grid x:Name="DragArea" Padding="24,0,8,0" ColumnDefinitions="Auto,Auto,*" ColumnSpacing="10">
-                <!-- Optical variant of brand/icon.svg aligned to the 32 DIP title bar grid. -->
-                <Viewbox x:Name="BrandMark" Width="32" Height="32" FlowDirection="LeftToRight"
-                         IsHitTestVisible="False" AutomationProperties.AccessibilityView="Raw">
-                    <Canvas Width="32" Height="32">
-                        <Rectangle x:Name="BrandTile" Canvas.Left="1" Canvas.Top="1" Width="30" Height="30"
-                                   RadiusX="6.5" RadiusY="6.5" Fill="{ThemeResource BrandBrush}"/>
-                        <Path x:Name="BrandFolder" Stroke="White"
-                              StrokeThickness="2" StrokeLineJoin="Round"
-                              Data="M6 9 Q6 7 8 7 H12 L15 9 H24 Q26 9 26 11 V23 Q26 25 24 25 H8 Q6 25 6 23 Z"/>
-                        <Path x:Name="BrandArrows" Stroke="White" StrokeThickness="2"
-                              StrokeLineJoin="Round" StrokeStartLineCap="Round" StrokeEndLineCap="Round"
-                              Data="M10 14 H22 M19.5 11.5 L22 14 19.5 16.5 M22 20 H10 M12.5 17.5 L10 20 12.5 22.5"/>
-                    </Canvas>
-                </Viewbox>
+                <local:BrandSymbol x:Name="BrandMark" Width="32" Height="32" IsHitTestVisible="False"
+                                   AutomationProperties.AccessibilityView="Raw"/>
                 <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center" FlowDirection="LeftToRight">
                     <TextBlock x:Name="BrandTitle" Text="NoTFS" VerticalAlignment="Center" FontWeight="SemiBold"
                                Foreground="{ThemeResource HeadingBrush}" />

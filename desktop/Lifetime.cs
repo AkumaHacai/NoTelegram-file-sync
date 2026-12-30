@@ -108,25 +108,25 @@ public sealed partial class MainWindow
             return count;
         }
     }
-    private IEnumerable<string> TrayLines()
+    private TrayStatus CurrentTrayStatus()
     {
-        yield return "NoTFS";
-        yield return T("В очереди {0}",WaitingCount);
-        if(_transfers.Paused) yield return T("Задания приостановлены");
-        else if(_transfers.Jobs.Any(j=>j.State==TransferState.Running)) yield return T("Идёт передача");
-        if(_transfers.Offline) yield return T("Нет подключения к Telegram");
+        string? notice=null;
         if(_session!=null && (_resumeWaitPrompt || _pendingTrees.Count!=0 || _pendingFiles.Values.Any(NeedsChoice) ||
             _spaces.Values.Any(space=>space.NeedsAttention) || _pausedSyncReasons.ContainsValue(JobReason.MassEdit)))
-            yield return T("Требуется решение");
+            notice=T("Требуется решение");
         else if(_pausedSyncReasons.Count!=0 || _pausedBackups.Count!=0 || _directoryUnavailable ||
             _session!=null && SpaceRecoveryNeeded ||
             _history is {Ready:false} || _syncStore?.Skipped>0 ||
             _explorerReady && (_history==null || _ruleStore==null || _syncStore==null || _waitJournal==null))
-            yield return T("Требуется внимание");
+            notice=T("Требуется внимание");
         else if(_noticeErrors.Count!=0 || _transfers.HasFailure)
-            yield return T("Не удалось выполнить операцию. Повторите попытку.");
-        else if(_session==null && !_transfers.Offline) yield return T("Сначала войдите в Telegram.");
+            notice=T("Не удалось выполнить операцию. Повторите попытку.");
+        else if(_session==null && !_transfers.Offline) notice=T("Сначала войдите в Telegram.");
+        return new(WaitingCount,_transfers.Paused,_transfers.Jobs.Any(j=>j.State==TransferState.Running),
+            _transfers.Offline,notice);
     }
+
+    private IEnumerable<string> TrayLines()=>CurrentTrayStatus().Lines();
 
     private void AcknowledgeNotice()
     {
@@ -137,13 +137,13 @@ public sealed partial class MainWindow
     private void RefreshTray()
     {
         if(_tray==null || !_background) return;
-        _tray.Update(string.Join("\n",TrayLines()));
+        _tray.Update(CurrentTrayStatus());
     }
 
     private async void TrayCommand(int action)
     {
         if(_tray==null || _quitting || _confirming) return;
-        if(action==0) action=_tray.Menu(TrayLines(),_transfers.Paused);
+        if(action==0) { _tray.Menu(CurrentTrayStatus()); return; }
         if(action==1) ReceivePath(ExplorerRequest.Show);
         if(action==2) SetPaused(!_transfers.Paused);
         if(action==3) await QuitFromTray();
