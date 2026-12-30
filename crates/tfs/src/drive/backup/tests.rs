@@ -1438,7 +1438,7 @@ fn backup_surfaces_server_database_and_respects_the_database_switch() -> Result<
 
 #[test]
 fn sqlite_snapshot_waits_for_a_short_exclusive_commit() -> Result<()> {
-    use std::{thread, time::Duration};
+    use std::time::Duration;
 
     let dir = tempdir()?;
     let root = dir.path().canonicalize()?;
@@ -1448,14 +1448,23 @@ fn sqlite_snapshot_waits_for_a_short_exclusive_commit() -> Result<()> {
         "PRAGMA journal_mode=DELETE; CREATE TABLE ledger(n);
          BEGIN EXCLUSIVE; INSERT INTO ledger VALUES(42);",
     )?;
-    let commit = thread::spawn(move || {
-        thread::sleep(Duration::from_millis(720));
-        writer.execute_batch("COMMIT;")
-    });
     let tmp = tempdir()?;
-    let snapshot = sqlite::snapshot(&root, "ledger.db", tmp.path());
-    commit.join().unwrap()?;
-    let mut file = snapshot?.expect("a short commit must not skip the database");
+    // Keep the real SQLite lock until two attempts fail. Control the clock so
+    // a busy runner cannot turn a short commit into a one-second timeout.
+    let mut busy = 0;
+    let snapshot = sqlite::snapshot_with_elapsed(&root, "ledger.db", tmp.path(), || {
+        busy += 1;
+        match busy {
+            1 => Duration::from_millis(720),
+            2 => {
+                writer.execute_batch("COMMIT;").unwrap();
+                Duration::from_millis(999)
+            }
+            _ => panic!("database still locked after commit"),
+        }
+    })?;
+    assert_eq!(busy, 2);
+    let mut file = snapshot.expect("a short commit must not skip the database");
     let restored = tmp.path().join("restored.db");
     std::io::copy(&mut file, &mut File::create(&restored)?)?;
     let copy = rusqlite::Connection::open(restored)?;
