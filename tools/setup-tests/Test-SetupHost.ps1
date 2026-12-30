@@ -100,7 +100,7 @@ function Test-LockedInstaller([string]$name,[string]$flags) {
         Get-Content "$name.log" | Where-Object {$_ -match 'MainEngineThread is returning|RESTART MANAGER.*shut|^Property\(S\): (REBOOT |ReplacedInUseFiles|REINSTALLMODE|MSIRESTARTMANAGERCONTROL)|File in Use:|Scheduling reboot|Doing action: RemoveExistingProducts'} | Select-Object -Last 20
         if ($name -like 'PASSIVE_*') {
             Get-Content "$name.log" | Where-Object {$_ -match 'NoTFS guard|SFXCA|NoTFSCheckOwners|Exception|Return value 3'} | Select-Object -Last 18
-            if ($held -or !$suppressed -or $p.ExitCode -ne 1602 -or $pending -or
+            if ($held -or !$suppressed -or $p.ExitCode -ne 1603 -or $pending -or
                 !(Select-String -Quiet -SimpleMatch 'NoTFS guard: file in use' "$name.log") -or
                 (Select-String -Quiet -SimpleMatch 'Doing action: RemoveExistingProducts' "$name.log")) {
                 throw 'Expected to stop safely without starting removal'
