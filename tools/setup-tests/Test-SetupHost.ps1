@@ -23,6 +23,7 @@ $xml=@"
     <Property Id="NoTFSArch" Value="$arch" />
     <Property Id="REBOOT" Value="ReallySuppress" />
     <Property Id="MSIRESTARTMANAGERCONTROL" Value="DisableShutdown" />
+    <Property Id="REINSTALLMODE" Value="amus" />
     <MajorUpgrade Schedule="afterInstallInitialize" AllowSameVersionUpgrades="yes"
                   DowngradeErrorMessage="A newer version of NoTFS is already installed." />
     <MediaTemplate EmbedCab="yes" />
@@ -39,7 +40,8 @@ $xml=@"
 </Wix>
 "@
 foreach ($v in 'old','new') {
-    $source=if ($v -eq 'old') { $xml.Replace('0.9.501','0.9.499') } else { $xml }
+    # Same product version and same DLL version, but the prior MSI lacks both safety defaults.
+    $source=if ($v -eq 'old') { $xml -replace '(?m)^\s*<Property Id="(MSIRESTARTMANAGERCONTROL|REINSTALLMODE)" [^>]+/>','' } else { $xml }
     Set-Content "$v.wxs" $source -Encoding utf8NoBOM
     ./target/wix/wix.exe build "$v.wxs" -arch $arch -o "$v.msi"
     if ($LASTEXITCODE) {throw 'Cannot create sample'}
@@ -59,6 +61,8 @@ Remove-Item -LiteralPath "$install/THIRD_PARTY_NOTICES.md"
 if (!(Test-Path "$install/THIRD_PARTY_NOTICES.md") -or (Get-FileHash "$install/TfsDesktop.dll").Hash -ne $hash) {throw 'Incomplete repair'}
 Invoke-TestMSI x new
 Invoke-TestMSI i old
+./tools/setup-tests/Test-MsiWindow.ps1 -Package $package -Scenario SameOwnerCancel
+if ((Get-FileHash "$install/TfsDesktop.dll").Hash -ne $hash) {throw 'Cancellation changed the original file'}
 ./tools/setup-tests/Test-MsiWindow.ps1 -Package $package -Scenario OwnerCancel
 ./tools/setup-tests/Test-MsiWindow.ps1 -Package $package -Scenario OwnerRetry
 # Verify default no-reboot handling even when the owner cannot be released.
@@ -76,14 +80,14 @@ try {
         if ($owner.HasExited -or $clock.Elapsed.TotalSeconds -gt 12) { throw 'Could not open installed file' }
         Start-Sleep -Milliseconds 80
     }
-    $p=Start-Process msiexec.exe -PassThru -WindowStyle Hidden -ArgumentList "/i `"$package`" /qn REINSTALL=ALL REINSTALLMODE=amus /l*v held.log"
+    $p=Start-Process msiexec.exe -PassThru -WindowStyle Hidden -ArgumentList "/i `"$package`" /qn REINSTALL=ALL /l*v held.log"
     if (!$p.WaitForExit(70000)) {throw 'Quiet repair stalled'}
     $held=$owner.HasExited
     $pending=Select-String -Quiet -LiteralPath 'held.log' -Pattern 'ScheduleReboot|Must reboot|Scheduling reboot|Scheduling .* at (reboot|restart)|ReplacedInUseFiles|PendingFileRename|Scheduling file .* replaced|Scheduling file .*overwrite'
     $suppressed=Select-String -Quiet -SimpleMatch 'Property(S): REBOOT = ReallySuppress' 'held.log'
     Write-Host "QUIET_REPAIR code=$($p.ExitCode) ownerExited=$held suppressed=$suppressed pending=$([bool]$pending)"
     Get-Content held.log | Where-Object {$_ -match 'MainEngineThread is returning|RESTART MANAGER.*shut|^Property\(S\): (REBOOT |ReplacedInUseFiles|REINSTALLMODE|MSIRESTARTMANAGERCONTROL)|File in Use:|Scheduling reboot'} | Select-Object -Last 10
-    if (!$suppressed -or $held -or $p.ExitCode -notin 0,3010) {throw 'Unexpected shutdown or quiet repair outcome'}
+    if (!$suppressed -or $held -or $p.ExitCode -ne 3010 -or !$pending) {throw 'Unexpected shutdown or quiet repair outcome'}
 } finally {
     Set-Content -LiteralPath "$ready.done" 'close'
     if (!$owner.WaitForExit(6000)) {throw 'Test editor did not release its file'}
@@ -176,6 +180,6 @@ Get-Content shortage.log -Tail 10|Where-Object {$_ -match 'MSI|Action'} |ForEach
 Get-Content shortage.log | Where-Object {$_ -match '^Property\(S\): (OutOfDiskSpace|PrimaryVolumeSpace)|[Aa]ction ended.*(InstallValidate|InstallFiles)|[Ee]rror 1307|MainEngineThread is returning|[Nn]ot enough disk|[Ii]nsufficient disk'} | Select-Object -Last 12
 $written=Test-Path "$install/TfsDesktop.dll"
 Write-Host "DISK requestedGiB=$units free=$free code=$($app.ExitCode) heading=[$heading] wroteFiles=$written"
-if ($written -or !$app.HasExited -or $app.ExitCode -notin 1602,1603 -or !$heading -or
+if ($written -or !$app.HasExited -or $app.ExitCode -ne 1602 -or $heading -cne 'Installation canceled' -or
     !(Select-String -LiteralPath 'shortage.log' -Pattern 'Out of disk space|OutOfDiskSpace.+1|error 1307|[Nn]ot enough.*space|[Ii]nsufficient disk' -Quiet)) {throw 'Unexpected disk shortage result'}
 Write-Host "PASS real Windows Installer cost rejection on $arch"
