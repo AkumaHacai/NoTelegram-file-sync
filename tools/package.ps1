@@ -4,7 +4,8 @@ param(
     [Parameter(Mandatory)][string]$Crt,
     [string]$Wix = 'wix',
     [string]$Destination = (Join-Path $PSScriptRoot '../target/dist'),
-    [string]$StableFixture
+    [string]$StableFixture,
+    [string]$SameVersionFixture
 )
 $ErrorActionPreference='Stop'
 $Arch=$Arch.ToLowerInvariant()
@@ -78,8 +79,9 @@ $xml=@"
     <Property Id="ARPPRODUCTICON" Value="NoTFS.ico" />
     <Property Id="NoTFSVersion" Value="$displayVersion" />
     <Property Id="NoTFSArch" Value="$Arch" />
-    <!-- Repackaging an existing release must replace its old product registration. -->
-    <MajorUpgrade AllowSameVersionUpgrades="yes" DowngradeErrorMessage="A newer version of NoTFS is already installed." />
+    <!-- Remove the old product inside the rollback transaction, before copying files. -->
+    <MajorUpgrade Schedule="afterInstallInitialize" AllowSameVersionUpgrades="yes"
+                  DowngradeErrorMessage="A newer version of NoTFS is already installed." />
     <MediaTemplate EmbedCab="yes" />
     <StandardDirectory Id="LocalAppDataFolder">
       <Directory Id="Programs" Name="Programs">$directories</Directory>
@@ -97,6 +99,7 @@ $xml=@"
 $xml | Set-Content "$work/app.wxs" -Encoding utf8NoBOM
 & $Wix build "$work/app.wxs" -arch $Arch -o "$work/$name.msi"
 if ($LASTEXITCODE) { throw 'Installer build failed' }
+& "$PSScriptRoot/test-msi-tables.ps1" -Path "$work/$name.msi" -Version $msiVersion
 & $Wix msi decompile "$work/$name.msi" -x "$work/check" -o "$work/check.wxs"
 if ($LASTEXITCODE) { throw 'Cannot extract installer' }
 $package=([xml](Get-Content -Raw -LiteralPath "$work/check.wxs")).Wix.Package
@@ -116,6 +119,20 @@ foreach ($entry in ([xml]$xml).SelectNodes("//*[local-name()='File']")) {
     if ((Get-FileHash -LiteralPath $entry.Source).Hash -ne (Get-FileHash -LiteralPath "$work/check/File/$($entry.Id)").Hash) {
         throw "Installer payload mismatch: $($entry.Id)"
     }
+}
+# A second build with a different ProductCode and one different text file.
+# Keep test fixtures out of the release directory.
+if ($SameVersionFixture) {
+    $old=New-Item -ItemType Directory -Path "$work/previous"
+    $notice='THIRD_PARTY_NOTICES.md'
+    Copy-Item -LiteralPath "$stage/$notice" -Destination $old
+    Add-Content -LiteralPath "$old/$notice" -Value 'Same-version test fixture'
+    $source=[Security.SecurityElement]::Escape((Get-Item "$stage/$notice").FullName)
+    $fixture=$xml.Replace($source,[Security.SecurityElement]::Escape((Get-Item "$old/$notice").FullName))
+    if ($fixture -ceq $xml) { throw 'No alternate payload for the same-version fixture' }
+    $fixture | Set-Content "$work/previous.wxs" -Encoding utf8NoBOM
+    & $Wix build "$work/previous.wxs" -arch $Arch -o $SameVersionFixture
+    if ($LASTEXITCODE) { throw 'Same-version MSI fixture build failed' }
 }
 # Use the candidate payload to test the transition to the final MSI version.
 # The fixture stays outside the distributable package directory.
