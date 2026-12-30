@@ -236,7 +236,7 @@ try {
         $exe=Join-Path $env:NOTFS_QA 'FixtureEditor.exe'
         $ready=Join-Path $env:NOTFS_QA "$Scenario.ready"
         $compiler="$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
-        & $compiler /nologo /target:winexe "/out:$exe" /reference:System.Windows.Forms.dll "$PSScriptRoot/FixtureEditor.cs"
+        & $compiler /nologo /target:winexe "/out:$exe" /reference:System.Windows.Forms.dll (Join-Path $PSScriptRoot 'FixtureEditor.cs')
         if ($LASTEXITCODE) { throw 'Test editor build failed' }
         # A visible, independent application on this disposable runner.
         $editor=Start-Process $exe -ArgumentList "`"$ready`"" -WindowStyle Normal -PassThru
