@@ -79,6 +79,8 @@ $xml=@"
     <Property Id="ARPPRODUCTICON" Value="NoTFS.ico" />
     <Property Id="NoTFSVersion" Value="$displayVersion" />
     <Property Id="NoTFSArch" Value="$Arch" />
+    <Property Id="REBOOT" Value="ReallySuppress" />
+    <Property Id="MSIRESTARTMANAGERCONTROL" Value="DisableShutdown" />
     <!-- Remove the old product inside the rollback transaction, before copying files. -->
     <MajorUpgrade Schedule="afterInstallInitialize" AllowSameVersionUpgrades="yes"
                   DowngradeErrorMessage="A newer version of NoTFS is already installed." />

@@ -4,6 +4,16 @@ param([Parameter(Mandatory)][string]$Path,[Parameter(Mandatory)][string]$Version
 $ErrorActionPreference='Stop'
 $installer=New-Object -ComObject WindowsInstaller.Installer
 $db=$installer.OpenDatabase((Get-Item -LiteralPath $Path).FullName,0)
+$policy=@{}
+$view=$db.OpenView('SELECT `Property`, `Value` FROM `Property`')
+try {
+    $view.Execute()
+    while ($row=$view.Fetch()) { $policy[$row.StringData(1)]=$row.StringData(2) }
+} finally { $view.Close() }
+if ($policy.REBOOT -cne 'ReallySuppress' -or $policy.MSIRESTARTMANAGERCONTROL -cne 'DisableShutdown') {
+    throw 'The package must prevent automatic reboots and application shutdown'
+}
+Write-Host 'PASS MSI defaults suppress restarts and automatic file owner shutdown'
 $sequence=@{}
 $view=$db.OpenView('SELECT `Action`, `Sequence` FROM `InstallExecuteSequence`')
 try {

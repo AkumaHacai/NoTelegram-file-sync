@@ -3,7 +3,7 @@
 ## 0.9.5-pre.1 for Windows 11 (test build)
 
 - Right-click the tray icon to see the queue and connection status. The top row opens NoTFS. Use the other two commands to pause or resume jobs and quit. If the custom menu cannot open, the Windows menu is still available.
-- The MSI has a new setup window for interactive installs and repairs. It shows which applications are using files, asks before canceling a running install and reports progress for each stage. Canceling an upgrade during copying lets Windows roll back to the previous client.
+- The MSI has a new setup window for interactive installs and repairs. It warns if the installed NoTFS client is running, asks before canceling a running install and reports progress for each stage. Canceling an upgrade during copying lets Windows roll back to the previous client.
 - The chat list stays open when a narrow window expands while its overlay is closing. A backup can retry a short SQLite lock before reporting a busy database.
 
 The automatic updater stays on the stable channel. For this preview, wait for transfers to finish and quit from the tray. Install the matching MSI or extract the ZIP into a new folder. Keep an independent backup and your recovery keys. The packages are unsigned. Compare the SHA-256 of your download with `SHA256SUMS.txt` on the [preview page](https://github.com/AkumaHacai/NoTelegram-file-sync/releases/tag/v0.9.5-pre.1). See [test coverage and limits](docs/status.md#095-pre1-tray-and-setup).

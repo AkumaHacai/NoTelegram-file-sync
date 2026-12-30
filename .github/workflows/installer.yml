@@ -382,11 +382,33 @@ jobs:
             if (Test-Path "$app\TfsDesktop.exe") { throw 'Preview upgrade uninstall failed' }
           }
           if (!$env:TAG) {
+            Invoke-NoTFSInstaller i (Get-Item previous/*.msi).FullName
+            $previous = Get-NoTFSProductCode
+            $originalFiles = Get-NoTFSChecksums $app
+            ./tools/setup-tests/Test-MsiWindow.ps1 -Package $msi -Scenario OwnerCancel
+            if ((Get-NoTFSProductCode) -eq $previous) {
+              Confirm-NoTFSPayload $app $originalFiles
+            } else { throw 'Canceled upgrade changed registration' }
+            ./tools/setup-tests/Test-MsiWindow.ps1 -Package $msi -Scenario OwnerRetry
+            try {
+              if ((Get-NoTFSProductCode) -eq $previous) { throw 'Retry did not upgrade the old version' }
+              Confirm-NoTFSPayload $app $payload
+              Write-Host "PASS third-party owner survived cancellation and retry upgraded the client on $env:ARCH"
+            } finally { Invoke-NoTFSInstaller x }
             ./tools/setup-tests/Test-MsiWindow.ps1 -Package $msi -Scenario Open
             try {
               Confirm-NoTFSPayload $app $payload
+              # Keep the DLL version unchanged to catch an ineffective default omus repair.
+              $dll = Join-Path $app 'TfsDesktop.dll'
+              $stamp = [Diagnostics.FileVersionInfo]::GetVersionInfo($dll).FileVersion
+              $stream = [IO.File]::Open($dll, 'Append', 'Write', 'None')
+              try { $stream.WriteByte(42) } finally { $stream.Dispose() }
+              if (!$stamp -or [Diagnostics.FileVersionInfo]::GetVersionInfo($dll).FileVersion -ne $stamp -or
+                  (Get-FileHash $dll).Hash -eq $payload['TfsDesktop.dll']) { throw 'Invalid DLL damage fixture' }
+              Remove-Item -LiteralPath "$app/THIRD_PARTY_NOTICES.md"
               ./tools/setup-tests/Test-MsiWindow.ps1 -Package $msi -Scenario Repair
               Confirm-NoTFSPayload $app $payload
+              Write-Host "PASS interactive repair restored damaged DLL ($stamp) and missing notice on $env:ARCH"
             } finally { Invoke-NoTFSInstaller x }
             if ($env:EARLIER_TAG) {
               Invoke-NoTFSInstaller i (Get-Item earlier/*.msi).FullName

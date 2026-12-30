@@ -3,13 +3,18 @@
 using namespace System.Windows.Automation
 param(
     [Parameter(Mandatory)][string]$Package,
-    [Parameter(Mandatory)][ValidateSet('WelcomeCancel','CopyCancel','Install','BusyCancel','InUse','Repair','Newer','Open')][string]$Scenario
+    [Parameter(Mandatory)][ValidateSet('WelcomeCancel','CopyCancel','Install','BusyCancel','InUse','Repair','Newer','Open',
+        'OwnerCancel','OwnerRetry')][string]$Scenario
 )
 $ErrorActionPreference='Stop'
 if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or $env:GITHUB_ACTIONS -ne 'true' -or !$env:NOTFS_QA) {
     throw 'Requires a disposable GitHub-hosted desktop'
 }
 Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes
+if (!('NoTFSFixture.LiveHeading' -as [type])) {
+    Add-Type -Path "$PSScriptRoot/LiveHeading.cs" -ReferencedAssemblies @(
+        [AutomationElement].Assembly.Location, [AutomationElementIdentifiers].Assembly.Location)
+}
 $root=[AutomationElement]::RootElement
 $labels=@{}
 foreach ($line in Get-Content -LiteralPath "$PSScriptRoot/../setup/Labels.txt") {
@@ -54,6 +59,11 @@ function Get-NoTFSControl([string]$id,[string]$key) {
 function Invoke-NoTFSButton($button) {
     Write-Host "Invoke $($button.Current.AutomationId) $($button.Current.Name)"
     $button.GetCurrentPattern([InvokePattern]::Pattern).Invoke()
+}
+function Confirm-NoTFSHeading([string]$key) {
+    $name=(Get-NoTFSControl 'Heading' $key).Current.Name
+    $null=Wait-NoTFSControl { $announcer.Last -ceq $name } "LiveRegionChanged ($key)" 6
+    Write-Host "PASS LiveRegionChanged $Scenario $key"
 }
 function Wait-NoTFSApp {
     $exe="$env:LOCALAPPDATA\Programs\NoTFS\TfsDesktop.exe"
@@ -199,11 +209,25 @@ public static extern bool PostMessageW(System.IntPtr hwnd,uint msg,System.UIntPt
     if (!$holder.WaitForExit(15000) -or $holder.ExitCode) { throw 'Installed NoTFS did not quit normally' }
 }
 
-$client=$holder=$wizard=$null
+$client=$holder=$wizard=$announcer=$editor=$null
 $tray=$Scenario -eq 'InUse' -and $env:INITIAL_TRAY -eq '0'
 $log=Join-Path $env:NOTFS_QA "full-$Scenario.log"
-$expected=switch ($Scenario) { 'CopyCancel' {1602} 'BusyCancel' {1602} 'WelcomeCancel' {1602} 'Newer' {1603} default {0} }
+$expected=switch -Wildcard ($Scenario) { '*Cancel' {1602} 'Newer' {1603} default {0} }
 try {
+    if ($Scenario -in 'OwnerCancel','OwnerRetry') {
+        $exe=Join-Path $env:NOTFS_QA 'FixtureEditor.exe'
+        $ready=Join-Path $env:NOTFS_QA "$Scenario.ready"
+        $compiler="$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
+        & $compiler /nologo /target:winexe "/out:$exe" /reference:System.Windows.Forms.dll "$PSScriptRoot/FixtureEditor.cs"
+        if ($LASTEXITCODE) { throw 'Test editor build failed' }
+        # A visible, independent application on this disposable runner.
+        $editor=Start-Process $exe -ArgumentList "`"$ready`"" -WindowStyle Normal -PassThru
+        $null=Wait-NoTFSControl {
+            $editor.Refresh()
+            if ($editor.HasExited) { throw 'Test editor failed to open the DLL' }
+            (Test-Path $ready) -and $editor.MainWindowTitle -eq 'QA File Owner'
+        } 'test editor locking the installed DLL' 15
+    }
     if ($Scenario -in 'InUse','BusyCancel','Open' -and (Get-Process TfsDesktop -ErrorAction SilentlyContinue)) {
         throw 'Unexpected NoTFS instance before UI launch'
     }
@@ -227,7 +251,9 @@ try {
         Write-Host "Running installed NoTFS during upgrade, tray=$tray"
     }
     $options=if ($Scenario -eq 'CopyCancel') { '/l*v!' } else { '/l*v' }
-    $client=Start-Process msiexec.exe -PassThru -ArgumentList "/i `"$Package`" /norestart $options `"$log`""
+    # Exercise the package policy for normal double-clicks, with no switch masking it.
+    $restart=if ($Scenario -in 'Open','Repair') { '' } else { '/norestart' }
+    $client=Start-Process msiexec.exe -PassThru -ArgumentList "/i `"$Package`" $restart $options `"$log`""
     $wizard=Wait-NoTFSControl { Find-NoTFSItem $root 'NoTFSSetup' ([TreeScope]::Children) } 'embedded WPF wizard'
     $owner=Get-Process -Id $wizard.Current.ProcessId
     if ($owner.Name -ne 'msiexec' -or $owner.SessionId -ne $client.SessionId -or
@@ -238,15 +264,16 @@ try {
     if ($Scenario -eq 'WelcomeCancel') {
         Invoke-NoTFSButton $secondary
     } else {
+        $announcer=[NoTFSFixture.LiveHeading]::new($wizard)
         Invoke-NoTFSButton $primary
         if ($Scenario -eq 'CopyCancel') {
             Wait-NoTFSFileCopy
             Invoke-NoTFSButton $secondary
-            $null=Get-NoTFSControl 'Heading' 'Confirm'
+            Confirm-NoTFSHeading 'Confirm'
             Invoke-NoTFSButton (Get-NoTFSControl 'Secondary' 'Stop')
         }
         if ($Scenario -in 'InUse','BusyCancel') {
-            $null=Get-NoTFSControl 'Heading' 'InUse'
+            Confirm-NoTFSHeading 'InUse'
             $names=Get-NoTFSControl 'Owners' ''
             if ($names.Current.Name -notmatch 'NoTFS' -or (Get-NoTFSControl 'Detail' '').Current.Name -notin $labels.Tray) {
                 throw 'No tray exit guidance for the installed application'
@@ -258,8 +285,24 @@ try {
                 Invoke-NoTFSButton (Get-NoTFSControl 'Primary' 'Retry')
             }
         }
-        $final=switch ($Scenario) { 'CopyCancel' {'Canceled'} 'BusyCancel' {'Canceled'} 'Newer' {'Newer'} 'Repair' {'Repaired'} default {'Done'} }
-        $null=Get-NoTFSControl 'Heading' $final
+        if ($editor) {
+            Confirm-NoTFSHeading 'InUse'
+            $names=(Get-NoTFSControl 'Owners' '').Current.Name
+            if ($editor.HasExited -or $names -notmatch 'NoTFS Test Editor|FixtureEditor|QA File Owner' -or
+                (Get-NoTFSControl 'Detail' '').Current.Name -notin $labels.Other) {
+                throw 'Expected a live external file owner and a retry instruction'
+            }
+            if ($Scenario -eq 'OwnerCancel') {
+                Invoke-NoTFSButton (Get-NoTFSControl 'Secondary' 'Cancel')
+            } else {
+                if (!$editor.CloseMainWindow() -or !$editor.WaitForExit(7000)) { throw 'Cannot release test lock' }
+                Invoke-NoTFSButton (Get-NoTFSControl 'Primary' 'Retry')
+            }
+        }
+        $final=switch -Wildcard ($Scenario) { '*Cancel' {'Canceled'} 'Newer' {'Newer'} 'Repair' {'Repaired'} default {'Done'} }
+        Confirm-NoTFSHeading $final
+        $announcer.Dispose()
+        $announcer=$null
         if ($Scenario -eq 'Open') { Invoke-NoTFSButton (Get-NoTFSControl 'Primary' 'Open') }
         else { Invoke-NoTFSButton (Get-NoTFSControl 'Secondary' 'Close') }
     }
@@ -270,6 +313,15 @@ try {
         throw 'Windows Installer rejected the embedded UI level'
     }
     $client=$null
+    if ($Scenario -eq 'OwnerCancel' -and $editor.HasExited) { throw 'MSI closed the unrelated editor' }
+    if (!$restart) {
+        foreach ($property in 'REBOOT = ReallySuppress','MSIRESTARTMANAGERCONTROL = DisableShutdown') {
+            if (!(Select-String -Quiet -SimpleMatch "Property(S): $property" -LiteralPath $log)) {
+                throw "Missing $property at the MSI engine"
+            }
+        }
+        Write-Host "PASS $Scenario suppresses automatic restarts and shutdown without /norestart"
+    }
     if ($Scenario -eq 'BusyCancel') {
         if ($holder.HasExited -or (Select-String -Quiet -SimpleMatch 'Doing action: InstallInitialize' -LiteralPath $log)) {
             throw 'The busy upgrade touched the client or entered the transaction'
@@ -294,5 +346,10 @@ try {
     }
     throw
 } finally {
+    if ($editor -and !$editor.HasExited) {
+        $null=$editor.CloseMainWindow()
+        if (!$editor.WaitForExit(7000)) { throw 'Cannot close test editor' }
+    }
+    if ($announcer) { $announcer.Dispose() }
     if ($settings) { $settings.DeleteValue('Background',$false); $settings.Dispose() }
 }

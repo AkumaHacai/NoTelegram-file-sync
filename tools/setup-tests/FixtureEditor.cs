@@ -1,0 +1,24 @@
+// An unrelated editor on a disposable Windows runner. The window and the
+// handle refer to a single file of the synthetic installation.
+using System;
+using System.IO;
+using System.Windows.Forms;
+[assembly: System.Reflection.AssemblyTitle("NoTFS Test Editor")]
+[assembly: System.Reflection.AssemblyDescription("QA File Owner")]
+class FixtureEditor
+{
+    [STAThread]
+    static void Main(string[] args)
+    {
+        if (Environment.GetEnvironmentVariable("RUNNER_ENVIRONMENT") != "github-hosted" ||
+            Environment.GetEnvironmentVariable("GITHUB_ACTIONS") != "true" || args.Length != 1) return;
+        var file = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+            "Programs", "NoTFS", "TfsDesktop.dll");
+        using (var stream = File.Open(file, FileMode.Open, FileAccess.Read, FileShare.Read))
+        using (var form = new Form { Text = "QA File Owner" })
+        {
+            form.Shown += delegate { File.WriteAllText(args[0], "ready"); };
+            Application.Run(form);
+        }
+    }
+}

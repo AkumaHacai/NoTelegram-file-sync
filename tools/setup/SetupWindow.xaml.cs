@@ -9,6 +9,7 @@ using System.Runtime.InteropServices;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Automation;
+using System.Windows.Automation.Peers;
 using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Interop;
@@ -200,6 +201,13 @@ namespace NoTFS.Setup
                 CenterSecondary();
             }
             Secondary.Focus();
+            AnnounceHeading();
+        }
+
+        private void AnnounceHeading()
+        {
+            if (AutomationPeer.ListenerExists(AutomationEvents.LiveRegionChanged))
+                UIElementAutomationPeer.CreatePeerForElement(Heading)?.RaiseAutomationEvent(AutomationEvents.LiveRegionChanged);
         }
 
         internal Task<bool> AskRetry(string[] names)
@@ -222,6 +230,7 @@ namespace NoTFS.Setup
             ShowActions(retry ? "Retry" : "Continue");
             Secondary.Content = labels[retry ? "Cancel" : "Stop"];
             Primary.Focus();
+            AnnounceHeading();
             return question.Task;
         }
 
