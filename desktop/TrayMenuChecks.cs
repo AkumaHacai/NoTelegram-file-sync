@@ -2,6 +2,9 @@ using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Automation.Peers;
 using Microsoft.UI.Xaml.Automation.Provider;
+using Microsoft.UI.Windowing;
+using System.Runtime.InteropServices;
+using Windows.System;
 using Windows.Foundation;
 using Windows.Graphics;
 
@@ -40,10 +43,35 @@ public sealed partial class TrayMenu
         var idle=new TrayStatus(0,false,false,false,null);
         var actions=new List<int>();
         Chosen+=actions.Add;
+        using var limit=new CancellationTokenSource(TimeSpan.FromSeconds(25));
+        var display=DisplayArea.Primary;
+        var work=display.WorkArea;
+        var anchor=new PointInt32(display.OuterBounds.X+work.X+work.Width-1,
+            display.OuterBounds.Y+work.Y+work.Height-1);
+        ShowAt(anchor,idle);
+        while(!OpenWindow.IsLoaded) await Task.Delay(20,limit.Token);
+        await CheckPlaced(idle);
+        if(!MoveFocus(VirtualKey.Down) || OpenWindow.FocusState!=FocusState.Keyboard ||
+           !MoveFocus(VirtualKey.Down) || PauseJobs.FocusState!=FocusState.Keyboard ||
+           !MoveFocus(VirtualKey.Up) || OpenWindow.FocusState!=FocusState.Keyboard ||
+           !MoveFocus(VirtualKey.Up) || QuitApp.FocusState!=FocusState.Keyboard)
+            throw new InvalidDataException("Pointer to keyboard tray navigation");
+        var expanded=idle with {Paused=true,Waiting=12345678,Offline=true,Notice=Locale.T("Требуется решение")};
+        Refresh(expanded);
+        await CheckPlaced(expanded);
+        Refresh(idle);
+        await CheckPlaced(idle);
+        Dismiss();
+        Refresh(expanded);
+        if(AppWindow.IsVisible || _status!=idle) throw new InvalidDataException("Hidden tray refreshed");
+        ShowAt(anchor,idle,keyboard:true);
+        await CheckPlaced(idle);
+        if(!MoveFocus(VirtualKey.Down) || PauseJobs.FocusState!=FocusState.Keyboard)
+            throw new InvalidDataException("Keyboard tray navigation");
+        App.Record("First tray show, refresh, anchoring and arrow navigation passed");
+        Dismiss();
         AppWindow.MoveAndResize(new(-30000,-30000,256,256));
         AppWindow.Show(false);
-        using var limit=new CancellationTokenSource(TimeSpan.FromSeconds(15));
-        while(!OpenWindow.IsLoaded) await Task.Delay(20,limit.Token);
         if(!_commands.Select(AutomationProperties.GetAutomationId)
            .SequenceEqual(["TrayOpen","TrayPause","TrayQuit"])) throw new InvalidDataException("Invalid tray commands");
 
@@ -108,7 +136,54 @@ public sealed partial class TrayMenu
         CommandClicked(QuitApp,null!);
         if(AppWindow.IsVisible || !actions.SequenceEqual([1,2,3])) throw new InvalidDataException("Tray dismiss executed a command");
 
+        async Task CheckPlaced(TrayStatus expected)
+        {
+            // Inspect the actual window before any test-driven measure or resize.
+            await Task.Delay(80,limit.Token);
+            Surface.UpdateLayout();
+            var size=AppWindow.Size;
+            double scale=Surface.XamlRoot.RasterizationScale;
+            if(!AppWindow.IsVisible || _status!=expected || Math.Abs(size.Height-Surface.DesiredSize.Height*scale)>2 ||
+               Bounds(QuitApp).Bottom>Surface.ActualHeight+1 || AppWindow.Position.Y+size.Height!=anchor.Y)
+                throw new InvalidDataException($"Tray height {size.Height}, expected {Surface.DesiredSize.Height*scale}, " +
+                    $"bottom {AppWindow.Position.Y+size.Height}, anchor {anchor.Y}, visible {AppWindow.IsVisible}");
+        }
+
         Rect Bounds(FrameworkElement element)=>element.TransformToVisual(Surface)
             .TransformBounds(new Rect(0,0,element.ActualWidth,element.ActualHeight));
+    }
+}
+
+internal sealed partial class TrayHost
+{
+    [DllImport("user32.dll")] private static extern int GetMenuItemCount(nint menu);
+    [DllImport("user32.dll")] private static extern uint GetMenuItemID(nint menu,int position);
+
+    internal static void CheckFallback(nint owner)
+    {
+        if(!App.Smoke) throw new InvalidOperationException();
+        using var host=new TrayHost(owner,()=>false);
+        var status=new TrayStatus(3,true,false,true,null);
+        var actions=new List<int>();
+        host.Command+=actions.Add;
+        host.ShowMenu(status,()=>throw new COMException("fixture"),Inspect);
+        host.ShowMenu(status,()=>
+        {
+            // Ask the installed WinUI runtime for its real markup exception type.
+            Microsoft.UI.Xaml.Markup.XamlReader.Load("<NoTFSInvalidXml");
+            throw new InvalidDataException("Malformed XAML accepted");
+        },Inspect);
+        if(!actions.SequenceEqual([2,2]) || MenuUnavailable(new OutOfMemoryException()))
+            throw new InvalidDataException("Tray fallback dispatch or fatal exception filter");
+        App.Record("Native fallback menu handles COM and markup errors");
+
+        int Inspect(nint menu,PointInt32 point)
+        {
+            int count=GetMenuItemCount(menu);
+            if(count!=status.Lines().Count()+4 || GetMenuItemID(menu,count-3)!=1 ||
+               GetMenuItemID(menu,count-2)!=2 || GetMenuItemID(menu,count-1)!=3)
+                throw new InvalidDataException("Invalid Win32 fallback menu");
+            return 2;
+        }
     }
 }

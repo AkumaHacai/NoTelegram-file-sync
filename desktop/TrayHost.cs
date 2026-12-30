@@ -5,7 +5,7 @@ namespace TfsDesktop;
 
 // One subclass per window, including when Explorer restarts. The shell copies
 // the icon. We keep the original handle until the window has been detached.
-internal sealed class TrayHost : IDisposable
+internal sealed partial class TrayHost : IDisposable
 {
     [StructLayout(LayoutKind.Sequential,CharSet=CharSet.Unicode)]
     private struct IconData
@@ -146,8 +146,10 @@ internal sealed class TrayHost : IDisposable
         return DefSubclassProc(window,message,w,l);
     }
 
-    private static bool MenuUnavailable(Exception ex)=>ex is COMException or InvalidOperationException or
-        NotImplementedException or NotSupportedException or UnauthorizedAccessException or ArgumentException;
+    // WinUI projects markup failures to different exception types across SDKs.
+    // Only the optional flyout is replaceable. Never retry a resource failure.
+    private static bool MenuUnavailable(Exception ex)=>ex.GetBaseException() is not
+        (OutOfMemoryException or StackOverflowException or AccessViolationException);
 
     private void ReleaseMenu()
     {
@@ -172,14 +174,18 @@ internal sealed class TrayHost : IDisposable
 
     internal void Menu(TrayStatus status)
     {
-        if(!Visible) return;
+        if(Visible) ShowMenu(status,static ()=>new TrayMenu(),TrackMenu);
+    }
+
+    private void ShowMenu(TrayStatus status,Func<TrayMenu> create,Func<nint,PointInt32,int> track)
+    {
         PointInt32 point=default;
         try
         {
             point=MenuPoint(out bool keyboard);
             if(_menu==null)
             {
-                _menu=new();
+                _menu=create();
                 _menu.Chosen+=choice=>Command?.Invoke(choice);
             }
             _menu.ShowAt(point,status,keyboard);
@@ -188,12 +194,20 @@ internal sealed class TrayHost : IDisposable
         {
             // Keep the original system menu usable if the extra XAML window is unavailable.
             ReleaseMenu();
-            int choice=SystemMenu(status,point);
+            int choice=SystemMenu(status,point,track);
             if(choice!=0) Command?.Invoke(choice);
         }
     }
 
-    private int SystemMenu(TrayStatus status,PointInt32 point)
+    private int TrackMenu(nint menu,PointInt32 point)
+    {
+        SetForegroundWindow(icon.Window);
+        int choice=TrackPopupMenu(menu,0x102,point.X,point.Y,0,icon.Window,0);
+        PostMessage(icon.Window,0,0,0);
+        return choice;
+    }
+
+    private static int SystemMenu(TrayStatus status,PointInt32 point,Func<nint,PointInt32,int> track)
     {
         var menu=CreatePopupMenu();
         if(menu==0) return 0;
@@ -204,10 +218,7 @@ internal sealed class TrayHost : IDisposable
             AppendMenu(menu,0,1,Locale.T("Открыть NoTFS"));
             AppendMenu(menu,0,2,status.PauseCommand);
             AppendMenu(menu,0,3,Locale.T("Завершить работу NoTFS"));
-            SetForegroundWindow(icon.Window);
-            int choice=TrackPopupMenu(menu,0x102,point.X,point.Y,0,icon.Window,0);
-            PostMessage(icon.Window,0,0,0);
-            return choice;
+            return track(menu,point);
         }
         finally { DestroyMenu(menu); }
     }

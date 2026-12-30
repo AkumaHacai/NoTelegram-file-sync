@@ -70,7 +70,13 @@ public sealed partial class TrayMenu : Window
             {
                 if(e.WindowActivationState==WindowActivationState.Deactivated) HideMenu();
             };
-            Surface.Loaded+=(_,_)=>FocusFirst();
+            Surface.Loaded+=(_,_)=>
+            {
+                // Template, font and scale are final only once the XAML tree has loaded.
+                if(_closing || !AppWindow.IsVisible) return;
+                Place();
+                FocusFirst();
+            };
             AppWindow.Closing+=(_,e)=>{ if(!_closing) { e.Cancel=true; Dismiss(); } };
         }
         catch { Close(); throw; }
@@ -178,18 +184,21 @@ public sealed partial class TrayMenu : Window
     private void MenuKey(object sender,KeyRoutedEventArgs args)
     {
         if(args.Key==VirtualKey.Escape) { args.Handled=true; Dismiss(); return; }
-        int current=Array.FindIndex(_commands,b=>b.FocusState!=FocusState.Unfocused);
-        if(current<0) current=0;
-        int next=args.Key switch {
+        if(MoveFocus(args.Key)) args.Handled=true;
+    }
+
+    private bool MoveFocus(VirtualKey key)
+    {
+        // Pointer focus is invisible. The first arrow should reveal the first/last item.
+        int current=Array.FindIndex(_commands,b=>b.FocusState==FocusState.Keyboard);
+        int next=key switch {
             VirtualKey.Down=>(current+1)%_commands.Length,
-            VirtualKey.Up=>(current+_commands.Length-1)%_commands.Length,
+            VirtualKey.Up=>current<=0 ? _commands.Length-1 : current-1,
             VirtualKey.Home=>0,
             VirtualKey.End=>_commands.Length-1,
             _=>-1
         };
-        if(next<0) return;
-        args.Handled=true;
-        _commands[next].Focus(FocusState.Keyboard);
+        return next>=0 && _commands[next].Focus(FocusState.Keyboard);
     }
 
     private void CommandClicked(object sender,RoutedEventArgs args)

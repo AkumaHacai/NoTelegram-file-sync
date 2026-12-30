@@ -58,6 +58,7 @@ public sealed partial class MainWindow
             App.Record(step);
         }
         await TrayMenu.CheckMenu();
+        TrayHost.CheckFallback(WindowNative.GetWindowHandle(this));
         var channel=Guid.NewGuid();
         string sandbox=@"Software\NoTFS-Lifetime-"+channel.ToString("N");
         using var owner=new Activation(channel);
