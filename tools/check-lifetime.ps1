@@ -23,6 +23,9 @@ if($ExpectUnavailableTray) {
 } else {
     Test-NoTFSLifetime @('--smoke-test','--lifetime-test') 'running and queued work stopped'
     $handoff=Get-Content -LiteralPath $log
+    if($handoff -notcontains 'tray survives a failed update and opens its menu without showing the main window') {
+        throw 'Missing notification area recovery check'
+    }
     if($handoff -notcontains 'Tray XAML detached before window close' -or
        $handoff -notcontains 'live tray menu opened before update' -or
        $handoff -notcontains 'tray window released before main Closed' -or

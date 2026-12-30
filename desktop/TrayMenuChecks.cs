@@ -214,6 +214,20 @@ internal sealed partial class TrayHost
     internal bool HasMenuForTest=>App.Smoke && _menu!=null;
     internal bool MenuOpenForTest=>App.Smoke && _menu?.AppWindow.IsVisible==true;
 
+    internal void CheckIconRecovery()
+    {
+        if(!App.Smoke || !Visible) throw new InvalidOperationException();
+        // Enter the failed-update path with a real icon still owned by Explorer.
+        RestoreIcon();
+        if(!Visible || !Shell_NotifyIcon(1,ref icon))
+            throw new InvalidDataException("A transient modify failure stranded the existing tray icon");
+        // The opposite case: Explorer really did discard our registration.
+        if(!Shell_NotifyIcon(2,ref icon)) throw new InvalidDataException("Unable to remove the test icon");
+        RestoreIcon();
+        if(!Visible || !Shell_NotifyIcon(1,ref icon))
+            throw new InvalidDataException("Did not restore a missing tray icon");
+    }
+
     [DllImport("user32.dll")] private static extern int GetMenuItemCount(nint menu);
     [DllImport("user32.dll")] private static extern uint GetMenuItemID(nint menu,int position);
 

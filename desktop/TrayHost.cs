@@ -99,8 +99,14 @@ internal sealed partial class TrayHost : IDisposable
         if(show && icon.Icon==0) return false;
         if(show && !Shell_NotifyIcon(0,ref icon))
         {
-            if(App.Smoke) App.Record($"Tray NIM_ADD failed, status={Marshal.GetLastPInvokeError()}");
-            return false;
+            // A timed-out modify may have left this HWND and ID registered.
+            // Reuse that icon if Explorer declined the duplicate add.
+            int error=Marshal.GetLastPInvokeError();
+            if(!Shell_NotifyIcon(1,ref icon))
+            {
+                if(App.Smoke) App.Record($"Tray NIM_ADD failed, status={error}");
+                return false;
+            }
         }
         if(!show) Shell_NotifyIcon(2,ref icon);
         Visible=show;

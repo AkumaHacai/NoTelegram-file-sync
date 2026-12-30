@@ -129,6 +129,12 @@ public sealed partial class MainWindow
             Check(created!=0 && PostMessageW(handle,created,0,0),"repeat taskbar notification posted");
             await Task.Delay(250);
             Check(_tray?.Visible==true && !AppWindow.IsVisible,"repeat taskbar notification preserves one reachable icon");
+            shell!.CheckIconRecovery();
+            TrayCommand(0);
+            await Task.Delay(150);
+            Check(shell.MenuOpenForTest && !AppWindow.IsVisible && _background,
+                "tray survives a failed update and opens its menu without showing the main window");
+            shell.ReleaseMenu();
             var start=new ProcessStartInfo(Environment.ProcessPath!){UseShellExecute=false,CreateNoWindow=true};
             start.ArgumentList.Add("--smoke-test");
             start.ArgumentList.Add("--forward-fixture");
