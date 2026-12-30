@@ -61,5 +61,91 @@ Invoke-TestMSI x new
 Invoke-TestMSI i old
 ./tools/setup-tests/Test-MsiWindow.ps1 -Package $package -Scenario OwnerCancel
 ./tools/setup-tests/Test-MsiWindow.ps1 -Package $package -Scenario OwnerRetry
+# Verify default no-reboot handling even when the owner cannot be released.
+# Keep the original open handle in an independent hidden test process.
+& ./tools/test-msi-tables.ps1 -Path $package -Version '0.9.501'
+$ready="$env:NOTFS_QA/lock.ready"
+$guard="$env:NOTFS_QA/HiddenEditor.exe"
+$env:QA_HIDDEN='1'
+& "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /target:winexe "/out:$guard" /reference:System.Windows.Forms.dll (Join-Path $PSScriptRoot 'FixtureEditor.cs')
+if ($LASTEXITCODE) {throw 'Cannot build test owner'}
+$owner=Start-Process $guard -ArgumentList "`"$ready`"" -WindowStyle Hidden -PassThru
+try {
+    $clock=[Diagnostics.Stopwatch]::StartNew()
+    while (!(Test-Path $ready)) {
+        if ($owner.HasExited -or $clock.Elapsed.TotalSeconds -gt 12) { throw 'Could not open installed file' }
+        Start-Sleep -Milliseconds 80
+    }
+    $p=Start-Process msiexec.exe -PassThru -WindowStyle Hidden -ArgumentList "/i `"$package`" /qn REINSTALL=ALL REINSTALLMODE=amus /l*v held.log"
+    if (!$p.WaitForExit(70000)) {throw 'Quiet repair stalled'}
+    $held=$owner.HasExited
+    $pending=Select-String -Quiet -LiteralPath 'held.log' -Pattern 'ScheduleReboot|Must reboot|Scheduling reboot|Scheduling .* at (reboot|restart)|ReplacedInUseFiles|PendingFileRename|Scheduling file .* replaced|Scheduling file .*overwrite'
+    $suppressed=Select-String -Quiet -SimpleMatch 'Property(S): REBOOT = ReallySuppress' 'held.log'
+    Write-Host "QUIET_REPAIR code=$($p.ExitCode) ownerExited=$held suppressed=$suppressed pending=$([bool]$pending)"
+    Get-Content held.log | Where-Object {$_ -match 'MainEngineThread is returning|RESTART MANAGER.*shut|^Property\(S\): (REBOOT |ReplacedInUseFiles|REINSTALLMODE|MSIRESTARTMANAGERCONTROL)|File in Use:|Scheduling reboot'} | Select-Object -Last 10
+    if (!$suppressed -or $held -or $p.ExitCode -notin 0,3010) {throw 'Unexpected shutdown or quiet repair outcome'}
+} finally {
+    Set-Content -LiteralPath "$ready.done" 'close'
+    if (!$owner.WaitForExit(6000)) {throw 'Test editor did not release its file'}
+}
 Invoke-TestMSI x new
 Write-Host "PASS fixture install, repair, owner cancel and retry, uninstall on $arch"
+
+# Ask the real cost engine for more space than available. No volume is
+# formatted or filled. The only possible file writes are the two fixture files.
+$free=([IO.DriveInfo]::new([IO.Path]::GetPathRoot($install))).AvailableFreeSpace
+$units=[int][Math]::Ceiling($free / 1GB)+6
+if ($units -gt 1500) {throw 'Unexpected test disk size'}
+$cost=(1..$units|ForEach-Object {'<ReserveCost Id="R'+$_+'" Directory="INSTALLFOLDER" RunLocal="1073741824" RunFromSource="0" />'}) -join [Environment]::NewLine
+$xml.Replace('<File Id="F1"', $cost+'<File Id="F1"') | Set-Content shortage.wxs -Encoding utf8NoBOM
+./target/wix/wix.exe build shortage.wxs -arch $arch -o shortage.msi
+if ($LASTEXITCODE) {throw 'Cannot build the ReserveCost fixture'}
+$short=(Get-Item shortage.msi).FullName
+$app=Start-Process msiexec.exe -PassThru -WindowStyle Hidden -ArgumentList "/i `"$short`" /norestart /l*v shortage.log"
+$root=[Windows.Automation.AutomationElement]::RootElement
+function Find-UIItem($scope,$id) {
+    $scope.FindFirst([Windows.Automation.TreeScope]::Descendants,[Windows.Automation.PropertyCondition]::new(
+      [Windows.Automation.AutomationElement]::AutomationIdProperty,$id))
+}
+function Click-UIItem($item){$item.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()}
+$clock=[Diagnostics.Stopwatch]::StartNew()
+$started=$false
+$heading=''
+while (!$app.HasExited -and $clock.Elapsed.TotalSeconds -lt 50) {
+    Start-Sleep -Milliseconds 180
+    try {
+        $wizard=$root.FindFirst([Windows.Automation.TreeScope]::Children,[Windows.Automation.PropertyCondition]::new(
+          [Windows.Automation.AutomationElement]::AutomationIdProperty,'NoTFSSetup'))
+        if (!$wizard) {continue}
+        if ((Get-Process -Id $wizard.Current.ProcessId).Name -ne 'msiexec') {throw 'Not a wizard'}
+        if (!$started) {
+            $primary=Find-UIItem $wizard 'Primary'
+            if (!$primary -or $primary.Current.Name -ne 'Install') {continue}
+            Click-UIItem $primary
+            $started=$true
+            continue
+        }
+        $dialogs=$wizard.FindAll([Windows.Automation.TreeScope]::Descendants,[Windows.Automation.PropertyCondition]::new(
+            [Windows.Automation.AutomationElement]::ClassNameProperty,'#32770'))
+        foreach($dlg in $dialogs) {
+            if ($dlg.Current.ProcessId -ne $wizard.Current.ProcessId) {continue}
+            foreach ($id in '2','1') {
+                $button=Find-UIItem $dlg $id
+                if ($button -and $button.Current.Name -in 'Cancel','OK') { Write-Host "DISK dialog $($button.Current.Name)"; Click-UIItem $button;break}
+            }
+        }
+        $second=Find-UIItem $wizard 'Secondary'
+        if ($second.Current.Name -eq 'Close') {
+            $heading=(Find-UIItem $wizard 'Heading').Current.Name
+            Click-UIItem $second
+            break
+        }
+    } catch [Windows.Automation.ElementNotAvailableException] { }
+}
+$null=$app.WaitForExit(3000)
+Get-Content shortage.log | Where-Object {$_ -match '^Property\(S\): (OutOfDiskSpace|PrimaryVolumeSpace)|[Aa]ction ended.*(InstallValidate|InstallFiles)|[Ee]rror 1307|MainEngineThread is returning|[Nn]ot enough disk|[Ii]nsufficient disk'} | Select-Object -Last 12
+$written=Test-Path "$install/TfsDesktop.dll"
+Write-Host "DISK requestedGiB=$units free=$free code=$($app.ExitCode) heading=[$heading] wroteFiles=$written"
+if ($written -or !$app.HasExited -or $app.ExitCode -notin 1602,1603 -or !$heading -or
+    !(Select-String -LiteralPath 'shortage.log' -Pattern 'OutOfDiskSpace.+1|error 1307|[Nn]ot enough.*space|[Ii]nsufficient disk' -Quiet)) {throw 'Unexpected disk shortage result'}
+Write-Host "PASS real Windows Installer cost rejection on $arch"

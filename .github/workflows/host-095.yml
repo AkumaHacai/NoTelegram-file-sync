@@ -28,7 +28,7 @@ jobs:
         with:
           persist-credentials: false
           path: candidate
-          ref: 5abf781cfb2817d6e846fc6d13811e64672a115c
+          ref: 8fc001baeaa9935f52146de7f2065d25d672d1d6
       - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73
         with:
           dotnet-version: '10.0.x'
