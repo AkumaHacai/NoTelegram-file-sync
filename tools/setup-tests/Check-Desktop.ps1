@@ -190,8 +190,13 @@ function Invoke-InstalledMSI([string]$action,[string]$path=$Package) {
     $job=Start-Process msiexec.exe -PassThru -WindowStyle Hidden -ArgumentList "/$action `"$path`" /qn /norestart"
     if (!$job.WaitForExit(90000) -or $job.ExitCode){throw "MSI /$action failed with $($job.ExitCode)"}
 }
-function Show-Wizard {
-    $script:client=Start-Process msiexec.exe -PassThru -WindowStyle Hidden -ArgumentList "/i `"$Package`" /norestart"
+function Show-Wizard([string]$logPath) {
+    $argsMSI="/i `"$Package`" /norestart"
+    if ($logPath) {
+        $argsMSI+=" /l*v `"$logPath`""
+        if ($env:COMPARE_REPLACE -eq '1') { $argsMSI+=' REINSTALLMODE=amus' }
+    }
+    $script:client=Start-Process msiexec.exe -PassThru -WindowStyle Hidden -ArgumentList $argsMSI
     $win=Wait-For {Get-Child $root 'NoTFSSetup' ([TreeScope]::Children)} 'embedded installer'
     if ((Get-Process -Id $win.Current.ProcessId).Name -ne 'msiexec') {throw 'Unexpected window'}
     [void][TestDesktop.Shell]::SetForegroundWindow([IntPtr]$win.Current.NativeWindowHandle)
@@ -211,6 +216,7 @@ function Test-PreviewUpgrade {
     & "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /target:winexe "/out:$exe" /reference:System.Windows.Forms.dll (Join-Path $PSScriptRoot 'FixtureEditor.cs')
     if ($LASTEXITCODE) {throw 'Cannot build an unrelated editor'}
     $editor=Start-Process $exe -ArgumentList "`"$signal`"" -PassThru -WindowStyle Hidden
+    $trace="$env:RUNNER_TEMP\preview-upgrade.log"
     try {
         $null=Wait-For { if($editor.HasExited){throw 'No test lock'};Test-Path $signal } 'hidden owner'
         $editor.Refresh()
@@ -220,14 +226,39 @@ function Test-PreviewUpgrade {
             $exclusive.Dispose()
             throw 'Test lock was not held'
         } catch [IO.IOException] {Write-Host 'PASS hidden editor holds the existing DLL'}
-        $wizard=Show-Wizard
+        $wizard=Show-Wizard $trace
         Click-Control $wizard 'Primary'
-        $null=Wait-For { (Get-Child $wizard 'Heading').Current.Name -eq 'Files in use' } 'in-use warning from MSI' 60
+        $states=@{}
+        $null=Wait-For {
+            $heading=(Get-Child $wizard 'Heading').Current.Name
+            $state="Dialog [$heading], appExited=$($editor.HasExited), action=$((Get-Child $wizard 'ActionText').Current.Name)"
+            if (!$states[$state]) {Write-Host $state; $states[$state]=$true}
+            if ($heading -in 'NoTFS is installed','NoTFS repaired','Installation canceled','Could not install NoTFS' -or
+                $client.HasExited) {throw "Unexpected result instead of a lock notification: $state"}
+            $heading -eq 'Files in use'
+        } 'in-use warning from MSI' 45
         if ($editor.HasExited -or (Get-Child $wizard 'Owners').Current.Name -notmatch 'NoTFS Test Editor|PreviewTestEditor|QA File Owner') {
             throw 'Windows closed or failed to identify the hidden editor'
         }
         Save-Window $wizard 'external' $wizard.Current.ProcessId
         Write-Host "PASS identified hidden third-party file owner before upgrading $old"
+    } catch {
+        if (!$client.HasExited) {
+            Save-Window $wizard 'failure' $wizard.Current.ProcessId
+            $close=Get-Child $wizard 'Secondary'
+            if ($close.Current.Name -eq 'Close') {
+                Click-Control $wizard 'Secondary'
+                [void]$client.WaitForExit(30000)
+            }
+        }
+        Write-Host "Owner exited=$($editor.HasExited); setup exited=$($client.HasExited); code=$($client.ExitCode)"
+        if (Test-Path $dll) { Write-Host "Installed version $((Get-Item $dll).VersionInfo.ProductVersion)" }
+        if (Test-Path $trace) {
+            Get-Content -LiteralPath $trace | Where-Object {
+                $_ -match 'RESTART MANAGER|Restart Manager|File: TfsDesktop.dll|TfsDesktop.dll;|FileCopy\(SourceName=[^,]*TfsDesktop.dll|RemoveExistingProducts|FilesInUse|REINSTALLMODE|ReplacedInUseFiles|MainEngineThread is returning|MSIRESTARTMANAGERCONTROL|Return value 3'
+            } | ForEach-Object { Write-Host $_.Substring(0,[Math]::Min(390,$_.Length)) }
+        }
+        throw
     } finally {
         Set-Content -LiteralPath "$signal.done" 'close'
         if (!$editor.WaitForExit(7000)) {throw 'Cannot release file'}
