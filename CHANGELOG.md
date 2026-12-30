@@ -1,5 +1,14 @@
 # NoTFS changes
 
+## 0.9.5 for Windows 11
+
+- Right-click the tray icon to check the queue, open NoTFS from the top row, pause or resume jobs and quit. NoTFS recovers the icon after Explorer restarts and can fall back to the Windows menu.
+- Open the MSI for guided setup and repair. The installer reports progress, asks before canceling and announces prompts and results to screen readers. Repair replaces damaged files even when their version has not changed.
+- When a file is busy, setup lets you close the application yourself. An unattended update can stop safely without closing an editor or restarting Windows.
+- The chat pane stays visible when the window expands during a transition. Backups retry brief SQLite locks.
+
+Wait for transfers to finish before upgrading from 0.9.4 or 0.9.5-pre.1. Quit from the tray before running the MSI manually. Extract the portable ZIP into a new folder. Packages are unsigned. Check the [release checksums](https://github.com/AkumaHacai/NoTelegram-file-sync/releases/download/v0.9.5/SHA256SUMS.txt) and [test results](docs/status.md#095-tray-and-setup).
+
 ## 0.9.5-pre.1 for Windows 11 (test build)
 
 - Right-click the tray icon to see the queue and connection status. The top row opens NoTFS. Use the other two commands to pause or resume jobs and quit. If the custom menu cannot open, the Windows menu is still available.

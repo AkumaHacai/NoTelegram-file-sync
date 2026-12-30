@@ -30,5 +30,6 @@ if ((Get-NoTFSMsiVersion '0.9.0' 'pre.2') -cne '0.9.2' -or
     (Get-NoTFSMsiVersion '0.9.3' '') -cne '0.9.399' -or
     (Get-NoTFSMsiVersion '0.9.4' '') -cne '0.9.499' -or
     (Get-NoTFSMsiVersion '0.9.5' 'pre.1') -cne '0.9.501' -or
+    (Get-NoTFSMsiVersion '0.9.5' '') -cne '0.9.599' -or
     (Get-NoTFSMsiVersion '1.0.1' 'pre.1') -cne '1.0.101') { throw 'MSI mapping drift' }
 Write-Host 'PASS MSI preview, stable, patch, bounds and invalid versions'

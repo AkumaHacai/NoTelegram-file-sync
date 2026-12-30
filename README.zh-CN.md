@@ -8,15 +8,15 @@ NoTFS 可以将电脑上的文件夹连接到 Telegram 的**收藏夹**、你管
 
 [Telegram 反馈机器人](https://t.me/ReplyForMe_app)
 
-**Windows 11 x64 和 ARM64 / NoTFS 0.9.4 / Apache-2.0**
+**Windows 11 x64 和 ARM64 / NoTFS 0.9.5 / Apache-2.0**
 
-**[0.9.4 更新内容](https://github.com/AkumaHacai/NoTelegram-file-sync/releases/tag/v0.9.4)**
+**[0.9.5 更新内容](https://github.com/AkumaHacai/NoTelegram-file-sync/releases/tag/v0.9.5)**
 
-拖动窗口边缘时，文件列表跟随窗口大小变化更流畅。在宽屏和紧凑布局之间切换时，聊天侧栏不会再让文件列表突然跳动。
+右键单击托盘图标即可查看传输队列。点击首行可打开 NoTFS，也可以直接在菜单中暂停任务或退出。运行 MSI 时，新的安装窗口会引导你安装或修复 NoTFS。
 
 [下载 MSI 或 ZIP](https://github.com/AkumaHacai/NoTelegram-file-sync/releases/latest) / [快速上手](#快速上手) / [定时任务](#文件版本和完整备份) / [代理](#通过代理连接) / [恢复备份](#恢复加密备份) / [测试记录](docs/status.md) / [开发计划](ROADMAP.md)
 
-[MSI x64](https://github.com/AkumaHacai/NoTelegram-file-sync/releases/download/v0.9.4/NoTFS-0.9.4-win-x64.msi) / [MSI ARM64](https://github.com/AkumaHacai/NoTelegram-file-sync/releases/download/v0.9.4/NoTFS-0.9.4-win-arm64.msi) / [ZIP x64](https://github.com/AkumaHacai/NoTelegram-file-sync/releases/download/v0.9.4/NoTFS-0.9.4-win-x64.zip) / [ZIP ARM64](https://github.com/AkumaHacai/NoTelegram-file-sync/releases/download/v0.9.4/NoTFS-0.9.4-win-arm64.zip) / [SHA-256](https://github.com/AkumaHacai/NoTelegram-file-sync/releases/download/v0.9.4/SHA256SUMS.txt)
+[MSI x64](https://github.com/AkumaHacai/NoTelegram-file-sync/releases/download/v0.9.5/NoTFS-0.9.5-win-x64.msi) / [MSI ARM64](https://github.com/AkumaHacai/NoTelegram-file-sync/releases/download/v0.9.5/NoTFS-0.9.5-win-arm64.msi) / [ZIP x64](https://github.com/AkumaHacai/NoTelegram-file-sync/releases/download/v0.9.5/NoTFS-0.9.5-win-x64.zip) / [ZIP ARM64](https://github.com/AkumaHacai/NoTelegram-file-sync/releases/download/v0.9.5/NoTFS-0.9.5-win-arm64.zip) / [SHA-256](https://github.com/AkumaHacai/NoTelegram-file-sync/releases/download/v0.9.5/SHA256SUMS.txt)
 
 > 请先用几个文件的副本试用，并单独保留重要数据。NoTFS 是使用 Telegram API 的非官方客户端，登录后可访问你的账号。**只有备份模式会在上传前加密数据。** 普通上传、同步和按需下载模式下，聊天成员能看到文件内容和相对路径。
 
@@ -33,7 +33,7 @@ NoTFS 可以将电脑上的文件夹连接到 Telegram 的**收藏夹**、你管
 
 关闭窗口会保留登录状态。选择 **退出登录** 结束会话，另用 **清除已保存的设置** 移除保存的 API 参数。也可在官方 Telegram 的 **设置 → 设备** 中撤销会话。[数据与隐私](PRIVACY.md)
 
-在**设置 → 常规**中可分别开启**登录 Windows 时启动**和**关闭窗口后继续在后台运行**。两项默认均关闭。通过托盘图标可打开窗口、暂停任务或退出。ARM64 测试机连 Windows 自带图标都无法注册。托盘不可用时，NoTFS 会保留窗口。
+在**设置 → 常规**中可分别开启**登录 Windows 时启动**和**关闭窗口后继续在后台运行**。两项默认均关闭。通过托盘图标可打开窗口、暂停任务或退出。托盘不可用时，NoTFS 会保留窗口。
 
 **带话题的群组。** 请在 Telegram 中创建话题。点击 NoTFS 的**话题**，明确选择收件话题，包括 General。可按名称或编号搜索。已关闭的话题仍可浏览和恢复。[Telegram 实测结果](docs/status.md#090-pre2-forum-checks)。
 
@@ -131,7 +131,7 @@ NoTFS 使用 **ServerLess Telegram**，通过 Telegram API 同步和备份文件
 
 ## 更新与开发
 
-**升级到 0.9.4。** 等待传输结束，然后打开**设置 → 检查更新**。手动安装 MSI 前，请彻底退出 NoTFS，包括托盘中的实例。更新使用系统的 HTTP 连接，TG WS Proxy 仅用于 Telegram。
+**升级到 0.9.5。** 等待传输结束，然后打开**设置 → 检查更新**。手动安装 MSI 前，请彻底退出 NoTFS，包括托盘中的实例。更新使用系统的 HTTP 连接，TG WS Proxy 仅用于 Telegram。
 
 请将便携版 ZIP 解压到新目录。移动前先关闭旧版的自动启动。要切换资源管理器命令使用的程序，请在所需的 NoTFS 副本中打开资源管理器设置，点击**应用**。
 

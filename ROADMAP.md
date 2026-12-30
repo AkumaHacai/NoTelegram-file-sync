@@ -2,12 +2,13 @@
 
 [План на русском](#план-на-русском) / [Technical plan and acceptance tests in Russian](docs/technical-plan.md) / [Release history](https://github.com/AkumaHacai/NoTelegram-file-sync/releases)
 
-Windows 11 x64 and ARM64 / Updated 29 December 2026
+Windows 11 x64 and ARM64 / Updated 30 December 2026
 
-## Available in 0.9.4
+## Available in 0.9.5
 
-**[Stable 0.9.4](https://github.com/AkumaHacai/NoTelegram-file-sync/releases/tag/v0.9.4)** includes the restore work from [0.8](docs/technical-plan.md#08). There is no separate 0.8 release.
+**[Stable 0.9.5](https://github.com/AkumaHacai/NoTelegram-file-sync/releases/tag/v0.9.5)** includes the restore work from [0.8](docs/technical-plan.md#08). There is no separate 0.8 release.
 
+- Open the [NoTFS installer](docs/technical-plan.md#установщик-notfs) to install or repair the app. Right-click the tray icon to check the queue and select the top row to open NoTFS.
 - Resize the window with less lag in the file list when the chat pane opens or closes.
 - Folder sync and cloud mode send large batches of changes automatically. An older pause needs one confirmation. Sync resumes interrupted checks for competing edits even after a temporary return to 0.9.2.
 - Check your key, backup parts, download size and space on each drive before restoring. Resume in the same folder and open the report from Transfers. Verified temporary parts expire after seven days of inactivity and are cleaned up on startup.
@@ -17,7 +18,7 @@ Windows 11 x64 and ARM64 / Updated 29 December 2026
 - After a local rename, cloud edits keep the original Telegram filename and version history when Windows retains the placeholder identity. Restoring a version uses the same delivery checks.
 - NoTFS retries unavailable cloud folders and unfinished File Explorer shortcuts. It keeps existing shortcuts to disconnected drives.
 
-**ARM64.** The Windows test desktop rejected even the standard tray icon before installation. NoTFS kept its window available. Opening it from the tray still needs a check on another ARM64 desktop.
+The [tray tests](docs/status.md#095-tray-and-setup) cover both architectures and restarting Explorer. If the tray is unavailable, the window stays accessible.
 
 ## Before 1.0
 
@@ -26,7 +27,7 @@ Check all three key locations on a clean profile, a real interruption across two
 ## Planned work without a release date
 
 - **[Upload only what changed](docs/technical-plan.md#передача-изменений).** Folder sync already tracks edits and sends a new version of a changed file. A scheduled encrypted backup still uploads a full snapshot. First, verify that reconnecting or rescanning sends no unchanged files. Then let encrypted snapshots reuse verified data and measure whether reusing parts helps with large files. Keep independent full backups available.
-- **[NoTFS installer](docs/technical-plan.md#установщик-notfs).** Design a Windows setup window with an optional animated NoTFS folder. Show the real installation step, support reduced motion and offer recovery if an update fails. Keep MSI for unattended setup and ZIP for portable use.
+- **Setup animation.** Add optional folder animation to the existing installer. Respect the Windows motion setting and keep the current step readable with animation off.
 
 ## Separate experiments
 
@@ -37,8 +38,9 @@ A mobile app, a separate drive letter and a media player are outside these Windo
 
 ## План на русском
 
-**[Стабильная 0.9.4](https://github.com/AkumaHacai/NoTelegram-file-sync/releases/tag/v0.9.4)** включает восстановление из [0.8](docs/technical-plan.md#08). Отдельного выпуска 0.8 нет.
+**[Стабильная 0.9.5](https://github.com/AkumaHacai/NoTelegram-file-sync/releases/tag/v0.9.5)** включает восстановление из [0.8](docs/technical-plan.md#08). Отдельного выпуска 0.8 нет.
 
+- Запустите [установщик NoTFS](docs/technical-plan.md#установщик-notfs), чтобы установить или восстановить программу. Щёлкните правой кнопкой по значку в трее, чтобы увидеть очередь. Верхняя строка открывает окно NoTFS.
 - При изменении размера окна список файлов плавнее следует за рамкой, в том числе при появлении и скрытии панели чатов.
 - Синхронизация и режим облака отправляют большие серии правок автоматически. Для прежней паузы нужно одно подтверждение. Прерванная сверка версий продолжится даже после временного возврата к 0.9.2.
 - До восстановления проверьте ключ, части копии, объём загрузки и место на каждом диске. Прерванное восстановление можно продолжить в той же папке. Откройте отчёт из очереди передач. После семи дней без использования NoTFS при запуске удалит временные части.
@@ -48,7 +50,7 @@ A mobile app, a separate drive letter and a media player are outside these Windo
 - Если при переименовании в Windows сохранился облачный идентификатор, правки остаются в истории документа под исходным именем. При восстановлении версии NoTFS также проверяет доставку.
 - NoTFS повторно подключает временно недоступные облачные папки и завершает создание ярлыков в Проводнике. Ярлыки отключённых дисков сохраняются.
 
-**ARM64.** На тестовом рабочем столе Windows отклонила даже системный значок до установки NoTFS. Окно приложения осталось доступно. Возврат из трея ещё нужно проверить на другом компьютере с ARM64.
+На x64 и ARM64 [проверили трей](docs/status.md#095-tray-and-setup) и возврат значка после перезапуска Проводника. Если значок недоступен, окно остаётся открытым.
 
 ### До 1.0
 
@@ -57,7 +59,7 @@ A mobile app, a separate drive letter and a media player are outside these Windo
 ### В плане без привязки к версии
 
 - **[Передача только изменений](docs/technical-plan.md#передача-изменений).** Синхронизация уже отслеживает правки и отправляет новую версию изменённого файла. Копия по расписанию пока полная. Сначала проверим, что при повторном подключении и пересканировании неизменённые файлы не отправляются заново. Затем добавим инкрементальные зашифрованные копии и измерим экономию от передачи отдельных частей крупных файлов. Возможность сделать независимую полную копию сохраним.
-- **[Свой установщик NoTFS](docs/technical-plan.md#установщик-notfs).** Спроектируем окно в стиле приложения с анимацией папки с главного экрана. Оно покажет текущий этап установки и поможет вернуть рабочую версию при сбое. Анимацию можно будет отключить. Для автоматической установки останется MSI, для переносного запуска сохраним ZIP.
+- **Анимация установки.** Добавить анимацию папки из главного окна с учётом системной настройки Windows. Название этапа и ход установки должны оставаться видны и без анимации.
 
 ### Отдельные исследования
 

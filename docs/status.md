@@ -1,8 +1,14 @@
 # NoTFS test results
 
-**29 December 2026 UTC / Windows 11** / [NoTFS 0.9.4](https://github.com/AkumaHacai/NoTelegram-file-sync/releases/tag/v0.9.4) / [Regular channel](https://github.com/AkumaHacai/NoTelegram-file-sync/releases/latest) / [Changes](../CHANGELOG.md). Use disposable files for a first test. Keep an independent backup and recovery keys outside the source folder.
+**30 December 2026 UTC / Windows 11** / [NoTFS 0.9.5](https://github.com/AkumaHacai/NoTelegram-file-sync/releases/tag/v0.9.5) / [Regular channel](https://github.com/AkumaHacai/NoTelegram-file-sync/releases/latest) / [Changes](../CHANGELOG.md). Use disposable files for a first test. Keep an independent backup and recovery keys outside the source folder.
 
 [Getting started](../README.md) / [Руководство для Windows](desktop.md) / [Проверки на русском](#что-проверяли) / [Release checklist](release.md)
+
+## 0.9.5 tray and setup
+
+The [Windows checks after pre.1](https://github.com/AkumaHacai/NoTelegram-file-sync/actions/runs/52738451848) tested repair of a damaged library, screen reader notifications and rollback at three points during file copying. The [passive update checks](https://github.com/AkumaHacai/NoTelegram-file-sync/actions/runs/52742557458) kept the application holding a file open alive, then retried the upgrade after the file was released. The tests included migrating an x64 install to ARM64.
+
+On both architectures the [Explorer checks](https://github.com/AkumaHacai/NoTelegram-file-sync/actions/runs/52743123243) opened the tray menu with a pointer before and after restarting Explorer. These runs used the corrected preview on disposable Windows desktops. See the [stable release](https://github.com/AkumaHacai/NoTelegram-file-sync/releases/tag/v0.9.5) for checks of the exact downloadable packages.
 
 ## 0.9.5-pre.1 tray and setup
 
@@ -263,6 +269,8 @@ dotnet run --project desktop/tests/AdapterSmoke.csproj -c Release -- --database-
 ```
 
 ## Что проверяли
+
+**[Версия 0.9.5](#095-tray-and-setup).** После pre.1 на x64 и ARM64 проверили восстановление повреждённой библиотеки, отмену обновления в начале, середине и конце копирования и повторную установку после освобождения занятого файла. Меню открыли правой кнопкой мыши до и после перезапуска Проводника. Проверки проводили на временных рабочих столах Windows. Ссылки на проверки готовых пакетов есть в [описании выпуска](https://github.com/AkumaHacai/NoTelegram-file-sync/releases/tag/v0.9.5).
 
 **[Версия 0.9.4](#094-window-resizing).** На Windows x64 с масштабом 100% и включённой анимацией сравнили две сборки на 50 вымышленных документах. При смене ширины списка смещение было видно на 9 из 156 кадров в 0.9.3. После исправления его не увидели ни на одном из 156 кадров. При очень быстром растягивании окна на мгновение может быть виден фон.
 
