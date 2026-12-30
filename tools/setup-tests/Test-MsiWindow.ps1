@@ -31,8 +31,21 @@ function Wait-NoTFSControl([scriptblock]$check,[string]$state,[int]$seconds=90) 
     } while ($clock.Elapsed.TotalSeconds -lt $seconds)
     throw "Timeout waiting for $state"
 }
+$meter=[Collections.Generic.List[string]]::new()
 function Get-NoTFSControl([string]$id,[string]$key) {
     Wait-NoTFSControl {
+        # Record what the wizard actually shows during upgrades. A fast
+        # install can skip a phase between polls, so exact ticks are tested in DTF.
+        if ($key -eq 'Done') {
+            $value=Find-NoTFSItem $wizard 'Percent'
+            if ($value -and !$value.Current.IsOffscreen -and $value.Current.Name -match '^(\d+) %$') {
+                $number=[int]$Matches[1]
+                if ($number -gt 99) { throw 'Progress reached 100 before success' }
+                $step=(Find-NoTFSItem $wizard 'ActionText').Current.Name
+                $sample=if ($step -in $labels.Copy) { "copy=$number" } else { "$number" }
+                if (!$meter.Count -or $meter[-1] -ne $sample) { $meter.Add($sample) }
+            }
+        }
         $element=Find-NoTFSItem $wizard $id
         if ($element -and $element.Current.IsEnabled -and !$element.Current.IsOffscreen -and
             (!$key -or $element.Current.Name -in $labels[$key])) { $element }
@@ -94,21 +107,24 @@ function Invoke-NoTFSExplorerClick($item,[bool]$right) {
 function Open-NoTFSNotification {
     # Restrict pointer input to the installed test icon or the taskbar
     # chevron in the same Explorer process on the hosted VM.
-    $shell=$root.FindFirst([TreeScope]::Children,[PropertyCondition]::new(
-        [AutomationElement]::ClassNameProperty,'Shell_TrayWnd'))
+    # The taskbar and the overflow may be absent from UIA's desktop children.
+    # Start at the native windows, then validate their owner before any input.
+    $taskbar=[NoTFSFixture.Tray]::FindWindowW('Shell_TrayWnd',[IntPtr]::Zero)
+    if ($taskbar -eq [IntPtr]::Zero) { return $false }
+    $shell=[AutomationElement]::FromHandle($taskbar)
     if (!$shell -or (Get-Process -Id $shell.Current.ProcessId).Name -ne 'explorer') { return $false }
-    $owner=[PropertyCondition]::new([AutomationElement]::ProcessIdProperty,$shell.Current.ProcessId)
     $clock=[Diagnostics.Stopwatch]::StartNew()
     $lastClick=-3000
-    $sawItem=$sawChevron=$sawOverflow=$false
+    $sawItem=$sawChevron=$sawOverflow=$usedPointer=$usedPattern=$false
     do {
         try {
             $open=$false
             $chevron=$null
-            foreach ($bar in $root.FindAll([TreeScope]::Children,$owner)) {
-                $class=$bar.Current.ClassName
-                if ($class -notin 'Shell_TrayWnd','NotifyIconOverflowWindow','TopLevelWindowForOverflowXamlIsland' -or
-                    $bar.Current.IsOffscreen) { continue }
+            foreach ($class in 'Shell_TrayWnd','NotifyIconOverflowWindow','TopLevelWindowForOverflowXamlIsland') {
+                $surfaceHwnd=[NoTFSFixture.Tray]::FindWindowW($class,[IntPtr]::Zero)
+                if ($surfaceHwnd -eq [IntPtr]::Zero -or ![NoTFSFixture.Tray]::IsWindowVisible($surfaceHwnd)) { continue }
+                $bar=[AutomationElement]::FromHandle($surfaceHwnd)
+                if ($bar.Current.ProcessId -ne $shell.Current.ProcessId -or $bar.Current.IsOffscreen) { continue }
                 if ($class -ne 'Shell_TrayWnd' -and !$bar.Current.BoundingRectangle.IsEmpty) { $open=$sawOverflow=$true }
                 foreach ($item in $bar.FindAll([TreeScope]::Descendants,[Condition]::TrueCondition)) {
                     if ($item.Current.ProcessId -ne $shell.Current.ProcessId -or $item.Current.IsOffscreen) { continue }
@@ -128,12 +144,24 @@ function Open-NoTFSNotification {
                 }
             }
             if ($chevron -and !$open -and $clock.ElapsedMilliseconds-$lastClick -ge 3000) {
-                if (Invoke-NoTFSExplorerClick $chevron $false) { $lastClick=$clock.ElapsedMilliseconds }
+                # Some hosted desktops ignore pointer input on the chevron.
+                # Use its accessibility action before the guarded pointer retry.
+                $lastClick=$clock.ElapsedMilliseconds
+                $pattern=$null
+                if (!$usedPattern -and $chevron.TryGetCurrentPattern([InvokePattern]::Pattern,[ref]$pattern)) {
+                    $pattern.Invoke()
+                    $usedPattern=$true
+                } elseif (!$usedPattern -and $chevron.TryGetCurrentPattern([TogglePattern]::Pattern,[ref]$pattern)) {
+                    if ($pattern.Current.ToggleState -eq [ToggleState]::Off) { $pattern.Toggle() }
+                    $usedPattern=$true
+                } elseif (Invoke-NoTFSExplorerClick $chevron $false) {
+                    $usedPointer=$true
+                }
             }
         } catch [ElementNotAvailableException] { }
         Start-Sleep -Milliseconds 250
-    } while ($clock.ElapsedMilliseconds -lt 6500)
-    Write-Host "Explorer tray availability: chevron=$sawChevron overflow=$sawOverflow icon=$sawItem"
+    } while ($clock.ElapsedMilliseconds -lt 9500)
+    Write-Host "Explorer tray availability: chevron=$sawChevron overflow=$sawOverflow icon=$sawItem pointer=$usedPointer pattern=$usedPattern"
     return $false
 }
 function Stop-NoTFSFixture {
@@ -145,6 +173,10 @@ function Stop-NoTFSFixture {
         Add-Type -Namespace NoTFSFixture -Name Tray -MemberDefinition @'
 [System.Runtime.InteropServices.DllImport("user32.dll")]
 public static extern bool SetCursorPos(int x, int y);
+[System.Runtime.InteropServices.DllImport("user32.dll",CharSet=System.Runtime.InteropServices.CharSet.Unicode,ExactSpelling=true)]
+public static extern System.IntPtr FindWindowW(string cls,System.IntPtr title);
+[System.Runtime.InteropServices.DllImport("user32.dll")]
+public static extern bool IsWindowVisible(System.IntPtr hwnd);
 [System.Runtime.InteropServices.DllImport("user32.dll")]
 public static extern void mouse_event(uint flags,uint x,uint y,uint data,System.UIntPtr info);
 [System.Runtime.InteropServices.DllImport("user32.dll")]
@@ -248,6 +280,7 @@ try {
         $app=Wait-NoTFSApp
         if (!$app.CloseMainWindow() -or !$app.WaitForExit(20000) -or $app.ExitCode) { throw 'Failed to close launched client' }
     }
+    if ($meter.Count) { Write-Host "Visible MSI progress $Scenario on $env:ARCH $($meter -join ',')" }
     Write-Host "PASS full MSI $Scenario ($expected) on $env:ARCH"
 } catch {
     if ($wizard) {
