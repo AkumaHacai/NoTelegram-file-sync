@@ -77,6 +77,8 @@ jobs:
             Add-Type -Namespace NoTFSFixture -Name Desktop -MemberDefinition @'
           [System.Runtime.InteropServices.DllImport("shell32.dll")]
           public static extern int SHQueryUserNotificationState(out int state);
+          [System.Runtime.InteropServices.DllImport("kernel32.dll", ExactSpelling=true, CharSet=System.Runtime.InteropServices.CharSet.Unicode)]
+          public static extern int GetPackageFamilyName(System.IntPtr process, ref uint length, System.Text.StringBuilder family);
           [System.Runtime.InteropServices.DllImport("user32.dll", CharSet=System.Runtime.InteropServices.CharSet.Unicode)]
           public static extern System.IntPtr FindWindow(string cls, System.IntPtr title);
           '@
@@ -90,6 +92,31 @@ jobs:
                 $buttons = @($elements | Where-Object { $_.Current.ClassName -like '*SystemTray*' }).Count
                 Write-Host "Explorer elements=$($elements.Count), system tray controls=$buttons, notification state=$state, result=$hr"
               } catch [Windows.Automation.ElementNotAvailableException] { Write-Host 'Explorer is still loading' }
+            }
+            # actions/runner-images#14069. Older ARM images can still be at first sign-in.
+            # Dismiss only the identified first-run UI on the disposable VM. Never
+            # submit privacy choices, modify policy, or close an arbitrary WWAHost.
+            if ($env:ARCH -eq 'arm64' -and $env:RUNNER_ENVIRONMENT -eq 'github-hosted' -and $env:GITHUB_ACTIONS -eq 'true') {
+              $session = (Get-Process -Id $PID).SessionId
+              $hosts = @(Get-Process -Name WWAHost -ErrorAction SilentlyContinue | Where-Object SessionId -eq $session)
+              Write-Host "First sign-in host candidates=$($hosts.Count)"
+              foreach ($process in $hosts) {
+                if ($process.HasExited -or $process.Path -ne "$env:SystemRoot\System32\WWAHost.exe") { continue }
+                $family = [Text.StringBuilder]::new(128)
+                $length = [uint32]$family.Capacity
+                $code = [NoTFSFixture.Desktop]::GetPackageFamilyName($process.Handle, [ref]$length, $family)
+                if ($code -or $family.ToString() -ne 'Microsoft.Windows.CloudExperienceHost_cw5n1h2txyewy') { continue }
+                Write-Host 'Identified the Windows first sign-in UI on the hosted ARM64 image'
+                [void]$process.CloseMainWindow()
+                if (!$process.WaitForExit(3000)) { $process.Kill(); $process.WaitForExit(5000) | Out-Null }
+                Start-Sleep -Seconds 5
+                & "$probe.exe" (Resolve-Path brand/NoTFS.ico).Path
+                $ready = $LASTEXITCODE
+                if ($ready -notin 0,3) { throw 'Inconsistent shell probe after first sign-in' }
+                Write-Host "Windows SDK shell probe after first sign-in $ready"
+                "INITIAL_TRAY=$ready" >> $env:GITHUB_ENV
+                break
+              }
             }
           }
           exit 0
@@ -505,8 +532,10 @@ jobs:
           ./tools/setup-tests/Test-MsiWindow.ps1 -Package $msi -Scenario Install
           try {
             . ./tools/check-startup.ps1
-            Test-NoTFSStartup "$env:LOCALAPPDATA\Programs\NoTFS"
+            Test-NoTFSStartup "$env:LOCALAPPDATA\Programs\NoTFS" -EmulatedX64
           } finally {
             $remove=Start-Process msiexec.exe -ArgumentList "/x `"$msi`" /qn /norestart" -PassThru -Wait -WindowStyle Hidden
             if ($remove.ExitCode) { throw "Uninstall failed: $($remove.ExitCode)" }
+            if (Test-Path "$env:LOCALAPPDATA\Programs\NoTFS\TfsDesktop.exe") { throw 'Emulated client remained installed' }
+            Write-Host 'PASS x64 MSI removal on ARM64'
           }

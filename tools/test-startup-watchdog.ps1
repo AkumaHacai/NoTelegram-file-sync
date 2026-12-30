@@ -2,6 +2,14 @@
 $ErrorActionPreference = 'Stop'
 . "$PSScriptRoot/check-startup.ps1"
 
+# Never let a native check accidentally opt into the longer emulation budget.
+foreach ($stress in @($true,$false)) {
+    if (!$stress -and [Runtime.InteropServices.RuntimeInformation]::OSArchitecture -eq 'Arm64') { continue }
+    $message = ''
+    try { Test-NoTFSStartup $PSScriptRoot -PaneStress:$stress -EmulatedX64 } catch { $message = $_.Exception.Message }
+    if ($message -notlike 'The emulation budget is only*') { throw 'Unexpected emulation budget on a native check' }
+}
+
 foreach ($case in @(
     @{ Code='exit 0'; Expected=''; Limit=10000 },
     @{ Code='exit 23'; Expected='WinUI startup exited with code 23'; Limit=10000 },
