@@ -15,9 +15,8 @@ namespace TestDesktop
         static extern bool SystemParametersInfoW(uint action, uint size, ref HighContrast data, uint flags);
         [DllImport("user32.dll")]
         public static extern uint GetSysColor(int index);
-        [DllImport("kernel32.dll")]
-        static extern IntPtr LocalFree(IntPtr h);
         private HighContrast original;
+        private readonly string scheme;
         private static HighContrast Read()
         {
             var value=new HighContrast { Size=(uint)Marshal.SizeOf(typeof(HighContrast)) };
@@ -28,7 +27,6 @@ namespace TestDesktop
         public static bool Enabled()
         {
             var v=Read();
-            if(v.Scheme!=IntPtr.Zero) LocalFree(v.Scheme);
             return (v.Flags & 1)!=0;
         }
         public Contrast()
@@ -36,29 +34,27 @@ namespace TestDesktop
             if(Environment.GetEnvironmentVariable("RUNNER_ENVIRONMENT")!="github-hosted" ||
                Environment.GetEnvironmentVariable("GITHUB_ACTIONS")!="true") throw new InvalidOperationException();
             original=Read();
+            scheme=Marshal.PtrToStringUni(original.Scheme);
             var value=original;
             value.Flags |= 1;
-            value.Scheme=Marshal.StringToHGlobalUni("High Contrast Black");
-            try
-            {
+            Set(value,"High Contrast Black");
+        }
+        private static void Set(HighContrast value,string name)
+        {
+            // Releases of Windows differ in the lifetime of the pointer returned
+            // by GET. Release only buffers allocated by this short-lived probe.
+            IntPtr owned=Marshal.StringToHGlobalUni(name);
+            value.Scheme=owned;
+            try {
                 if(!SystemParametersInfoW(0x43,value.Size,ref value,3))
-                    throw new InvalidOperationException("High contrast refused by Windows");
-            }
-            finally {Marshal.FreeHGlobal(value.Scheme);}
+                    throw new InvalidOperationException("Cannot set contrast on the VM");
+            } finally { Marshal.FreeHGlobal(owned); }
         }
         public void Dispose()
         {
             if(original.Size==0) return;
-            try
-            {
-                if(!SystemParametersInfoW(0x43,original.Size,ref original,3))
-                    throw new InvalidOperationException("Could not restore the test VM theme");
-            }
-            finally
-            {
-                if(original.Scheme!=IntPtr.Zero) LocalFree(original.Scheme);
-                original=default(HighContrast);
-            }
+            Set(original,scheme);
+            original=default(HighContrast);
         }
     }
 

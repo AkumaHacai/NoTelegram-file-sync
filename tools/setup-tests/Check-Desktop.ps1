@@ -160,6 +160,7 @@ $settings=$null
 $app=$null
 try {
     $before=[TestDesktop.Contrast]::Enabled()
+    Write-Host "Previous test VM contrast=$before"
     $contrast=[TestDesktop.Contrast]::new()
     $null=Wait-For { [TestDesktop.Contrast]::Enabled() } 'system contrast' 10
     Start-Sleep -Seconds 2
