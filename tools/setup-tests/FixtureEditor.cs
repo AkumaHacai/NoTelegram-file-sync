@@ -11,13 +11,21 @@ class FixtureEditor
     static void Main(string[] args)
     {
         if (Environment.GetEnvironmentVariable("RUNNER_ENVIRONMENT") != "github-hosted" ||
-            Environment.GetEnvironmentVariable("GITHUB_ACTIONS") != "true" || args.Length != 1) return;
+            Environment.GetEnvironmentVariable("GITHUB_ACTIONS") != "true" || args.Length == 0) return;
+        bool hidden = args.Length == 2 && args[1] == "--hidden";
+        if (!hidden && args.Length != 1) return;
         var file = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
             "Programs", "NoTFS", "TfsDesktop.dll");
         using (var stream = File.Open(file, FileMode.Open, FileAccess.Read, FileShare.Read))
         using (var form = new Form { Text = "QA File Owner" })
+        using (var timer = new Timer { Interval = 150 })
         {
-            form.Shown += delegate { File.WriteAllText(args[0], "ready"); };
+            form.Shown += delegate {
+                if (hidden) form.Hide();
+                File.WriteAllText(args[0], "ready");
+            };
+            timer.Tick += delegate { if (File.Exists(args[0] + ".done")) form.Close(); };
+            timer.Start();
             Application.Run(form);
         }
     }

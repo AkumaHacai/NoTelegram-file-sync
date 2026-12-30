@@ -14,6 +14,8 @@ if ($policy.REBOOT -cne 'ReallySuppress' -or $policy.MSIRESTARTMANAGERCONTROL -c
     throw 'The package must prevent automatic reboots and application shutdown'
 }
 Write-Host 'PASS MSI defaults suppress restarts and automatic file owner shutdown'
+if ($policy.REINSTALLMODE -cne 'amus') { throw 'Check same-version file owners before removing the old product' }
+Write-Host 'PASS all packaged files are included in repair and upgrade lock detection'
 $sequence=@{}
 $view=$db.OpenView('SELECT `Action`, `Sequence` FROM `InstallExecuteSequence`')
 try {

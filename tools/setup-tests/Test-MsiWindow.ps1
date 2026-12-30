@@ -4,7 +4,7 @@ using namespace System.Windows.Automation
 param(
     [Parameter(Mandatory)][string]$Package,
     [Parameter(Mandatory)][ValidateSet('WelcomeCancel','CopyCancel','Install','BusyCancel','InUse','Repair','Newer','Open',
-        'OwnerCancel','OwnerRetry')][string]$Scenario,
+        'OwnerCancel','OwnerRetry','SameOwnerCancel')][string]$Scenario,
     [ValidateRange(1,100000)][int]$AfterCopies=1
 )
 $ErrorActionPreference='Stop'
@@ -241,18 +241,23 @@ $tray=$Scenario -eq 'InUse' -and $env:INITIAL_TRAY -eq '0'
 $log=Join-Path $env:NOTFS_QA "full-$Scenario.log"
 $expected=switch -Wildcard ($Scenario) { '*Cancel' {1602} 'Newer' {1603} default {0} }
 try {
-    if ($Scenario -in 'OwnerCancel','OwnerRetry') {
+    if ($Scenario -in 'OwnerCancel','OwnerRetry','SameOwnerCancel') {
         $exe=Join-Path $env:NOTFS_QA 'FixtureEditor.exe'
         $ready=Join-Path $env:NOTFS_QA "$Scenario.ready"
         $compiler="$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
         & $compiler /nologo /target:winexe "/out:$exe" /reference:System.Windows.Forms.dll (Join-Path $PSScriptRoot 'FixtureEditor.cs')
         if ($LASTEXITCODE) { throw 'Test editor build failed' }
-        # A visible, independent application on this disposable runner.
-        $editor=Start-Process $exe -ArgumentList "`"$ready`"" -WindowStyle Normal -PassThru
+        $hiddenOwner=$Scenario -eq 'SameOwnerCancel'
+        $style=if ($hiddenOwner) { 'Hidden' } else { 'Normal' }
+        $arguments="`"$ready`""
+        if ($hiddenOwner) { $arguments+=' --hidden' }
+        $editor=Start-Process $exe -ArgumentList $arguments -WindowStyle $style -PassThru
         $null=Wait-NoTFSControl {
             $editor.Refresh()
             if ($editor.HasExited) { throw 'Test editor failed to open the DLL' }
-            (Test-Path $ready) -and $editor.MainWindowTitle -eq 'QA File Owner'
+            if (!(Test-Path $ready)) {return $false}
+            if ($hiddenOwner) {return $editor.MainWindowHandle -eq 0}
+            $editor.MainWindowTitle -eq 'QA File Owner'
         } 'test editor locking the installed DLL' 15
     }
     if ($Scenario -in 'InUse','BusyCancel','Open' -and (Get-Process TfsDesktop -ErrorAction SilentlyContinue)) {
@@ -319,7 +324,7 @@ try {
                 (Get-NoTFSControl 'Detail' '').Current.Name -notin $labels.Other) {
                 throw 'Expected a live external file owner and a retry instruction'
             }
-            if ($Scenario -eq 'OwnerCancel') {
+            if ($Scenario -like '*Cancel') {
                 Invoke-NoTFSButton (Get-NoTFSControl 'Secondary' 'Cancel')
             } else {
                 if (!$editor.CloseMainWindow() -or !$editor.WaitForExit(7000)) { throw 'Cannot release test lock' }
@@ -340,9 +345,9 @@ try {
         throw 'Windows Installer rejected the embedded UI level'
     }
     $client=$null
-    if ($Scenario -eq 'OwnerCancel' -and $editor.HasExited) { throw 'MSI closed the unrelated editor' }
+    if ($editor -and $Scenario -like '*Cancel' -and $editor.HasExited) { throw 'MSI closed the unrelated editor' }
     if (!$restart) {
-        foreach ($property in 'REBOOT = ReallySuppress','MSIRESTARTMANAGERCONTROL = DisableShutdown') {
+        foreach ($property in 'REBOOT = ReallySuppress','MSIRESTARTMANAGERCONTROL = DisableShutdown','REINSTALLMODE = amus') {
             if (!(Select-String -Quiet -SimpleMatch "Property(S): $property" -LiteralPath $log)) {
                 throw "Missing $property at the MSI engine"
             }
@@ -374,7 +379,7 @@ try {
     throw
 } finally {
     if ($editor -and !$editor.HasExited) {
-        $null=$editor.CloseMainWindow()
+        Set-Content -LiteralPath "$ready.done" 'close'
         if (!$editor.WaitForExit(7000)) { throw 'Cannot close test editor' }
     }
     if ($announcer) { $announcer.Dispose() }

@@ -86,12 +86,7 @@ namespace NoTFS.Setup
                 Shutdown();
                 throw new InstallCanceledException();
             }
-            if (repair)
-            {
-                session["REINSTALL"] = "ALL";
-                // Replace a damaged file even if its version stamp survived.
-                session["REINSTALLMODE"] = "amus";
-            }
+            if (repair) session["REINSTALL"] = "ALL";
             // MSI rejects NoChange (zero) here and falls back to its basic UI.
             // Let the engine keep only its missing-source dialog.
             level = InstallUIOptions.Silent | InstallUIOptions.SourceResolutionOnly;

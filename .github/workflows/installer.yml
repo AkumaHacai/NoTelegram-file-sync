@@ -429,6 +429,12 @@ jobs:
             if ((Get-FileHash "$app/THIRD_PARTY_NOTICES.md").Hash -eq $payload['THIRD_PARTY_NOTICES.md']) {
               throw 'Same-version fixture did not contain alternate payload'
             }
+            # A matching DLL version can hide its lock until the old MSI's nested uninstall.
+            $sameFiles = Get-NoTFSChecksums $app
+            ./tools/setup-tests/Test-MsiWindow.ps1 -Package $msi -Scenario SameOwnerCancel
+            if ((Get-NoTFSProductCode) -ne $same) { throw 'Cancel with a hidden owner changed the registration' }
+            Confirm-NoTFSPayload $app $sameFiles
+            Write-Host 'PASS hidden file owner survived cancellation of a same-version upgrade'
             ./tools/setup-tests/Test-MsiWindow.ps1 -Package $msi -Scenario BusyCancel
             if ((Get-NoTFSProductCode) -ne $same) { throw 'Cancel while in use changed the product' }
             ./tools/setup-tests/Test-MsiWindow.ps1 -Package $msi -Scenario InUse
