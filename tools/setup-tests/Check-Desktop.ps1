@@ -11,7 +11,8 @@ $root=[AutomationElement]::RootElement
 $installed="$env:LOCALAPPDATA\Programs\NoTFS\TfsDesktop.exe"
 if ((Test-Path $installed) -or (Test-Path "$env:LOCALAPPDATA\TFS-Desktop") -or
     (Get-Process TfsDesktop -ErrorAction SilentlyContinue)) {throw 'Expected empty installation and profile'}
-if ($env:ARCH -eq 'arm64') {
+function Close-TestSignIn {
+    if ($env:ARCH -ne 'arm64') {return}
     # Old hosted images may still have the first sign-in surface above Explorer.
     $session=(Get-Process -Id $PID).SessionId
     foreach ($process in Get-Process -Name WWAHost -ErrorAction SilentlyContinue) {
@@ -27,6 +28,7 @@ if ($env:ARCH -eq 'arm64') {
         }
     }
 }
+Close-TestSignIn
 $proof=New-Item -ItemType Directory -Force -Path proof
 function Close-TestStart {
     # A new Windows 11 account may still be showing the initial Start menu.
@@ -339,6 +341,24 @@ try {
     } 'Explorer taskbar after restart' 35
     Write-Host "Explorer taskbar owner before=$oldShell after=$newShell changed=$($oldShell -ne $newShell)"
     Start-Sleep -Seconds 6
+    # Explorer can reopen CloudExperienceHost on the first sign-in of this
+    # Windows 11 VM. Check a stock icon independently before touching that
+    # surface. Never send a TaskbarCreated message to the tested application.
+    $icon=Join-Path (Split-Path -Parent $installed) 'Brand/NoTFS.ico'
+    if (!(Test-Path $icon)) {throw 'Expected installed icon'}
+    $shellReady=$false
+    for ($attempt=0;$attempt -lt 6;$attempt++) {
+        $rect=[TestDesktop.Shell+Rect]::new()
+        $hr=[TestDesktop.Shell]::Locate($handle,[ref]$rect)
+        & ./probe.exe $icon
+        $probe=$LASTEXITCODE
+        Write-Host "Probe after restart attempt=$attempt shell=$probe installed=$hr"
+        if ($probe -eq 0) { $shellReady=$true;break }
+        if ($probe -ne 3) {throw "Unexpected system tray error $probe"}
+        Close-TestSignIn
+        Start-Sleep -Seconds 2
+    }
+    if (!$shellReady) {throw 'The new taskbar did not accept even a Windows stock icon'}
     Close-TestStart
     $app.Refresh()
     if ($app.HasExited -or $app.MainWindowHandle -ne 0) {throw 'Explorer refresh lost the tray client'}
