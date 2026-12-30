@@ -98,7 +98,7 @@ function Test-LockedInstaller([string]$name,[string]$flags) {
         $suppressed=Select-String -Quiet -SimpleMatch 'Property(S): REBOOT = ReallySuppress' "$name.log"
         Write-Host "$name code=$($p.ExitCode) ownerExited=$held suppressed=$suppressed pending=$([bool]$pending)"
         Get-Content "$name.log" | Where-Object {$_ -match 'MainEngineThread is returning|RESTART MANAGER.*shut|^Property\(S\): (REBOOT |ReplacedInUseFiles|REINSTALLMODE|MSIRESTARTMANAGERCONTROL)|File in Use:|Scheduling reboot|Doing action: RemoveExistingProducts'} | Select-Object -Last 20
-        if ($name -eq 'PASSIVE_UPGRADE') {
+        if ($name -like 'PASSIVE_*') {
             Get-Content "$name.log" | Where-Object {$_ -match 'NoTFS guard|SFXCA|NoTFSCheckOwners|Exception|Return value 3'} | Select-Object -Last 18
             if ($held -or !$suppressed -or $p.ExitCode -ne 1602 -or $pending -or
                 !(Select-String -Quiet -SimpleMatch 'NoTFS guard: file in use' "$name.log") -or
@@ -214,3 +214,17 @@ Write-Host "DISK requestedGiB=$units free=$free code=$($app.ExitCode) heading=[$
 if ($written -or !$app.HasExited -or $app.ExitCode -ne 1602 -or $heading -cne 'Installation canceled' -or
     !(Select-String -LiteralPath 'shortage.log' -Pattern 'Out of disk space|OutOfDiskSpace.+1|error 1307|[Nn]ot enough.*space|[Ii]nsufficient disk' -Quiet)) {throw 'Unexpected disk shortage result'}
 Write-Host "PASS real Windows Installer cost rejection on $arch"
+
+# Architecture changes can retire a native DLL present only in the old MSI.
+# Force that situation without requiring an emulated client or closing Explorer.
+$xml.Replace('Name="TfsDesktop.dll"','Name="TfsReplacement.dll"') | Set-Content replaced.wxs -Encoding utf8NoBOM
+./target/wix/wix.exe build replaced.wxs -arch $arch -o replaced.msi
+if ($LASTEXITCODE) {throw 'Cannot build changed payload'}
+$package=(Get-Item replaced.msi).FullName
+Invoke-TestMSI i old
+Test-LockedInstaller PASSIVE_RETIRED '/passive /norestart'
+if ((Test-Path "$install/TfsReplacement.dll") -or (Get-FileHash "$install/TfsDesktop.dll").Hash -ne $hash) {throw 'Retired file was lost'}
+Invoke-TestMSI i replaced
+if ((Test-Path "$install/TfsDesktop.dll") -or (Get-FileHash "$install/TfsReplacement.dll").Hash -ne $hash) {throw 'Replacement after release failed'}
+Invoke-TestMSI x replaced
+Write-Host "PASS owner of a retired DLL and successful retry on $arch"
