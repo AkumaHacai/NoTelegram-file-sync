@@ -68,30 +68,34 @@ if ((Get-FileHash "$install/TfsDesktop.dll").Hash -ne $hash) {throw 'Cancellatio
 # Verify default no-reboot handling even when the owner cannot be released.
 # Keep the original open handle in an independent hidden test process.
 & ./tools/test-msi-tables.ps1 -Path $package -Version '0.9.501'
-$ready="$env:NOTFS_QA/lock.ready"
 $guard="$env:NOTFS_QA/HiddenEditor.exe"
 $env:QA_HIDDEN='1'
 & "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /target:winexe "/out:$guard" /reference:System.Windows.Forms.dll (Join-Path $PSScriptRoot 'FixtureEditor.cs')
 if ($LASTEXITCODE) {throw 'Cannot build test owner'}
-$owner=Start-Process $guard -ArgumentList "`"$ready`"" -WindowStyle Hidden -PassThru
-try {
-    $clock=[Diagnostics.Stopwatch]::StartNew()
-    while (!(Test-Path $ready)) {
-        if ($owner.HasExited -or $clock.Elapsed.TotalSeconds -gt 12) { throw 'Could not open installed file' }
-        Start-Sleep -Milliseconds 80
+function Test-LockedInstaller([string]$name,[string]$flags) {
+    $ready="$env:NOTFS_QA/$name.ready"
+    $owner=Start-Process $guard -ArgumentList "`"$ready`"" -WindowStyle Hidden -PassThru
+    try {
+        $clock=[Diagnostics.Stopwatch]::StartNew()
+        while (!(Test-Path $ready)) {
+            if ($owner.HasExited -or $clock.Elapsed.TotalSeconds -gt 12) { throw 'Could not open installed file' }
+            Start-Sleep -Milliseconds 80
+        }
+        $p=Start-Process msiexec.exe -PassThru -WindowStyle Hidden -ArgumentList "/i `"$package`" $flags /l*v $name.log"
+        if (!$p.WaitForExit(70000)) {throw "Stalled: $name"}
+        $held=$owner.HasExited
+        $pending=Select-String -Quiet -LiteralPath "$name.log" -Pattern 'ScheduleReboot|Must reboot|Scheduling reboot|Scheduling .* at (reboot|restart)|ReplacedInUseFiles|PendingFileRename|Scheduling file .* replaced|Scheduling file .*overwrite'
+        $suppressed=Select-String -Quiet -SimpleMatch 'Property(S): REBOOT = ReallySuppress' "$name.log"
+        Write-Host "$name code=$($p.ExitCode) ownerExited=$held suppressed=$suppressed pending=$([bool]$pending)"
+        Get-Content "$name.log" | Where-Object {$_ -match 'MainEngineThread is returning|RESTART MANAGER.*shut|^Property\(S\): (REBOOT |ReplacedInUseFiles|REINSTALLMODE|MSIRESTARTMANAGERCONTROL)|File in Use:|Scheduling reboot|Doing action: RemoveExistingProducts'} | Select-Object -Last 20
+        if (!$suppressed -or $held -or $p.ExitCode -notin 0,3010) {throw "Unexpected shutdown or exit in $name"}
+        if ($name -eq 'QUIET_REPAIR' -and ($p.ExitCode -ne 3010 -or !$pending)) {throw 'Expected delayed replacement'}
+    } finally {
+        Set-Content -LiteralPath "$ready.done" 'close'
+        if (!$owner.WaitForExit(6000)) {throw 'Test editor did not release its file'}
     }
-    $p=Start-Process msiexec.exe -PassThru -WindowStyle Hidden -ArgumentList "/i `"$package`" /qn REINSTALL=ALL /l*v held.log"
-    if (!$p.WaitForExit(70000)) {throw 'Quiet repair stalled'}
-    $held=$owner.HasExited
-    $pending=Select-String -Quiet -LiteralPath 'held.log' -Pattern 'ScheduleReboot|Must reboot|Scheduling reboot|Scheduling .* at (reboot|restart)|ReplacedInUseFiles|PendingFileRename|Scheduling file .* replaced|Scheduling file .*overwrite'
-    $suppressed=Select-String -Quiet -SimpleMatch 'Property(S): REBOOT = ReallySuppress' 'held.log'
-    Write-Host "QUIET_REPAIR code=$($p.ExitCode) ownerExited=$held suppressed=$suppressed pending=$([bool]$pending)"
-    Get-Content held.log | Where-Object {$_ -match 'MainEngineThread is returning|RESTART MANAGER.*shut|^Property\(S\): (REBOOT |ReplacedInUseFiles|REINSTALLMODE|MSIRESTARTMANAGERCONTROL)|File in Use:|Scheduling reboot'} | Select-Object -Last 10
-    if (!$suppressed -or $held -or $p.ExitCode -ne 3010 -or !$pending) {throw 'Unexpected shutdown or quiet repair outcome'}
-} finally {
-    Set-Content -LiteralPath "$ready.done" 'close'
-    if (!$owner.WaitForExit(6000)) {throw 'Test editor did not release its file'}
 }
+Test-LockedInstaller QUIET_REPAIR '/qn REINSTALL=ALL'
 Invoke-TestMSI x new
 Write-Host "PASS fixture install, repair, owner cancel and retry, uninstall on $arch"
 
@@ -183,3 +187,9 @@ Write-Host "DISK requestedGiB=$units free=$free code=$($app.ExitCode) heading=[$
 if ($written -or !$app.HasExited -or $app.ExitCode -ne 1602 -or $heading -cne 'Installation canceled' -or
     !(Select-String -LiteralPath 'shortage.log' -Pattern 'Out of disk space|OutOfDiskSpace.+1|error 1307|[Nn]ot enough.*space|[Ii]nsufficient disk' -Quiet)) {throw 'Unexpected disk shortage result'}
 Write-Host "PASS real Windows Installer cost rejection on $arch"
+
+# Same switches as the stable-channel updater. This remains an isolated product.
+Invoke-TestMSI i old
+Test-LockedInstaller PASSIVE_UPGRADE '/passive /norestart'
+Invoke-TestMSI x new
+Write-Host "PASS updater switch combination did not close the file owner on $arch"
