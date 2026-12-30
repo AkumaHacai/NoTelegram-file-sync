@@ -266,11 +266,11 @@ jobs:
             }
             Write-Host "PASS all $($expected.Count) expected files match SHA256 on $env:ARCH"
           }
-          function Test-NoTFSRollback([string]$from, [string]$profilePath) {
+          function Test-NoTFSRollback([string]$from, [string]$profilePath, [int]$afterCopies=1) {
             $original = Get-NoTFSProductCode
             $prior = Get-NoTFSChecksums $app
             $profile = Get-NoTFSChecksums $profilePath
-            ./tools/setup-tests/Test-MsiWindow.ps1 -Package $msi -Scenario CopyCancel
+            ./tools/setup-tests/Test-MsiWindow.ps1 -Package $msi -Scenario CopyCancel -AfterCopies $afterCopies
             if ((Get-NoTFSProductCode) -ne $original -or !(Test-Path "$([Environment]::GetFolderPath('Programs'))\NoTFS.lnk")) {
               throw 'Rollback did not restore the registration and shortcut'
             }
@@ -324,6 +324,7 @@ jobs:
               ./tools/setup-tests/Test-MsiWindow.ps1 -Package $msi -Scenario WelcomeCancel
               if ((Get-NoTFSProductCode) -ne $original) { throw 'Welcome cancel changed registration' }
               Test-NoTFSRollback $oldVersion $store
+              Test-NoTFSRollback $oldVersion $store ([int]($payload.Count * 0.8))
               ./tools/setup-tests/Test-MsiWindow.ps1 -Package $msi -Scenario Install
               if ((Get-NoTFSProductCode) -eq $original) { throw 'Full UI did not replace previous product' }
             } else { Invoke-NoTFSInstaller i $msi '/passive' }
@@ -415,7 +416,7 @@ jobs:
               $before = Get-NoTFSProductCode
               $source = (Get-Item "$app\TfsDesktop.dll").VersionInfo.ProductVersion.Split('+')[0]
               if ("v$source" -cne $env:EARLIER_TAG) { throw 'Unexpected earlier release' }
-              Test-NoTFSRollback $source (Join-Path $env:LOCALAPPDATA 'TFS-Desktop')
+              Test-NoTFSRollback $source (Join-Path $env:LOCALAPPDATA 'TFS-Desktop') ([int]($payload.Count * 0.5))
               ./tools/setup-tests/Test-MsiWindow.ps1 -Package $msi -Scenario Open
               try {
                 if ((Get-NoTFSProductCode) -eq $before) { throw 'Earlier registration was not replaced' }

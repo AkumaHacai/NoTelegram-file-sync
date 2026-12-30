@@ -4,7 +4,8 @@ using namespace System.Windows.Automation
 param(
     [Parameter(Mandatory)][string]$Package,
     [Parameter(Mandatory)][ValidateSet('WelcomeCancel','CopyCancel','Install','BusyCancel','InUse','Repair','Newer','Open',
-        'OwnerCancel','OwnerRetry')][string]$Scenario
+        'OwnerCancel','OwnerRetry')][string]$Scenario,
+    [ValidateRange(1,100000)][int]$AfterCopies=1
 )
 $ErrorActionPreference='Stop'
 if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or $env:GITHUB_ACTIONS -ne 'true' -or !$env:NOTFS_QA) {
@@ -79,20 +80,28 @@ function Wait-NoTFSFileCopy {
     $reader=[IO.StreamReader]::new([IO.File]::Open($log,'Open','Read','ReadWrite,Delete'))
     try {
         $tail=''
+        $marker='Executing op: FileCopy('
+        $copies=0
         # Flushing each record slows down the old product's uninstall on hosted disks.
         $deadline=[DateTime]::UtcNow.AddMinutes(4)
         do {
             $tail+=$reader.ReadToEnd()
-            if ($tail.Contains('Executing op: FileCopy(')) {
+            # Keep just the unmatched suffix so split records count exactly once.
+            $records=[regex]::Matches($tail,[regex]::Escape($marker))
+            if ($records.Count) {
+                $copies+=$records.Count
+                $tail=$tail.Substring($records[-1].Index+$marker.Length)
+            }
+            if ($copies -ge $AfterCopies) {
                 $phase=(Find-NoTFSItem $wizard 'ActionText').Current.Name
                 $percent=(Find-NoTFSItem $wizard 'Percent').Current.Name
-                Write-Host "Observed execution of FileCopy, UI $phase $percent"
+                Write-Host "Observed execution of FileCopy, count=$copies threshold=$AfterCopies, UI $phase $percent"
                 return
             }
-            if ($tail.Length -gt 100) { $tail=$tail.Substring($tail.Length-100) }
+            if ($tail.Length -ge $marker.Length) { $tail=$tail.Substring($tail.Length-$marker.Length+1) }
             Start-Sleep -Milliseconds 10
         } while (!$client.HasExited -and [DateTime]::UtcNow -lt $deadline)
-        throw 'Install did not reach actual file copying'
+        throw "Only $copies copy operations observed, expected at least $AfterCopies"
     } finally { $reader.Dispose() }
 }
 function Invoke-NoTFSExplorerClick($item,[bool]$right) {
